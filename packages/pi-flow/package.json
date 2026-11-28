@@ -38,6 +38,7 @@
     "feedback/triage.ts",
     "flow/answer.ts",
     "flow/answer-wake.ts",
+    "flow/awaiting-approval.ts",
     "flow/effect-gate.ts",
     "flow/args.ts",
     "flow/ask-emitter.ts",
