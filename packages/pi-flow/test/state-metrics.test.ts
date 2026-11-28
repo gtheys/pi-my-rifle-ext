@@ -761,7 +761,12 @@ test('legacy journal renders v2 state, phase and a reason-less human wait', () =
   ])
 })
 
-test('a done run with no waits and no open steps renders state and phase only', () => {
+// AIDEV-NOTE: PMR-2EGV — pi_flow_phase is RETIRED on done/stale (approved
+// intent change to this previously pinned expectation). A finished run has no
+// current phase; the gauge is suppressed at the render site, mirroring the
+// P3a open-step suppression. Halted keeps the phase (the run is still IN its
+// phase and may resume) — the halted test above pins that retention.
+test('a done run with no waits and no open steps renders state only (PMR-2EGV: no phase)', () => {
   const events = [
     runStart(),
     loopState(shift(10), 'done', 'feedback'),
@@ -770,8 +775,37 @@ test('a done run with no waits and no open steps renders state and phase only', 
   assert.deepEqual(renderStateMetricLines(REF, events), [
     `pi_flow_state{ref="${REF}",state="done",reason=""} 1`,
     `pi_flow_state_start_seconds{ref="${REF}",state="done",reason=""} ${epoch(shift(20))}`,
-    `pi_flow_phase{ref="${REF}",phase="feedback"} 1`,
   ])
+})
+
+test('PMR-2EGV: a stale derived state renders NO pi_flow_phase', () => {
+  const events = [
+    runStart(),
+    loopState(shift(10), 'running', 'implement'),
+    change('stale', '', shift(20)),
+  ]
+  const lines = renderStateMetricLines(REF, events)
+  assert.equal(
+    lines.filter((line) => line.startsWith('pi_flow_phase{')).length,
+    0,
+    lines.join('\n'),
+  )
+})
+
+test('PMR-2EGV: a done run with an active-phase loop snapshot renders NO pi_flow_phase', () => {
+  // The loop snapshot still says 'implement' (the last phase the loop journaled
+  // before the run went done) — the retired-phase guard wins over it.
+  const events = [
+    runStart(),
+    loopState(shift(10), 'running', 'implement'),
+    change('done', '', shift(20)),
+  ]
+  const lines = renderStateMetricLines(REF, events)
+  assert.equal(
+    lines.filter((line) => line.startsWith('pi_flow_phase{')).length,
+    0,
+    lines.join('\n'),
+  )
 })
 
 test('phase falls back to the projected currentPhase without a loop snapshot', () => {

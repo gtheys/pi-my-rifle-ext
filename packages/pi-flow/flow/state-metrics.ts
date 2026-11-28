@@ -3,6 +3,14 @@
 // pi_flow_state_start_seconds, pi_flow_phase, pi_flow_wait_seconds,
 // pi_flow_step, pi_flow_step_seconds.
 //
+// AIDEV-NOTE: PMR-2EGV — pi_flow_phase is RETIRED on done/stale runs:
+// renderStateMetricLines suppresses the phase line when the derived state is
+// 'done' or 'stale' (isPhaseRetiredState), because a finished run has no
+// current phase. Halted is the deliberate exception — a halted run is still IN
+// its phase and may resume, so the phase line is kept there (unlike the P3a
+// open-step suppression, which treats halted as terminal). See the P3a
+// AIDEV-NOTE block below for the shared render-guard rationale.
+//
 // NODE-ONLY, DAEMON-REACHABLE, PURE. Closure is deliberately narrower than
 // cost-rows.ts's allowlist: '../run-state.ts' (types + `projectRunState`),
 // './vocabulary.ts', './cost-rows.ts' (`labelString`) — nothing else, no node
@@ -425,6 +433,20 @@ function isTerminalState(current: V2State | null): boolean {
   return current.state === 'stale'
 }
 
+/**
+ * AIDEV-NOTE: PMR-2EGV — states that retire the phase gauge. `done`/`stale`
+ * only: a halted run is still IN its phase and may resume (human decision),
+ * unlike isTerminalState, which also retires the open-step gauge on halted.
+ * A `null` derived state is non-terminal for the same reason as
+ * isTerminalState: the whole render already returns no state lines then
+ * (contract 3), and there is no phase decision left to gate.
+ */
+export function isPhaseRetiredState(current: V2State | null): boolean {
+  if (current === null) return false
+  if (current.state === 'done') return true
+  return current.state === 'stale'
+}
+
 /** The current phase: the loop snapshot wins, else the projected current phase. */
 function currentPhaseLabel(events: readonly FlowRunEvent[]): FlowPhase | null {
   const projected = projectRunState(events)
@@ -473,7 +495,10 @@ export function renderStateMetricLines(
     }
   }
   const phase = currentPhaseLabel(events)
-  if (phase !== null) {
+  // AIDEV-NOTE: PMR-2EGV — the phase gauge is retired on done/stale (a
+  // finished run has no current phase); halted keeps it (still IN the phase,
+  // may resume). Same guard shape as the P3a step suppression below.
+  if (phase !== null && !isPhaseRetiredState(current)) {
     lines.push(`pi_flow_phase{${labelString({ ref, phase })}} 1`)
   }
   for (const [key, value] of scanStateWindows(events).seconds) {
@@ -500,6 +525,13 @@ export function renderStateMetricLines(
   // `pi_flow_step_seconds` buckets stay — they are cumulative durations, not
   // in-flight evidence. This is the render-side half; the tombstone-side
   // decision is recorded in flow/reconcile.ts `tombstoneBody`.
+  //
+  // AIDEV-NOTE: PMR-2EGV — the same retired-run logic now gates the
+  // pi_flow_phase line above: a done/stale run has no current phase, so the
+  // phase gauge is suppressed there (isPhaseRetiredState). The halted
+  // exception differs from the step rule: halted KEEPS the phase line because
+  // a halted run is still IN its phase and may resume, whereas the open-step
+  // line is retired on halted (a halted run has no live in-flight step).
   if (!isTerminalState(current)) {
     for (const openStep of steps.open) {
       lines.push(
