@@ -43,6 +43,7 @@ import {
 } from '../aven/status.ts'
 import { readRunEvents, runsDir } from '../run-state.ts'
 import {
+  deleteGroup,
   fetchGroupBody,
   type GroupBodyResult,
   type PushResult,
@@ -172,6 +173,8 @@ export function createReconcileDeps(
     ticketStatusOf: (ref: string) => probeStatus(ref),
     fetchGroupBody: (trackRef: string, mode: 'work' | 'personal') =>
       fetchGroupBodyOrError(gateway, trackRef, mode, fetchImpl),
+    deleteGroup: (trackRef: string, mode: 'work' | 'personal') =>
+      deleteGroupOrError(gateway, trackRef, mode, fetchImpl),
     pushTombstone: (
       trackRef: string,
       mode: 'work' | 'personal',
@@ -233,6 +236,28 @@ async function pushTombstoneOrError(
       gateway.url,
       trackRef,
       body,
+      fetchImpl,
+      gateway.token,
+      mode,
+    )
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : `${err}` }
+  }
+}
+
+// AIDEV-NOTE (PMR-2EGV 2.3): the group DELETE gets the identical never-throw
+// wrapper as the GET/POST pair above — a synchronous throw inside `fetch`
+// must cost one skip entry (no re-POST attempted), never the pass.
+async function deleteGroupOrError(
+  gateway: PushgatewayEnv,
+  trackRef: string,
+  mode: 'work' | 'personal',
+  fetchImpl: ReconcileFetch,
+): Promise<PushResult> {
+  try {
+    return await deleteGroup(
+      gateway.url,
+      trackRef,
       fetchImpl,
       gateway.token,
       mode,

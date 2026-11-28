@@ -76,6 +76,7 @@ function haltedBody(trackRef: string): string {
     `pi_flow_run_cost_usd{agent="main",job="pi-flow",mode="work",ref="${trackRef}",phase="plan",subtask=""} 0.5`,
     `pi_flow_run_halt_reason{job="pi-flow",mode="work",reason="flow halted at plan",ref="${trackRef}"} 1`,
     `pi_flow_run_status{job="pi-flow",mode="work",ref="${trackRef}",status="halted"} 1`,
+    `pi_flow_run_title_info{job="pi-flow",mode="work",ref="${trackRef}",title="A run title"} 1`,
     `pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="${trackRef}",state="halted"} 1`,
     `pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="label_miss",ref="${trackRef}",state="halted"} 1795428060`,
   ]
@@ -86,13 +87,18 @@ interface EngineRecording {
   deps: ReconcileDeps
   warns: string[]
   fetches: string[]
+  deletes: string[]
   pushes: Array<{ trackRef: string; mode: string; body: string }>
+  /** Ordered gateway mutation log: 'GET' | 'DELETE' | 'POST' (PMR-2EGV). */
+  calls: string[]
   stats: { tickets: number; journal: number; events: number }
 }
 
 interface EngineOptions {
   ticketStatus?: Map<string, string> | null
   pushOk?: boolean
+  /** DELETE answers {ok:false} — no re-POST may follow (PMR-2EGV). */
+  deleteOk?: boolean
   fetchFailures?: string[]
   /** return an empty group body for every ref (already-clean / lost group) */
   emptyBodies?: boolean
@@ -132,7 +138,9 @@ function fakeEngine(options: EngineOptions = {}): EngineRecording {
   const refs = options.refs ?? [REF_A, REF_B]
   const warns: string[] = []
   const fetches: string[] = []
+  const deletes: string[] = []
   const pushes: Array<{ trackRef: string; mode: string; body: string }> = []
+  const calls: string[] = []
   const stats = { tickets: 0, journal: 0, events: 0 }
   const deps: ReconcileDeps = {
     async listJournalRefs() {
@@ -167,11 +175,20 @@ function fakeEngine(options: EngineOptions = {}): EngineRecording {
       _mode: 'work' | 'personal',
     ): Promise<GroupBodyResult> {
       fetches.push(trackRef)
+      calls.push('GET')
       if (options.emptyBodies === true) return { ok: true, body: '' }
       if (options.fetchFailures?.includes(trackRef)) {
         return { ok: false, error: 'pushgateway responded 500 Server Error' }
       }
       return { ok: true, body: haltedBody(trackRef) }
+    },
+    async deleteGroup(trackRef: string, _mode: 'work' | 'personal') {
+      deletes.push(trackRef)
+      calls.push('DELETE')
+      if (options.deleteOk === false) {
+        return { ok: false, error: 'pushgateway DELETE responded 500' }
+      }
+      return { ok: true }
     },
     async pushTombstone(
       trackRef: string,
@@ -179,6 +196,7 @@ function fakeEngine(options: EngineOptions = {}): EngineRecording {
       body: string,
     ) {
       pushes.push({ trackRef, mode, body })
+      calls.push('POST')
       if (options.pushOk === false) {
         return { ok: false, error: 'pushgateway responded 400 Bad Request' }
       }
@@ -188,7 +206,7 @@ function fakeEngine(options: EngineOptions = {}): EngineRecording {
       warns.push(message)
     },
   }
-  return { deps, warns, fetches, pushes, stats }
+  return { deps, warns, fetches, deletes, pushes, calls, stats }
 }
 
 interface Capture {
@@ -365,6 +383,8 @@ test('runReconcileCommand: dry-run with the URL set never calls pushTombstone', 
     target.out,
   )
   assert.deepEqual(engine.pushes, [])
+  // PMR-2EGV: a dry-run performs ZERO gateway mutations — no DELETE either
+  assert.deepEqual(engine.deletes, [])
   assert.deepEqual(engine.fetches, [TRACK_A, TRACK_B])
   assert.match(target.text, /DRY RUN — nothing pushed/)
   assert.match(target.text, /→ would tombstone/)
@@ -378,6 +398,18 @@ test('runReconcileCommand: real run tombstones the work track refs in work mode'
     engine.pushes.map((push) => `${push.trackRef}|${push.mode}`),
     [`${TRACK_A}|work`, `${TRACK_B}|work`],
   )
+  // AIDEV-NOTE (PMR-2EGV 2.3): each tombstone is GET → DELETE → POST per ref
+  // (delete-then-re-post makes the phase/step drops effective on the
+  // merge-on-write homelab gateway).
+  assert.deepEqual(engine.calls, [
+    'GET',
+    'DELETE',
+    'POST',
+    'GET',
+    'DELETE',
+    'POST',
+  ])
+  assert.deepEqual(engine.deletes, [TRACK_A, TRACK_B])
   assert.match(
     target.text,
     /PMR-AAAA \(ticket done\) journal=halted → tombstoned/,
@@ -398,6 +430,9 @@ test('runReconcileCommand: a real POST body is the tombstone, not the fetched gr
   // line is dropped from the body (the halt_reason drop retired with the metric).
   assert.match(engine.pushes[0].body, /state="stale"/)
   assert.match(engine.pushes[0].body, /pi_flow_run_cost_usd/)
+  // AIDEV-NOTE (PMR-2EGV 2.3): the run title rides the tombstone re-POST (2.1
+  // un-prune) — dropping it would delete run-title history.
+  assert.match(engine.pushes[0].body, /pi_flow_run_title_info/)
 })
 
 test('runReconcileCommand: GET failure renders the skip reason per ref', async () => {
@@ -415,13 +450,32 @@ test('runReconcileCommand: GET failure renders the skip reason per ref', async (
   assert.match(target.text, /tombstoned=1 skipped=1/)
 })
 
-test('runReconcileCommand: POST failure warns per ref and stays bounded', async () => {
+test('runReconcileCommand: POST failure after the DELETE retries once, warns per ref with the /flow-cost restore hint', async () => {
   const engine = fakeEngine({ pushOk: false })
   const target = capture()
   await runReconcileCommand(gatewayDeps(engine), { kind: 'run' }, target.out)
   assert.match(target.text, /→ skipped: pushgateway responded 400 Bad Request/)
   // 2 per-ref push warnings + the summary is info, not a third warning
   assert.equal(target.warnings(), 2)
+  // each ref: DELETE succeeded, POST attempted exactly twice (one bounded
+  // retry), and the warning names the manual restore path
+  assert.deepEqual(engine.deletes, [TRACK_A, TRACK_B])
+  assert.equal(engine.pushes.length, 4)
+  assert.match(target.text, /\/flow-cost PMR-AAAA --push/)
+  assert.match(target.text, /\/flow-cost PMR-BBBB --push/)
+})
+
+test('runReconcileCommand: DELETE failure renders the skip per ref and never POSTs', async () => {
+  const engine = fakeEngine({ deleteOk: false })
+  const target = capture()
+  await runReconcileCommand(gatewayDeps(engine), { kind: 'run' }, target.out)
+  assert.match(
+    target.text,
+    /PMR-AAAA \(ticket done\) journal=halted → skipped: pushgateway DELETE responded 500/,
+  )
+  assert.match(target.text, /tombstoned=0 skipped=2/)
+  assert.deepEqual(engine.pushes, [])
+  assert.deepEqual(engine.calls, ['GET', 'DELETE', 'GET', 'DELETE'])
 })
 
 test('runReconcileCommand: an already-clean group skips silently per ref', async () => {

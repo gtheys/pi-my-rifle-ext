@@ -10,11 +10,14 @@
 // to `state="stale"`. AIDEV-NOTE (PMR-ZV9Y fix round 1, P3a — corrected this
 // header's original "it DROPS no line at all any more" wording, which was wrong
 // after P3a): the pass ALSO DROPS the transient `pi_flow_step{…}` open-step
-// gauge (pinned by the drop test below); `pi_flow_step_seconds`,
-// `pi_flow_phase` and `pi_flow_wait_seconds` stay byte-identical, and the
-// halt_reason drop is gone with the v1 block itself. The fixtures keep one
-// retired v1 line each as a regression guard that the engine no longer touches
-// it.
+// gauge (pinned by the drop test below). AIDEV-NOTE (PMR-2EGV 2.3): the
+// transient `pi_flow_phase{…}` gauge is dropped the same way — a stale run has
+// no current phase, and the pass now DELETEs the stored group before
+// re-POSTing, so the drop is effective even on the merge-on-write homelab
+// gateway. `pi_flow_step_seconds` and `pi_flow_wait_seconds` stay
+// byte-identical, and the halt_reason drop is gone with the v1 block itself.
+// The fixtures keep one retired v1 line each as a regression guard that the
+// engine no longer touches it.
 //
 // Fixtures keep reconcile.test.ts's REAL shape: what `fetchGroupBody` reads
 // back from a live gateway, i.e. alphabetical labels (job, mode, reason, ref,
@@ -107,13 +110,16 @@ test('tombstoneBody: every sibling label and the trailing value stay byte-identi
   )
 })
 
-test('tombstoneBody: the phase/step/wait v2 families are never tombstoned', () => {
-  // ISC-8 names the STATE lines only. pi_flow_phase / pi_flow_wait_seconds /
+test('tombstoneBody: wait/step_seconds are never tombstoned; the phase gauge drops (PMR-2EGV)', () => {
+  // ISC-8 names the STATE lines only. pi_flow_wait_seconds /
   // pi_flow_step_seconds carry no state label, and a rewrite keyed on a
-  // lookalike label would be the free-text soup ISC-A-1 forbids. The OPEN-step
-  // gauge `pi_flow_step{…} 1` IS dropped by the P3a decision (below) — this
-  // fixture deliberately contains NO `pi_flow_step{` line so the "never
-  // rewritten" posture for the remaining families stays pinned byte-identical.
+  // lookalike label would be the free-text soup ISC-A-1 forbids — they stay
+  // byte-identical. The transient `pi_flow_phase{…} 1` gauge IS dropped
+  // (PMR-2EGV, same lever as the P3a open-step drop: a stale run has no
+  // current phase, and the DELETE+re-POST pass makes the drop effective on
+  // merge-on-write gateways too). This fixture deliberately contains NO
+  // `pi_flow_step{` line so the "never rewritten" posture for the remaining
+  // families stays pinned byte-identical.
   const lines = [
     'pi_flow_phase{job="pi-flow",mode="work",phase="plan",ref="DP-1"} 1',
     'pi_flow_wait_seconds{job="pi-flow",mode="work",reason="spec_approval_pending",ref="DP-1",wait_kind="human"} 540',
@@ -126,31 +132,34 @@ test('tombstoneBody: the phase/step/wait v2 families are never tombstoned', () =
     .split('\n')
     .filter((line) => line.length > 0)
   assert.deepEqual(kept, [
-    lines[0],
+    // pi_flow_phase{…} 1 dropped (no current phase for a stale run)
     lines[1],
     lines[2],
     'pi_flow_state{job="pi-flow",mode="work",reason="escalation",ref="DP-1",state="stale"} 1',
   ])
 })
 
-// AIDEV-NOTE (PMR-ZV9Y fix round, P3a — tombstone-side decision):
+// AIDEV-NOTE (PMR-ZV9Y fix round, P3a — tombstone-side decision, extended by
+// PMR-2EGV 2.3):
 // A tombstone retires a run to `stale`. The OPEN-step gauge `pi_flow_step{…} 1`
 // is the ONLY v2 family with no `state` label whose whole meaning ("a step is
 // in flight right now") is FALSE for a retired run, so it cannot be
 // value-rewritten to stale the way the state pair can — dropping it is the
-// correct and the only lever the tombstone has. It is dropped ONLY inside a
-// tombstone pass that flips a state line (tombstoneBody returns null when
-// nothing was rewritten, so the drop never reaches a POST that does not also
-// carry the state→stale flip). This is correct under the official Pushgateway
-// Replace semantics the whole reconcile round-trip is built for (push.ts
-// P2-5). On the homelab gateway that MERGES on write (PMR-WBC2) the drop
-// degrades to a no-op — the stored series simply persists — exactly like the
-// retired halt_reason drop; it is never harmful, and the PRIMARY fix is the
-// render-side suppression in state-metrics.ts `isTerminalState`, which stops
-// NEW phantoms from ever being pushed. `pi_flow_step_seconds`, `pi_flow_phase`
-// and `pi_flow_wait_seconds` are cumulative / no-state-label history and stay
-// byte-identical — only the transient `pi_flow_step{` gauge is dropped.
-test('tombstoneBody: the open-step pi_flow_step gauge is dropped, step_seconds/phase/wait kept', () => {
+// correct and the only lever the tombstone has. PMR-2EGV adds the
+// `pi_flow_phase{…} 1` gauge to the drop for the same reason: a stale run has
+// no current phase (the render side already suppresses it via
+// `isPhaseRetiredState`). Both drops fire ONLY inside a tombstone pass that
+// flips a state line (tombstoneBody returns null when nothing was rewritten,
+// so a drop never reaches a POST that does not also carry the state→stale
+// flip). Under official Pushgateway Replace semantics an omitted series is
+// gone after the re-POST; on the homelab gateway that MERGES on write
+// (PMR-WBC2) an omission alone would be a no-op, which is exactly why the
+// pass now DELETEs the group before re-POSTing (runReconcilePass) — the drop
+// is effective under BOTH semantics. `pi_flow_step_seconds` and
+// `pi_flow_wait_seconds` are cumulative / no-state-label history and stay
+// byte-identical — only the transient `pi_flow_step{` / `pi_flow_phase{`
+// gauges are dropped.
+test('tombstoneBody: the open-step and phase gauges are dropped, step_seconds/wait kept', () => {
   const got = tombstoneBody(
     body(
       'pi_flow_phase{job="pi-flow",mode="work",phase="validate",ref="DP-1"} 1',
@@ -164,7 +173,7 @@ test('tombstoneBody: the open-step pi_flow_step gauge is dropped, step_seconds/p
     .split('\n')
     .filter((line) => line.length > 0)
   assert.deepEqual(kept, [
-    'pi_flow_phase{job="pi-flow",mode="work",phase="validate",ref="DP-1"} 1',
+    // pi_flow_phase{…} 1 dropped (no current phase for a stale run, PMR-2EGV)
     // pi_flow_step{…} 1 dropped (no live step for a stale run)
     'pi_flow_step_seconds{job="pi-flow",mode="work",phase="validate",ref="DP-1",step="validate.deviation"} 90',
     'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-1",state="stale"} 1',
@@ -174,16 +183,45 @@ test('tombstoneBody: the open-step pi_flow_step gauge is dropped, step_seconds/p
     'open-step gauge must not survive a tombstone',
   )
   assert.ok(
+    !String(got).includes('pi_flow_phase{'),
+    'phase gauge must not survive a tombstone',
+  )
+  assert.ok(
     String(got).includes('pi_flow_step_seconds{'),
     'cumulative step_seconds must survive',
   )
 })
 
+test('tombstoneBody: the phase drop is an exact `pi_flow_phase{` prefix match', () => {
+  // The `{` is load-bearing, same rule as the step drop: a hypothetical
+  // sibling family whose name merely STARTS with `pi_flow_phase` must survive
+  // byte-identical.
+  const sibling =
+    'pi_flow_phase_seconds{job="pi-flow",mode="work",phase="plan",ref="DP-1"} 12'
+  const got = tombstoneBody(
+    body(
+      sibling,
+      'pi_flow_phase{job="pi-flow",mode="work",phase="plan",ref="DP-1"} 1',
+      'pi_flow_state{job="pi-flow",mode="work",reason="",ref="DP-1",state="halted"} 1',
+    ),
+  )
+  assert.notEqual(got, null)
+  const kept = String(got)
+    .split('\n')
+    .filter((line) => line.length > 0)
+  assert.deepEqual(kept, [
+    sibling,
+    'pi_flow_state{job="pi-flow",mode="work",reason="",ref="DP-1",state="stale"} 1',
+  ])
+})
+
 test('tombstoneBody: a drop only happens when a state line is actually flipped', () => {
-  // A running run with an open step is NOT a tombstone candidate (the rewrite
-  // returns null), so we never silently drop a pi_flow_step for a live run.
+  // A running run with an open step and a live phase gauge is NOT a tombstone
+  // candidate (the rewrite returns null), so we never silently drop a
+  // pi_flow_step / pi_flow_phase for a live run.
   const running = tombstoneBody(
     body(
+      'pi_flow_phase{job="pi-flow",mode="work",phase="validate",ref="DP-1"} 1',
       'pi_flow_step{job="pi-flow",mode="work",phase="validate",ref="DP-1",step="validate.code-review"} 1',
       'pi_flow_state{job="pi-flow",mode="work",reason="",ref="DP-1",state="running"} 1',
     ),
@@ -375,13 +413,27 @@ test('tombstoneBody: a body rendered by this package round-trips to stale', () =
     String(tombstoned),
   )
   assert.ok(!String(tombstoned).includes('state="halted"'), String(tombstoned))
-  // AIDEV-NOTE (PMR-ZV9Y 7.1): nothing may disappear from the body any more —
-  // the halt_reason drop retired with its metric, so the line count is equal.
-  assert.equal(
-    String(tombstoned)
-      .split('\n')
-      .filter((line) => line.length > 0).length,
-    rendered.split('\n').filter((line) => line.length > 0).length,
-    'a tombstone must rewrite values without dropping a line',
+  // AIDEV-NOTE (PMR-2EGV 2.3): a tombstone may remove EXACTLY the transient
+  // `pi_flow_phase{` / `pi_flow_step{` gauges and nothing else — this halted
+  // render carries the phase line (halted keeps it render-side,
+  // `isPhaseRetiredState`), so the tombstoned body is one line shorter and
+  // serves no phase. Every other line is a value flip or byte-identical.
+  const renderedLines = rendered.split('\n').filter((line) => line.length > 0)
+  const tombstonedLines = String(tombstoned)
+    .split('\n')
+    .filter((line) => line.length > 0)
+  const dropped = renderedLines.filter(
+    (line) =>
+      line.startsWith('pi_flow_phase{') || line.startsWith('pi_flow_step{'),
   )
+  assert.ok(
+    dropped.some((line) => line.startsWith('pi_flow_phase{')),
+    `the halted render must carry a phase line to drop:\n${rendered}`,
+  )
+  assert.equal(
+    tombstonedLines.length,
+    renderedLines.length - dropped.length,
+    'a tombstone drops only the transient phase/step gauges',
+  )
+  assert.ok(!String(tombstoned).includes('pi_flow_phase{'), String(tombstoned))
 })

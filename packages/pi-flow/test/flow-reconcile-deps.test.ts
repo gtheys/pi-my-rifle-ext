@@ -260,6 +260,71 @@ test('createReconcileDeps: personal group URL has no mode segment and no auth he
 })
 
 // ---------------------------------------------------------------------------
+// PMR-2EGV 2.3: the wired deleteGroup — same env/fetch seam, same never-throw
+// wrapper discipline as the GET/POST pair above.
+// ---------------------------------------------------------------------------
+
+test('createReconcileDeps: deleteGroup issues the group DELETE with the work suffix and bearer token', async () => {
+  const dir = agentDir()
+  const { calls, fetchImpl } = fakeFetch('')
+  const deps = createReconcileDeps({
+    agentDir: dir,
+    warn: () => {},
+    env: {
+      PI_FLOW_PUSHGATEWAY_URL: 'https://g:4479/',
+      PI_FLOW_PUSHGATEWAY_TOKEN: 'tk',
+    },
+    fetchImpl,
+    listTicketStatuses: settledTicketMap,
+  })
+  if (deps === null) throw new Error('expected wired deps')
+  const deleted = await deps.deleteGroup(TRACK_REF, 'work')
+  assert.deepEqual(deleted, { ok: true })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.method, 'DELETE')
+  assert.equal(
+    calls[0]?.url,
+    'https://g:4479/metrics/job/pi-flow/ref/DP-236/mode/work',
+  )
+  assert.equal(calls[0]?.headers.authorization, 'Bearer tk')
+})
+
+test('createReconcileDeps: deleteGroup personal URL has no mode segment and no auth header without a token', async () => {
+  const dir = agentDir()
+  const { calls, fetchImpl } = fakeFetch('')
+  const deps = createReconcileDeps({
+    agentDir: dir,
+    warn: () => {},
+    env: { PI_FLOW_PUSHGATEWAY_URL: 'https://g:4479' },
+    fetchImpl,
+    listTicketStatuses: settledTicketMap,
+  })
+  if (deps === null) throw new Error('expected wired deps')
+  const deleted = await deps.deleteGroup('PMR-P', 'personal')
+  assert.deepEqual(deleted, { ok: true })
+  assert.equal(calls[0]?.method, 'DELETE')
+  assert.equal(calls[0]?.url, 'https://g:4479/metrics/job/pi-flow/ref/PMR-P')
+  assert.equal(calls[0]?.headers.authorization, undefined)
+})
+
+test('createReconcileDeps: a throwing fetch degrades deleteGroup to {ok:false} (never-throw contract)', async () => {
+  const dir = agentDir()
+  const throwingFetch: ReconcileFetch = () => {
+    throw new Error('dns exploded')
+  }
+  const deps = createReconcileDeps({
+    agentDir: dir,
+    warn: () => {},
+    env: { PI_FLOW_PUSHGATEWAY_URL: 'https://g:4479' },
+    fetchImpl: throwingFetch,
+    listTicketStatuses: settledTicketMap,
+  })
+  if (deps === null) throw new Error('expected wired deps')
+  const deleted = await deps.deleteGroup(TRACK_REF, 'work')
+  assert.deepEqual(deleted, { ok: false, error: 'dns exploded' })
+})
+
+// ---------------------------------------------------------------------------
 // settings: the global config file, re-read on every call
 // ---------------------------------------------------------------------------
 

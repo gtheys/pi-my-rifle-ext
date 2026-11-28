@@ -44,6 +44,7 @@ const HALTED_LINES = [
   'pi_flow_blocker_retries{job="pi-flow",mode="work",ref="DP-236"} 0',
   'pi_flow_run_cost_usd{agent="main",job="pi-flow",mode="work",phase="plan",ref="DP-236",session="main-01a202f3",subtask=""} 0.123456',
   'pi_flow_run_duration_seconds{job="pi-flow",mode="work",phase="plan",ref="DP-236"} 56.587',
+  'pi_flow_run_title_info{job="pi-flow",mode="work",ref="DP-236",title="Stop emitting the phase gauge"} 1',
   'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-236",state="halted"} 1',
   'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="label_miss",ref="DP-236",state="halted"} 1795428060',
   'pi_flow_tokens_total{agent="main",job="pi-flow",kind="input",mode="work",phase="plan",ref="DP-236",session="main-01a202f3"} 41943',
@@ -372,6 +373,10 @@ interface DepsOptions {
   ticketStatus?: Map<string, string> | null
   bodies?: Map<string, GroupBodyResult>
   pushOk?: boolean
+  /** Fail the first N POST attempts (in-process retry pin, PMR-2EGV). */
+  pushFailures?: number
+  /** DELETE answers {ok:false} (PMR-2EGV: no re-POST may follow). */
+  deleteOk?: boolean
   /** P2-1 bounded confirmation answers, keyed by ref (missing key => the
    *  probe is not stubbed and the fake throws, so an unexpected call is loud
    *  rather than silently answered). */
@@ -382,7 +387,10 @@ interface Recording {
   deps: ReconcileDeps
   warns: string[]
   fetches: Array<{ trackRef: string; mode: string }>
+  deletes: Array<{ trackRef: string; mode: string }>
   pushes: Array<{ trackRef: string; mode: string; body: string }>
+  /** Ordered gateway mutation log: 'GET' | 'DELETE' | 'POST' (PMR-2EGV). */
+  calls: string[]
   stats: { ticketCalls: number; probeRefs: string[] }
 }
 
@@ -396,12 +404,17 @@ function fakeDeps(options: DepsOptions): Recording {
     ])
   const warns: string[] = []
   const fetches: Array<{ trackRef: string; mode: string }> = []
+  const deletes: Array<{ trackRef: string; mode: string }> = []
   const pushes: Array<{ trackRef: string; mode: string; body: string }> = []
+  const calls: string[] = []
   const stats = { ticketCalls: 0, probeRefs: [] as string[] }
+  let postAttempts = 0
   return {
     warns,
     fetches,
+    deletes,
     pushes,
+    calls,
     stats,
     deps: {
       async listJournalRefs() {
@@ -425,10 +438,19 @@ function fakeDeps(options: DepsOptions): Recording {
       },
       async fetchGroupBody(trackRef: string, mode: 'work' | 'personal') {
         fetches.push({ trackRef, mode })
+        calls.push('GET')
         return (
           bodies.get(`${trackRef}|${mode}`) ??
           bodies.get(trackRef) ?? { ok: true, body: '' }
         )
+      },
+      async deleteGroup(trackRef: string, mode: 'work' | 'personal') {
+        deletes.push({ trackRef, mode })
+        calls.push('DELETE')
+        if (options.deleteOk === false) {
+          return { ok: false, error: 'pushgateway DELETE responded 500' }
+        }
+        return { ok: true }
       },
       async pushTombstone(
         trackRef: string,
@@ -436,6 +458,14 @@ function fakeDeps(options: DepsOptions): Recording {
         bodyText: string,
       ) {
         pushes.push({ trackRef, mode, body: bodyText })
+        calls.push('POST')
+        postAttempts += 1
+        if (
+          options.pushFailures !== undefined &&
+          postAttempts <= options.pushFailures
+        ) {
+          return { ok: false, error: 'pushgateway responded 502 Bad Gateway' }
+        }
         if (options.pushOk === false) {
           return { ok: false, error: 'pushgateway responded 400 Bad Request' }
         }
@@ -462,6 +492,12 @@ test('runReconcilePass: tombstones a stale halted work run and reports it', asyn
   assert.equal(report.dryRun, false)
   // group identity comes from runTracking, so the work suffix ref is DP-236
   assert.deepEqual(rec.fetches, [{ trackRef: TRACK_REF, mode: 'work' }])
+  // AIDEV-NOTE (PMR-2EGV 2.3): the stored group is DELETED before the
+  // tombstoned body is re-POSTed — the homelab gateway merges on write
+  // (PMR-WBC2), so an omitted phase/step line only disappears when the group
+  // is replaced wholesale. Order is pinned: GET → DELETE → POST.
+  assert.deepEqual(rec.calls, ['GET', 'DELETE', 'POST'])
+  assert.deepEqual(rec.deletes, [{ trackRef: TRACK_REF, mode: 'work' }])
   assert.equal(rec.pushes.length, 1)
   assert.equal(rec.pushes[0].trackRef, TRACK_REF)
   assert.equal(rec.pushes[0].mode, 'work')
@@ -479,7 +515,7 @@ test('runReconcilePass: live runs (ticket active) are neither fetched nor pushed
   assert.deepEqual(rec.pushes, [])
 })
 
-test('runReconcilePass: dry-run reports stale refs but never pushes', async () => {
+test('runReconcilePass: dry-run reports stale refs but never mutates the gateway', async () => {
   const rec = fakeDeps({})
   const report = await runReconcilePass(rec.deps, { dryRun: true })
   assert.equal(report.dryRun, true)
@@ -488,7 +524,9 @@ test('runReconcilePass: dry-run reports stale refs but never pushes', async () =
   ])
   assert.deepEqual(report.tombstoned, [])
   assert.equal(rec.pushes.length, 0)
+  assert.equal(rec.deletes.length, 0)
   assert.equal(rec.fetches.length, 1)
+  assert.deepEqual(rec.calls, ['GET'])
 })
 
 test('runReconcilePass: aven failure warns once, tombstones nothing and fetches nothing', async () => {
@@ -579,6 +617,8 @@ test('runReconcilePass: GET failure records a skip and warns', async () => {
     { ref: REF_WORK, reason: 'pushgateway GET responded 502 Bad Gateway' },
   ])
   assert.deepEqual(rec.pushes, [])
+  // read failure is fail-closed: no DELETE, no POST
+  assert.deepEqual(rec.calls, ['GET'])
   assert.equal(rec.warns.length, 1)
 })
 
@@ -590,6 +630,7 @@ test('runReconcilePass: empty group body (gateway lost the group) is a clean ski
   assert.deepEqual(report.skipped, [{ ref: REF_WORK, reason: 'already clean' }])
   assert.deepEqual(report.tombstoned, [])
   assert.equal(rec.pushes.length, 0)
+  assert.equal(rec.deletes.length, 0)
 })
 
 test('runReconcilePass: already-clean body is a silent skip', async () => {
@@ -606,9 +647,10 @@ test('runReconcilePass: already-clean body is a silent skip', async () => {
   assert.deepEqual(report.skipped, [{ ref: REF_WORK, reason: 'already clean' }])
   assert.deepEqual(report.tombstoned, [])
   assert.equal(rec.pushes.length, 0)
+  assert.equal(rec.deletes.length, 0)
 })
 
-test('runReconcilePass: POST failure records a skip and warns', async () => {
+test('runReconcilePass: POST failure after a successful DELETE retries ONCE, then skips with the /flow-cost restore hint', async () => {
   const rec = fakeDeps({ pushOk: false })
   const report = await runReconcilePass(rec.deps)
   assert.deepEqual(report.tombstoned, [])
@@ -616,7 +658,36 @@ test('runReconcilePass: POST failure records a skip and warns', async () => {
     { ref: REF_WORK, reason: 'pushgateway responded 400 Bad Request' },
   ])
   assert.equal(rec.warns.length, 1)
-  assert.equal(rec.pushes.length, 1)
+  // the group was DELETED and the POST attempted exactly twice (one bounded
+  // in-process retry) — a skip here leaves the group deleted, so the warning
+  // must name the manual restore path.
+  assert.deepEqual(rec.calls, ['GET', 'DELETE', 'POST', 'POST'])
+  assert.equal(rec.pushes.length, 2)
+  assert.match(rec.warns[0], /\/flow-cost PMR-MSDJ --push/)
+})
+
+test('runReconcilePass: a POST that fails once after the DELETE succeeds on the single retry', async () => {
+  const rec = fakeDeps({ pushFailures: 1 })
+  const report = await runReconcilePass(rec.deps)
+  assert.deepEqual(report.tombstoned, [REF_WORK])
+  assert.deepEqual(report.skipped, [])
+  assert.deepEqual(rec.calls, ['GET', 'DELETE', 'POST', 'POST'])
+  assert.deepEqual(rec.warns, [])
+})
+
+test('runReconcilePass: DELETE failure skips the ref and never POSTs', async () => {
+  // A re-POST after a failed DELETE would leave the stale phase/step series
+  // served (merge-on-write), so a DELETE failure is fail-closed: skip + warn,
+  // group untouched.
+  const rec = fakeDeps({ deleteOk: false })
+  const report = await runReconcilePass(rec.deps)
+  assert.deepEqual(report.tombstoned, [])
+  assert.deepEqual(report.skipped, [
+    { ref: REF_WORK, reason: 'pushgateway DELETE responded 500' },
+  ])
+  assert.deepEqual(rec.calls, ['GET', 'DELETE'])
+  assert.deepEqual(rec.pushes, [])
+  assert.equal(rec.warns.length, 1)
 })
 
 test('runReconcilePass: warnings stay bounded by the stale count', async () => {
@@ -682,6 +753,9 @@ test('runReconcilePass: tombstone body round-trips the full group (never rebuilt
   assert.ok(pushed.includes('pi_flow_run_duration_seconds'))
   assert.ok(pushed.includes('pi_flow_tool_calls_total'))
   assert.ok(pushed.includes('state="stale"'))
+  // AIDEV-NOTE (PMR-2EGV 2.3): the title rides the tombstone re-POST (2.1
+  // un-prune in push.ts) — dropping it here would delete run-title history.
+  assert.ok(pushed.includes('pi_flow_run_title_info'))
 })
 
 function runStartNamed(

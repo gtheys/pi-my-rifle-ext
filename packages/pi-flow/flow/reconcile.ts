@@ -49,15 +49,22 @@
 // OFFICIAL Pushgateway REPLACE semantics (the contract the GET-transform-POST
 // round-trip assumes) an omitted series is gone after the re-POST — which is
 // exactly the phantom-in-flight-step cleanup we want for a dead run. On the
-// homelab gateway that MERGES on write (PMR-WBC2) the drop degrades to a
-// harmless no-op (the stored series persists until overwritten), just like the
-// retired halt_reason drop; the PRIMARY anti-phantom lever is the render-side
-// suppression in flow/state-metrics.ts `isTerminalState` (halted/done/stale
-// emit NO open-step line), so this tombstone-side drop is the belt-and-braces
-// half that also cleans an ALREADY-STORED phantom on a replace-semantic gateway.
-// Every OTHER v2 family (`pi_flow_phase`, `pi_flow_wait_seconds`,
-// `pi_flow_step_seconds`) is re-emitted byte-identical — only `pi_flow_step`
-// is dropped. The tests in test/reconcile-tombstone-v2.test.ts PIN this drop.
+// homelab gateway that MERGES on write (PMR-WBC2) an omission alone degrades
+// to a no-op (the stored series persists until overwritten), just like the
+// retired halt_reason drop — which is exactly why the pass no longer relies
+// on omission: PMR-2EGV DELETEs the whole group and re-POSTs the transformed
+// body (see `runReconcilePass`), so the drop is effective under BOTH
+// semantics. The render-side suppression in flow/state-metrics.ts
+// (`isTerminalState` for the step, `isPhaseRetiredState` for the phase) stays
+// the PRIMARY lever — it stops NEW phantoms from ever being pushed; the
+// delete+re-post tombstone is the half that also cleans an ALREADY-STORED
+// phantom.
+// AIDEV-NOTE (PMR-2EGV 2.3): the drop set is now TWO transient gauges —
+// `pi_flow_step{…}` (P3a) and `pi_flow_phase{…}` (a stale run has no current
+// phase, mirroring the render-side `isPhaseRetiredState` rule). Every OTHER
+// v2 family (`pi_flow_wait_seconds`, `pi_flow_step_seconds`) is re-emitted
+// byte-identical — only the two `{`-suffixed exact prefixes are dropped. The
+// tests in test/reconcile-tombstone-v2.test.ts PIN both drops.
 // (Fix round 3 note: the README and docs/pi-flow-observability.md previously
 // still said "no line is dropped any more" and listed `pi_flow_step` among the
 // byte-identical re-emissions — both were corrected to this contract.)
@@ -252,11 +259,16 @@ export function computeStaleRefs(
  * listed `pi_flow_step`): beyond the two value flips this pass DROPS the
  * transient `pi_flow_step{…}` open-step gauge (no state label, meaning
  * definitively false for a retired run — see the file header P3a note for the
- * why and the merge-vs-replace posture). Every OTHER v2 family
- * (`pi_flow_phase`, `pi_flow_wait_seconds`, `pi_flow_step_seconds`) plus all
- * counters and cost rows is re-emitted byte-identical: label VALUES move on the
- * state lines, the open-step gauge is dropped, and `pi_flow_step_seconds` (the
- * cumulative bucket) stays.
+ * why and the merge-vs-replace posture). AIDEV-NOTE (PMR-2EGV 2.3): the
+ * transient `pi_flow_phase{…}` gauge is dropped alongside it — a stale run
+ * has no current phase (the render-side twin is `isPhaseRetiredState` in
+ * state-metrics.ts), and `runReconcilePass` now DELETEs the group before
+ * re-POSTing, so both drops are effective on the merge-on-write homelab
+ * gateway too. Every OTHER v2 family (`pi_flow_wait_seconds`,
+ * `pi_flow_step_seconds`) plus all counters and cost rows is re-emitted
+ * byte-identical: label VALUES move on the state lines, the two transient
+ * gauges are dropped, and `pi_flow_step_seconds` (the cumulative bucket)
+ * stays.
  *
  * The rewrite is minimal substring surgery inside the label section: label
  * ORDER (the gateway emits them alphabetically, e.g.
@@ -278,24 +290,30 @@ export function tombstoneBody(body: string): string | null {
     out.push(line)
   }
   if (rewrites === 0) return null
-  // AIDEV-NOTE (PMR-ZV9Y fix round, P3a — tombstone-side decision): a tombstone
-  // retires the run to `stale`, so the OPEN-step gauge `pi_flow_step{…} 1` — the
-  // one v2 family with NO state label whose meaning ("a step is in flight
-  // right now") is definitively false for a retired run — is DROPPED from the
-  // re-POSTed body. It cannot be value-flipped to stale like the state pair
-  // because it carries no state label; dropping is the only lever, and it runs
-  // ONLY here (rewrites > 0 guarantees the same body already flips a state line
-  // to stale, so the drop never happens without a tombstone). Correct under the
-  // official Pushgateway Replace semantics the round-trip assumes; on the
-  // merge-on-write homelab gateway (PMR-WBC2) it degrades to a harmless no-op
-  // exactly like the retired halt_reason drop. The PRIMARY fix is the render-
-  // side suppression in flow/state-metrics.ts `isTerminalState`; this is the
-  // belt-and-braces half that also cleans an ALREADY-STORED phantom on a
-  // replace-semantic gateway. The `{` is load-bearing: it matches only
-  // `pi_flow_step{…}`, never `pi_flow_step_seconds{…}`, which stays.
+  // AIDEV-NOTE (PMR-ZV9Y fix round, P3a — tombstone-side decision; extended
+  // by PMR-2EGV 2.3): a tombstone retires the run to `stale`, so the two
+  // transient gauges whose meaning is definitively FALSE for a retired run —
+  // the OPEN-step gauge `pi_flow_step{…} 1` ("a step is in flight right now")
+  // and the phase gauge `pi_flow_phase{…} 1` ("the run is currently in this
+  // phase") — are DROPPED from the re-POSTed body. Neither carries a state
+  // label, so they cannot be value-flipped to stale like the state pair;
+  // dropping is the only lever, and it runs ONLY here (rewrites > 0
+  // guarantees the same body already flips a state line to stale, so the drop
+  // never happens without a tombstone). Correct under the official
+  // Pushgateway Replace semantics the round-trip assumes; on the
+  // merge-on-write homelab gateway (PMR-WBC2) an omission alone would be a
+  // no-op, which is why `runReconcilePass` DELETEs the group before
+  // re-POSTing — the drop is effective under both semantics. The PRIMARY
+  // lever stays the render-side suppression in flow/state-metrics.ts
+  // (`isTerminalState` / `isPhaseRetiredState`); this is the half that also
+  // cleans an ALREADY-STORED phantom. The `{` is load-bearing: it matches
+  // only `pi_flow_step{…}` / `pi_flow_phase{…}`, never
+  // `pi_flow_step_seconds{…}` or a hypothetical `pi_flow_phase`-prefixed
+  // sibling family, which stay.
   const dropped: string[] = []
   for (const line of out) {
     if (line.startsWith('pi_flow_step{')) continue
+    if (line.startsWith('pi_flow_phase{')) continue
     dropped.push(line)
   }
   return dropped.join('\n')
@@ -454,6 +472,13 @@ export interface ReconcileDeps {
     trackRef: string,
     mode: 'work' | 'personal',
   ): Promise<GroupBodyResult>
+  /** AIDEV-NOTE (PMR-2EGV 2.3): DELETE the whole stored group BEFORE the
+   *  tombstoned body is re-POSTed. The homelab gateway MERGES on write
+   *  (PMR-WBC2), so an omitted `pi_flow_phase{`/`pi_flow_step{` line only
+   *  disappears when the group is replaced wholesale — delete first, then
+   *  re-POST. A DELETE failure is fail-closed: no re-POST may follow (it
+   *  would leave the stale series served while reporting success). */
+  deleteGroup(trackRef: string, mode: 'work' | 'personal'): Promise<PushResult>
   /** Replace a group with the tombstoned body (POST to the same group URL). */
   pushTombstone(
     trackRef: string,
@@ -612,18 +637,44 @@ export async function runReconcilePass(
       continue
     }
     if (dryRun) continue
-    const pushed = await deps.pushTombstone(
+    // AIDEV-NOTE (PMR-2EGV 2.3): DELETE the stored group BEFORE re-POSTing
+    // the tombstone. The homelab gateway merges on write (PMR-WBC2), so the
+    // phase/step drops in `tombstoneBody` only take effect when the group is
+    // replaced wholesale. Fail-closed at every step: a DELETE failure skips
+    // with NO re-POST (a POST after a failed DELETE would leave the stale
+    // series served); a POST failure after a successful DELETE gets ONE
+    // bounded in-process retry, and if that fails too the group is gone, so
+    // the warning names the manual restore (`/flow-cost <ref> --push`).
+    const deleted = await deps.deleteGroup(tracking.trackRef, tracking.mode)
+    if (deleted.ok === false) {
+      const reason = deleted.error ?? 'pushgateway DELETE failed'
+      report.skipped.push({ ref, reason })
+      deps.warn(
+        `reconcile ${ref}: group delete failed: ${reason} — no re-POST attempted`,
+      )
+      continue
+    }
+    let pushed = await deps.pushTombstone(
       tracking.trackRef,
       tracking.mode,
       tombstone,
     )
+    if (pushed.ok === false) {
+      pushed = await deps.pushTombstone(
+        tracking.trackRef,
+        tracking.mode,
+        tombstone,
+      )
+    }
     if (pushed.ok === true) {
       report.tombstoned.push(ref)
       continue
     }
     const reason = pushed.error ?? 'pushgateway POST failed'
     report.skipped.push({ ref, reason })
-    deps.warn(`reconcile ${ref}: tombstone push failed: ${reason}`)
+    deps.warn(
+      `reconcile ${ref}: tombstone push failed after group delete (retried once): ${reason} — restore with /flow-cost ${ref} --push`,
+    )
   }
   return report
 }
