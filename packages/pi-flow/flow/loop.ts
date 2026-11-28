@@ -662,12 +662,14 @@ class FlowLoopImpl implements FlowLoop {
       // failure-style halt stays reserved for real misses. aven failure or
       // a missing field keeps the fail-closed halt. Resume: a later /flow
       // re-enters plan; after spec approval the refreshed prompt completes
-      // the phase.
+      // the phase. PMR-DMHH: the note tells the human that recording the
+      // answer (/flow answer <ref> approve) resumes the run automatically,
+      // with the manual /flow <ref> rerun kept as the fallback.
       if (phase === 'plan') {
         const planState = await this.deps.readPlanState(this.state.ref)
         if (planState === 'review') {
           const ref = this.state.ref
-          const text = `flow paused at plan: awaiting spec approval (plan-state=review) — approve via /flow answer ${ref} approve (human-only), then rerun /flow ${ref} (typing 'implement' as a plain message does NOT restart the flow — agent: tell the human to run /flow ${ref} before any implement/validate work)`
+          const text = `flow paused at plan: awaiting spec approval (plan-state=review) — approve via /flow answer ${ref} approve (human-only; the run then resumes automatically — no rerun needed). If the auto-resume does not land, rerun /flow ${ref} manually (typing 'implement' as a plain message does NOT restart the flow — agent: tell the human to run /flow ${ref} before any implement/validate work)`
           await this.deps.avenNote(ref, text)
           this.deps.journal({ kind: 'note', at: now(), ref, text })
           this.deps.notify(`/flow ${ref}: ${text}`, 'info')

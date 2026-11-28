@@ -263,6 +263,8 @@ test('plan settles without "planned" while plan-state=review: awaiting-approval 
   assert.equal(h.notes.length, 1)
   assert.match(h.notes[0].text, /awaiting spec approval/)
   assert.match(h.notes[0].text, /\/flow answer .* approve/)
+  // PMR-DMHH: the pause note announces the automatic resume on answer.
+  assert.match(h.notes[0].text, /resumes automatically/)
   assert.doesNotMatch(h.notes[0].text, /halted/)
   const last = h.notifications.at(-1)
   assert.equal(last?.level, 'info')
@@ -270,6 +272,7 @@ test('plan settles without "planned" while plan-state=review: awaiting-approval 
   // PMR-R5VB: the pause notify directs the human to the human-only answer
   // command; the loop journals a 'note' event for it.
   assert.match(last?.message ?? '', /\/flow answer .* approve/)
+  assert.match(last?.message ?? '', /resumes automatically/)
   const noteEvent = h.events.find((e) => e.kind === 'note')
   assert.ok(noteEvent, 'plan pause must journal a note event')
   // PMR-XTQQ: the pause ALSO journals a paused loop-state snapshot (the last
