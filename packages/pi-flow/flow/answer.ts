@@ -4,6 +4,10 @@
 // injected AnswerDeps object is the only side-effect surface, so the agent structurally
 // cannot invoke this path on its own behalf (subtask 1.4 wires the /flow
 // handler dispatch on the leading `answer` token BEFORE parseFlowArgs).
+// AIDEV-NOTE: PMR-DMHH — the optional AnswerDeps.onGateAnswered hook is the
+// SOLE wake seam: it fires only after a successful receipt record, and its
+// implementation lives outside this module (dispatcher-owned, wired in
+// index.ts). This module itself never injects a user message.
 
 import type { AnswerChoice, AnswerGate } from '../aven/client.ts'
 import { parseRefKind } from './ref-kind.ts'
@@ -63,6 +67,17 @@ export interface AnswerDeps {
   /** Best-effort local journal append; may throw, callers swallow. */
   appendJournal(event: FlowRunEventSubset): Promise<void>
   now(): string
+  // AIDEV-NOTE: PMR-DMHH — optional post-record wake hook. Invoked at the END
+  // of executeFlowAnswer, only after a successful metadata write (the receipt
+  // is durable) and after the final notify; wrapped in a fail-soft try/catch
+  // so a wake failure never retro-fails the answer. Dispatcher-owned: the
+  // implementation (flow/answer-wake.ts wakeOnGateAnswer plus the pi
+  // user-message injection) is wired in index.ts — this module stays pi-free.
+  onGateAnswered?(
+    ref: string,
+    gate: AnswerGate,
+    choice: AnswerChoice,
+  ): Promise<void> | void
 }
 
 // AIDEV-NOTE: structural subset of run-state.ts's FlowRunEvent 'gate-answer'
@@ -122,4 +137,14 @@ export async function executeFlowAnswer(
     `flow answer: ${ref} ${gate}=${choice} recorded (aven metadata + note + journal)`,
     'info',
   )
+
+  // AIDEV-NOTE: PMR-DMHH — post-record wake hook (optional, dispatcher-owned).
+  // Fail-soft: the receipt is already durable; a wake failure never fails the answer.
+  if (deps.onGateAnswered !== undefined) {
+    try {
+      await deps.onGateAnswered(ref, gate, choice)
+    } catch {
+      // Swallowed — the dispatcher's implementation notifies on failure.
+    }
+  }
 }

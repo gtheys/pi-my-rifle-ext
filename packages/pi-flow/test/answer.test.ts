@@ -199,12 +199,62 @@ describe('executeFlowAnswer', () => {
     assert.match(notes[0] ?? '', /recorded/)
   })
 
-  it('module source contains no sendUserMessage and no pi import (no model turn, PMR-R5VB)', async () => {
-    const source = await readFile(
-      fileURLToPath(new URL('../flow/answer.ts', import.meta.url)),
-      'utf8',
-    )
-    assert.ok(!source.includes('sendUserMessage'))
-    assert.ok(!/from ['"]@earendil-works\/pi-coding-agent['"]/.test(source))
+  it('onGateAnswered hook receives (ref, gate, choice) after the final notify (PMR-DMHH)', async () => {
+    const order: string[] = []
+    const calls: Array<[string, string, string]> = []
+    const { deps } = makeDeps({
+      notify(_msg, _level) {
+        order.push('notify')
+      },
+      async onGateAnswered(ref, gate, choice) {
+        order.push('hook')
+        calls.push([ref, gate, choice])
+      },
+    })
+    await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'approve' }, deps)
+    assert.deepEqual(calls, [['PMR-ZTVG', 'spec', 'approve']])
+    assert.deepEqual(order, ['notify', 'hook'])
+  })
+
+  it('onGateAnswered hook is NOT called when the metadata write fails (ISC-8)', async () => {
+    let hookCalled = false
+    const { deps } = makeDeps({
+      async writeGateAnswer() {
+        return false
+      },
+      async onGateAnswered() {
+        hookCalled = true
+      },
+    })
+    await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'approve' }, deps)
+    assert.equal(hookCalled, false)
+  })
+
+  it('a throwing onGateAnswered hook never fails the answer; final notify still sent', async () => {
+    const { deps, notes } = makeDeps({
+      async onGateAnswered() {
+        throw new Error('wake boom')
+      },
+    })
+    await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'approve' }, deps)
+    assert.equal(notes.length, 1)
+    assert.match(notes[0] ?? '', /recorded/)
+  })
+
+  it('module sources contain no sendUserMessage and no pi import (no model turn, PMR-R5VB / ISC-6)', async () => {
+    for (const rel of ['../flow/answer.ts', '../flow/answer-wake.ts']) {
+      const source = await readFile(
+        fileURLToPath(new URL(rel, import.meta.url)),
+        'utf8',
+      )
+      assert.ok(
+        !source.includes('sendUserMessage'),
+        `${rel} must stay send-free`,
+      )
+      assert.ok(
+        !/from ['"]@earendil-works\/pi-coding-agent['"]/.test(source),
+        `${rel} must not import pi`,
+      )
+    }
   })
 })
