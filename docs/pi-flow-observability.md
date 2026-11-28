@@ -367,7 +367,7 @@ values come from the closed enums above.
 | --- | --- | --- | --- |
 | `pi_flow_state` | `ref, state, reason` | 1 | current state (`reason=""` when N/A) |
 | `pi_flow_state_start_seconds` | `ref, state, reason` | epoch seconds | when the current state began — alerts compute `time() - …` so a wait ages **without needing pushes** (liveness gates on `running`; a `waiting_human` ref gets no re-push, so a duration gauge would freeze) |
-| `pi_flow_phase` | `ref, phase` | 1 | current phase |
+| `pi_flow_phase` | `ref, phase` | 1 | current phase — emitted only while the state is `running`/`waiting_human`/`waiting_machine`/`halted`; **no line for `done`/`stale`** (PMR-2EGV). Halted deliberately KEEPS the phase (a halted run is still IN its phase and may resume) — unlike the open-step gauge, which is also suppressed on `halted` |
 | `pi_flow_wait_seconds` | `ref, wait_kind, reason` | cumulative seconds | total wait per kind/reason across the run |
 | `pi_flow_step` | `ref, phase, step` | 1 | in-flight **registered** step (last `step-start` without a stop) — only names in `flow/steps.ts::STEP_REGISTRY` reach this label (fix-round-3, deviation #3) |
 | `pi_flow_step_seconds` | `ref, phase, step` | cumulative seconds | completed **registered** step durations — same registry closure; the journal + Loki line still carry free-form names |
@@ -406,17 +406,12 @@ v2 lines. Bare lines are the repo convention, not an omission — see the module
 3. **run-title tail block (PMR-9DZ0)** — `pi_flow_run_title_info{ref,title} 1`, the additive journal-derived info
    series rendered by `run-health.ts` itself (last title-carrying `run-start` wins, no line when the journal has no
    title). It is neither frozen vocabulary nor a v2 state family, and it appends after both, so every line above it
-   keeps its exact position byte-for-byte. `filterGroupLines` (`flow/push.ts`) strips it from a re-POSTed group body.
-   That prune only ever runs on a **dead** run: `filterGroupLines` is reachable only through `fetchGroupBody`, whose
-   lone caller is the reconcile tombstone, and the re-POST fires only once `tombstoneBody` flips a state line to
-   `stale`. Its effect is NOT to protect the join — the stored group from the last fresh push carries the *current*
-   title, so: under official Pushgateway **replace** semantics dropping the line on tombstone **deletes the run's
-   current title**, and the cost/history panels lose their `group_left (title)` join and fall back to the bare ref;
-   on the **merge-on-write** homelab gateway the drop is a **no-op** (an omitted series keeps being served, so it
-   cannot delete a stored title either) and a title *change* can leave the old series served until a fresh push
-   overwrites it or it is deleted by hand (accepted residual — same class as the `pi_flow_step` drop below;
-   `topk by (ref) (1, pi_flow_run_title_info)` is the dashboard-side lever). The drop is kept as the conservative
-   choice: a retired run has no live title to advertise under replace semantics, and under merge it costs nothing.
+   keeps its exact position byte-for-byte. `filterGroupLines` (`flow/push.ts`) **keeps** it in every fetched group
+   body (PMR-2EGV — this supersedes the PMR-9DZ0 2.2 / PMR-2CPZ prune): terminal publication re-posts the full
+   stored body — on the merge-on-write gateway (PMR-WBC2) after a DELETE of the group — so the title must ride that
+   re-post to survive. Dropping it would permanently delete run-title history, and keeping it cannot resurrect a
+   stale title: the fresh running-phase push overwrites the series with the CURRENT title, and the terminal re-post
+   carries forward whatever the last fresh push stored.
 
 **Retired (PMR-ZV9Y 7.1), rendered nowhere:** `pi_flow_run_status`, `pi_flow_run_halt_reason`,
 `pi_flow_human_wait_seconds`, `pi_flow_gate_wait_seconds`.
@@ -424,14 +419,19 @@ v2 lines. Bare lines are the repo convention, not an omission — see the module
 **Tombstone (reconcile).** `tombstoneBody` (`flow/reconcile.ts`) does the v2 label-VALUE surgery on the **state
 lines** — `pi_flow_state` / `pi_flow_state_start_seconds` with
 `state="halted"|"waiting_human"|"waiting_machine"` become `state="stale"` — **and drops the transient
-`pi_flow_step{…}` open-step gauge** from the re-POSTed body (P3a). `pi_flow_step` is the only v2 family with no
-`state` label whose meaning ("a step is in flight right now") is definitively false for a retired run, so it cannot
-be value-flipped — dropping is the only lever; it fires only when a state line was flipped and never touches
-`pi_flow_step_seconds`. The **primary** anti-phantom lever is render-side suppression (`state-metrics.ts`
-`isTerminalState` emits no open-step line for a halted/done/stale run); the tombstone drop is the belt-and-braces
-half that also cleans an already-stored phantom on a replace-semantic gateway (a harmless no-op on the
-merge-on-write homelab gateway, PMR-WBC2). Every other family (`pi_flow_phase`, `pi_flow_wait_seconds`,
-`pi_flow_step_seconds`, the counters, cost rows) is re-emitted byte-identical. Candidacy stays journal-keyed (the
+`pi_flow_step{…}` open-step gauge and the transient `pi_flow_phase{…}` gauge** from the re-POSTed body. Both drops
+fire only when a state line was actually flipped, and neither touches `pi_flow_step_seconds`. Neither family has a
+`state` label to value-flip: `pi_flow_step` means "a step is in flight right now" and `pi_flow_phase` means "the run
+is currently in this phase" (PMR-2EGV), both definitively false for a retired run — dropping is the only lever.
+Because the gateway merges on write (PMR-WBC2), an omitted line alone never deletes anything, so `runReconcilePass`
+**DELETEs the group and then re-POSTs the transformed body** (one bounded in-process POST retry after a successful
+DELETE; a DELETE failure skips with no POST attempted) — that wholesale replace is what makes the drops effective:
+the group is rebuilt from exactly the transformed body. Everything not targeted survives — the title
+(`pi_flow_run_title_info`, kept in fetched bodies per the push-body section above), `pi_flow_wait_seconds`,
+`pi_flow_step_seconds`, the counters and the cost rows are re-emitted byte-identical. The **primary** anti-phantom
+lever stays render-side suppression (`state-metrics.ts`: `isPhaseRetiredState` retires the phase gauge on
+done/stale only — halted keeps it — while `isTerminalState` retires the open-step gauge on halted/done/stale); the
+tombstone delete+re-post is the half that cleans an already-stored series. Candidacy stays journal-keyed (the
 projected loop status), so retiring the v1 status series did not change which refs are stale — only which lines in a
 fetched body are rewritten. A stored group that predates the v2 render carries only v1 lines, so the tombstone reads
 it as "already clean" and never re-posts it — harmless because every consumer was cut to v2 (§10). §5 keeps the
@@ -655,7 +655,12 @@ Four header **stat tiles** — `Waiting on me` (count of `pi_flow_state{state="w
 3. **Live state — all runs** (table) — `pi_flow_state` (state + reason), `pi_flow_phase`, `pi_flow_step`,
    `pi_flow_state_start_seconds`, `pi_flow_run_start_seconds`, `push_time_seconds`. This row is the single view of
    every run's current state, phase and in-flight step; the value mappings turn `stale` into a gray "stale (ticket
-   closed)" so tombstoned runs drop out of the attention rows while their cost history stays browsable.
+   closed)" so tombstoned runs drop out of the attention rows while their cost history stays browsable. The Phase
+   and Step cells of a `done`/`stale` row are **empty by design** (PMR-2EGV — the gauges are not rendered for
+   terminal states, and the outer join on `ref` keeps the row, so the empty cell is the desired UX, not a broken
+   join): `running`/`waiting_human`/`waiting_machine`/`halted` rows keep their phase, and the open step still
+   appears only on non-terminal runs. No dashboard JSON change was needed for this — the query already tolerates
+   the missing series.
 4. **Retries per ticket** (table) — the attempt-ledger + blocker counters (`pi_flow_retry_attempts`,
    `pi_flow_blocker_retries`), joined by `ref`.
 5. **Gate decisions** + **Worktree sweep outcomes** (barcharts) — `pi_flow_gate_decisions_total` grouped by
@@ -706,7 +711,9 @@ Two new v2 rows plus the kept tool/duration panels:
   the link** that opens the trace at that step.
 - Current phase / current step tiles read `pi_flow_phase` / `pi_flow_step` (`max by (ref, phase)` /
   `max by (ref, step)`), and the tool-error, tool-failure and run-duration panels are unchanged (their metrics are
-  kept). `Traces by flow.ref` keeps its root+phase table.
+  kept). The current-phase tile lists only non-terminal refs plus `halted` ones: a `done`/`stale` run has no
+  `pi_flow_phase` line (PMR-2EGV), while a halted run keeps its phase; the current-step tile stays non-terminal
+  only, as before. `Traces by flow.ref` keeps its root+phase table.
 
 ### `piflow-orchestrator`, `piflow-subagents`, `piflow-adhoc` — vocabulary pass only (PMR-ZV9Y 6.4)
 
