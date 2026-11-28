@@ -42,6 +42,33 @@ const INJECTED_LABEL_KEYS: ReadonlySet<string> = new Set([
   'instance',
 ])
 
+// AIDEV-NOTE (PMR-8NJZ): the two CURRENT-STATE families — the only series
+// whose `state`/`reason` label values are normalized out of the superset
+// identity. A terminal publication INTENTIONALLY replaces every prior
+// current-state variant (running/waiting) with the fresh terminal one
+// (done/stale), so the stored `pi_flow_state{state="running"}` pair can
+// never appear in the fresh body verbatim — treating that difference as
+// lost history made the guard skip every real terminal purge (verified live
+// on PMR-V5AH). This normalization is scoped to EXACTLY these two family
+// names and to EXACTLY the state/reason labels: every other identity label
+// (ref, and any future non-state dimension) stays significant, and no other
+// family (cost/title/durations/wait/step_seconds/…) is touched — a fresh
+// body missing a stored series of any of those still SKIPs, so the
+// cost/history protection is not weakened. A fresh body that lacks the
+// current-state family entirely also still SKIPs (fail-closed): the stored
+// identity is then absent from the fresh identity set like any other
+// missing series.
+const CURRENT_STATE_NAMES: ReadonlySet<string> = new Set([
+  'pi_flow_state',
+  'pi_flow_state_start_seconds',
+])
+
+/** Label keys excluded from the identity of the current-state families. */
+const CURRENT_STATE_VARIABLE_LABEL_KEYS: ReadonlySet<string> = new Set([
+  'state',
+  'reason',
+])
+
 export type TerminalPurgeDecision =
   | { action: 'purge' }
   | { action: 'post' }
@@ -85,7 +112,16 @@ function parseSeriesLine(line: string): SeriesLine | null {
     const close = trimmed.lastIndexOf('}')
     if (close > open) {
       const pairs = labelPairs(trimmed.slice(open + 1, close))
-      const kept = pairs.filter((pair) => !INJECTED_LABEL_KEYS.has(pair.key))
+      // PMR-8NJZ: on the two current-state families the state/reason label
+      // values are per-publication, not identity — see CURRENT_STATE_NAMES.
+      const stateFamily = CURRENT_STATE_NAMES.has(name)
+      const kept = pairs.filter((pair) => {
+        if (INJECTED_LABEL_KEYS.has(pair.key)) return false
+        if (stateFamily && CURRENT_STATE_VARIABLE_LABEL_KEYS.has(pair.key)) {
+          return false
+        }
+        return true
+      })
       kept.sort((a, b) => {
         const left = `${a.key}=${a.value}`
         const right = `${b.key}=${b.value}`
@@ -123,7 +159,12 @@ function seriesDisplay(line: SeriesLine): string {
  *     the plain POST is enough);
  *   - residue present AND every stored NON-target series is also in the fresh
  *     body (same metric name + same label set after stripping the injected
- *     job/mode/instance labels; sample values ignored) → 'purge';
+ *     job/mode/instance labels; sample values ignored) → 'purge'. The two
+ *     current-state families (pi_flow_state / pi_flow_state_start_seconds)
+ *     additionally ignore their state/reason label values — a terminal
+ *     publication intentionally replaces the prior current-state variant
+ *     (PMR-8NJZ) — while a fresh body missing those families entirely still
+ *     skips like any other missing series;
  *   - any stored non-target series missing from the fresh body → 'skip',
  *     naming the missing series (deleting would lose it — the merge-on-write
  *     gateway keeps it otherwise, and the pair-runbook cleans it later).

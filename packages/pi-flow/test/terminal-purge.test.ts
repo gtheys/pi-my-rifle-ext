@@ -102,6 +102,77 @@ test('planTerminalPurge: label order does not change the identity', () => {
   })
 })
 
+// PMR-8NJZ — the verified live failure: the terminal publication
+// intentionally replaces the prior current-state variants (running/waiting)
+// with the fresh terminal state (done/stale), so for the two current-state
+// families ONLY (pi_flow_state, pi_flow_state_start_seconds) the identity
+// must ignore the state/reason label values — while every other label
+// (ref, and any future non-state dimension) stays significant.
+const STORED_STATE_RUNNING =
+  'pi_flow_state{job="pi-flow",ref="TP-9",state="running",reason=""} 1'
+const STORED_STATE_START_RUNNING =
+  'pi_flow_state_start_seconds{job="pi-flow",ref="TP-9",state="running",reason=""} 1700000000'
+const STORED_STATE_WAITING =
+  'pi_flow_state{job="pi-flow",ref="TP-9",state="waiting",reason="question"} 1'
+const STORED_STATE_START_WAITING =
+  'pi_flow_state_start_seconds{job="pi-flow",ref="TP-9",state="waiting",reason="question"} 1700000000'
+const FRESH_STATE_DONE = 'pi_flow_state{ref="TP-9",state="done",reason=""} 1'
+const FRESH_STATE_START_DONE =
+  'pi_flow_state_start_seconds{ref="TP-9",state="done",reason=""} 1700000100'
+const FRESH_STATE_STALE =
+  'pi_flow_state{ref="TP-9",state="stale",reason="question"} 1'
+const FRESH_STATE_START_STALE =
+  'pi_flow_state_start_seconds{ref="TP-9",state="stale",reason="question"} 1700000100'
+
+test('planTerminalPurge: stored running state replaced by fresh done purges (PMR-8NJZ live failure)', () => {
+  const stored = body(
+    STORED_STATE_RUNNING,
+    STORED_STATE_START_RUNNING,
+    STORED_PHASE,
+    STORED_COST,
+  )
+  const fresh = body(FRESH_STATE_DONE, FRESH_STATE_START_DONE, FRESH_COST)
+  assert.deepEqual(planTerminalPurge(stored, fresh), { action: 'purge' })
+})
+
+test('planTerminalPurge: stored waiting state replaced by fresh stale purges', () => {
+  const stored = body(
+    STORED_STATE_WAITING,
+    STORED_STATE_START_WAITING,
+    STORED_PHASE,
+    STORED_COST,
+  )
+  const fresh = body(FRESH_STATE_STALE, FRESH_STATE_START_STALE, FRESH_COST)
+  assert.deepEqual(planTerminalPurge(stored, fresh), { action: 'purge' })
+})
+
+test('planTerminalPurge: a fresh body missing the current-state families entirely still skips (fail-closed)', () => {
+  const stored = body(
+    STORED_STATE_RUNNING,
+    STORED_STATE_START_RUNNING,
+    STORED_PHASE,
+    STORED_COST,
+  )
+  const fresh = body(FRESH_COST)
+  const decision = planTerminalPurge(stored, fresh)
+  assert.equal(decision.action, 'skip')
+  assert.match(decision.reason ?? '', /pi_flow_state/)
+  assert.match(decision.reason ?? '', /pi_flow_state_start_seconds/)
+})
+
+test('planTerminalPurge: non-state identity labels on the state families remain significant', () => {
+  // Same family, different ref — normalizing state/reason must not blur
+  // genuine identity differences into a purge.
+  const stored = body(STORED_STATE_RUNNING, STORED_PHASE, STORED_COST)
+  const fresh = body(
+    'pi_flow_state{ref="TP-OTHER",state="done",reason=""} 1',
+    FRESH_COST,
+  )
+  const decision = planTerminalPurge(stored, fresh)
+  assert.equal(decision.action, 'skip')
+  assert.match(decision.reason ?? '', /pi_flow_state/)
+})
+
 test('planTerminalPurge: a stored non-target series missing from the fresh body skips and names it', () => {
   // The rotated-session case: the stored group still has a cost row the fresh
   // rollup no longer produces — deleting would lose it for good.
@@ -194,6 +265,42 @@ test('purgeTerminalResidue: residue plus a fresh superset deletes the group', as
   )
   assert.deepEqual(outcome, { kind: 'purged' })
   assert.deepEqual(t.calls, ['fetch', 'delete'])
+})
+
+test('purgeTerminalResidue: stored running state + fresh done with phase residue deletes the group (PMR-8NJZ)', async () => {
+  const t = purgeDeps({
+    stored: body(
+      STORED_STATE_RUNNING,
+      STORED_STATE_START_RUNNING,
+      STORED_PHASE,
+      STORED_COST,
+    ),
+  })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE_DONE, FRESH_STATE_START_DONE, FRESH_COST),
+  )
+  assert.deepEqual(outcome, { kind: 'purged' })
+  assert.deepEqual(t.calls, ['fetch', 'delete'])
+})
+
+test('purgeTerminalResidue: a fresh body missing the current-state families skips without a DELETE', async () => {
+  const t = purgeDeps({
+    stored: body(STORED_STATE_RUNNING, STORED_PHASE, STORED_COST),
+  })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_COST),
+  )
+  assert.equal(outcome.kind, 'skipped')
+  if (outcome.kind === 'skipped') {
+    assert.match(outcome.reason, /pi_flow_state/)
+  }
+  assert.deepEqual(t.calls, ['fetch'])
 })
 
 test('purgeTerminalResidue: a missing stored series skips without a DELETE', async () => {
