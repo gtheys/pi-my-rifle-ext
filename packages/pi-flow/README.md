@@ -499,7 +499,9 @@ Push failures print a warning and never fail the command; rerun `/flow-cost <ref
 
 **Automatic push**: with `PI_FLOW_PUSHGATEWAY_URL` set, the same rollup is pushed for you whenever a `/flow` run ends — completed, halted, or paused for spec approval. A one-line notice confirms it (`flow-cost <ref>: cost metrics pushed to the pushgateway.`); a failure shows a warning with the retry command. With the URL unset nothing happens. Pushing is idempotent (same-identity series are overwritten in place — official Pushgateway replaces the whole group, the homelab build was verified to merge on write, PMR-WBC2), so a resumed flow just refreshes the numbers. The rollup covers spawned workers and, for runs started after the `main-session` journal event existed, the main session split across plan / implement / validate. It also includes a per-phase **step outputs** section summarizing `flow_submit` submissions (advisory evidence, never blocking). While a run is still in flight the daemon refreshes the same body on its own timer — see [Liveness](#liveness-running-flow-visibility).
 
-**Run title info (`pi_flow_run_title_info{ref,title} 1`).** One extra line per run carries the ticket title so the boards can show `PMR-9DZ0 — Show the ticket title next to every ref` instead of a bare ref. It is an **info series** (value always `1`, one series per `ref`, labels `ref` and `title`) and it is **journal-derived**: the title is resolved once at run-start (aven's ticket title in personal mode, the Jira summary in work mode, sanitized to a single ≤120-char line) and journaled on the `run-start` event, and every push body re-renders it from that journal — never from a live ticket lookup at push time. That is what lets the daemon-side liveness push (see [Liveness](#liveness-running-flow-visibility)) carry it too: both push paths render the same body through `buildPushBody(trackRef, rows, durations, events)`. The render rule is **last title wins** — a resume that re-journals `run-start` with a new title supersedes the old one, while a resume whose lookup failed journals no title and therefore keeps the earlier one — and a run with no title anywhere in its journal emits **no line at all**, never an empty one. `filterGroupLines` (`flow/push.ts`) drops the family from every re-POSTed group body (the tombstone path in [Reconcile](#reconcile-stale-run-tombstoning)). That prune only ever touches a **dead** run — `filterGroupLines` is reachable only through `fetchGroupBody`, whose lone caller is the reconcile tombstone, and the re-POST fires only once a state line flips to `stale` — and its effect is **not** to protect the join: the stored group from the last fresh push carries the *current* title. So under official Pushgateway **replace** semantics dropping the line on tombstone **deletes the run's current title**, and the cost/history panels lose their `group_left (title)` join and fall back to the bare ref; on the homelab gateway, which **merges on write**, the drop is a **no-op** (merging is precisely why omitting the line cannot delete an already-stored series), and a title *change* across runs of one tracking ref keeps the old series served until a fresh push overwrites it or it is removed by hand (duplicate `group_left (title)` join rows on the boards). The drop is kept anyway as the conservative choice — a retired run has no live title to advertise under replace semantics, and under merge it costs nothing. That residual is accepted and recorded in the `flow/push.ts` AIDEV note; the dashboard-side lever is `topk by (ref) (1, pi_flow_run_title_info)`. Every fresh push re-adds exactly the current title, so the normal push path is never affected. Consumers query it as `... * on (ref) group_left (title) pi_flow_run_title_info`, with an `or ... unless on (ref)` fallback arm so title-less runs (including every run journaling before this landed) stay visible; the label `ref` is preserved, so `ref=~"$ref"` filtering keeps working. Runs started before the title was journaled pick it up on their next start or resume.
+**Terminal purge (done/stale publications).** `pi_flow_phase` means "the phase the run is in right now", so the render path stops emitting it once a run derives `done` or `stale` (PMR-2EGV — a halted run is still in its phase and keeps the line). But the homelab gateway merges on write, so an omitted line is never deleted: the phase series stored while the run was active would be served forever. The automatic push therefore precedes the terminal POST with a **guarded purge** (`flow/terminal-purge.ts`): read the stored group back, and DELETE the group only when the fresh terminal body provably still contains every stored series except the purge targets — the two in-flight gauges the render path already suppresses on terminal runs, `pi_flow_phase` and the open-step `pi_flow_step` — then POST the terminal body as usual, recreating the group without the residue. Halted and paused publications keep the plain POST. Every failure mode degrades to a warning plus the plain POST — the purge never blocks the push: a guard skip (a stored non-target series missing from the fresh body, e.g. a rotated session file lost a cost row) leaves the residue in place and names the manual runbook (DELETE the pushgateway group, then `/flow-cost <ref> --push`); a failed read or DELETE warns the same way and pushes without cleanup. A POST failure keeps the existing `/flow-cost <ref> --push` restore warning. The manual `/flow-cost <ref> --push` itself stays a plain, non-destructive POST — it never deletes a group.
+
+**Run title info (`pi_flow_run_title_info{ref,title} 1`).** One extra line per run carries the ticket title so the boards can show `PMR-9DZ0 — Show the ticket title next to every ref` instead of a bare ref. It is an **info series** (value always `1`, one series per `ref`, labels `ref` and `title`) and it is **journal-derived**: the title is resolved once at run-start (aven's ticket title in personal mode, the Jira summary in work mode, sanitized to a single ≤120-char line) and journaled on the `run-start` event, and every push body re-renders it from that journal — never from a live ticket lookup at push time. That is what lets the daemon-side liveness push (see [Liveness](#liveness-running-flow-visibility)) carry it too: both push paths render the same body through `buildPushBody(trackRef, rows, durations, events)`. The render rule is **last title wins** — a resume that re-journals `run-start` with a new title supersedes the old one, while a resume whose lookup failed journals no title and therefore keeps the earlier one — and a run with no title anywhere in its journal emits **no line at all**, never an empty one. `filterGroupLines` (`flow/push.ts`) **keeps** the family in every fetched group body (PMR-2EGV, superseding the PMR-9DZ0/PMR-2CPZ prune). Terminal publication — the done purge and the stale tombstone — DELETEs the group and re-POSTs the stored body on this merge-on-write gateway, so the title must ride that re-post to survive: dropping it would delete run-title history, because the stored group is rebuilt from exactly what is sent. Keeping it cannot resurrect a stale title: every fresh push re-renders the current title from the journal and overwrites the series in place, and a terminal re-post carries forward whatever the last fresh push stored. Consumers query it as `... * on (ref) group_left (title) pi_flow_run_title_info`, with an `or ... unless on (ref)` fallback arm so title-less runs (including every run journaling before this landed) stay visible; the label `ref` is preserved, so `ref=~"$ref"` filtering keeps working. Runs started before the title was journaled pick it up on their next start or resume.
 
 ### Reconcile (stale run tombstoning)
 
@@ -540,8 +542,8 @@ closed PER REF: one bad shell-out costs one tombstone, not the whole pass, and
 the question can only ever cancel a tombstone — it is asked solely for refs
 the listing already lacked.
 
-**What a tombstone does.** The run's Pushgateway group is re-pushed with three
-changes and nothing else:
+**What a tombstone does.** The run's Pushgateway group is deleted and
+re-pushed from its stored body, with these changes and nothing else:
 
 - `pi_flow_state{…}` and `pi_flow_state_start_seconds{…}` whose
   `state="halted"|"waiting_human"|"waiting_machine"` become `state="stale"` —
@@ -551,38 +553,44 @@ changes and nothing else:
   write rather than applying official Pushgateway replace semantics
   (PMR-WBC2, verified live 2026-11-24): same-identity series are overwritten in
   place, so `state="stale"` replaces the old value.
-- the transient `pi_flow_step{…} 1` **open-step gauge is dropped** from the
-  re-POSTed body. It is the only v2 family with no `state` label whose whole
-  meaning ("a step is in flight right now") is definitively false for a retired
-  run, so it cannot be value-flipped to `stale` — dropping it is the only lever.
-  The drop fires only when a state line was actually flipped (never for a live
-  run), matches `pi_flow_step{` and not `pi_flow_step_seconds{`, and is the
-  belt-and-braces half of the anti-phantom fix: the **primary** lever is
-  render-side suppression in `flow/state-metrics.ts` (a halted/done/stale run
-  emits no open-step line at all), so this drop also cleans an ALREADY-STORED
-  phantom on a replace-semantic gateway. On the merge-on-write homelab gateway
-  it degrades to a harmless no-op, exactly like the now-retired `halt_reason`
-  drop.
-- the `pi_flow_run_title_info{…}` title series is **pruned from the fetched body**
-  before the re-POST (`filterGroupLines` in `flow/push.ts`, PMR-9DZ0). It is not a
-  stale-run signal and it is re-rendered from the journal by every fresh push, so
-  this prune only ever affects a dead run (it fires once a state line flips to
-  `stale`), and the stored group from the last fresh push carries the *current*
-  title. Under official Pushgateway replace semantics the omission therefore
-  **deletes the run's current title** on tombstone — cost/history panels lose
-  their `group_left (title)` join and fall back to the bare ref; on the
-  merge-on-write homelab gateway it is a no-op that cannot delete a stored title
-  either (accepted residual — see the **Run title info** paragraph above). The
-  drop is kept as the conservative choice either way.
+- the transient `pi_flow_step{…} 1` **open-step gauge and the
+  `pi_flow_phase{…} 1` current-phase gauge are dropped** from the re-POSTed
+  body. Both are in-flight evidence ("a step is in flight right now", "the run
+  is currently in this phase") that is definitively false for a retired run,
+  so neither can be value-flipped to `stale` — dropping them is the only lever.
+  The drops fire only when a state line was actually flipped (never for a live
+  run), match the exact `pi_flow_step{` / `pi_flow_phase{` prefixes and not
+  the cumulative `pi_flow_step_seconds{` / `pi_flow_wait_seconds{` siblings,
+  and are the belt-and-braces half of the anti-phantom fix: the **primary**
+  lever is render-side suppression in `flow/state-metrics.ts` (a
+  halted/done/stale run emits no open-step line; a done/stale run emits no
+  phase line), so these drops also clean an ALREADY-STORED phantom. Because
+  the homelab gateway merges on write, the pass DELETEs the group before
+  re-POSTing, so the drops take effect there too.
+- the `pi_flow_run_title_info{…}` title series **stays in the fetched body**
+  and is re-posted with it (`filterGroupLines` in `flow/push.ts`, PMR-2EGV
+  superseding the PMR-9DZ0 prune). Terminal publication re-posts the full
+  stored body after the group delete, so the title must ride that re-post to
+  survive: dropping it would delete run-title history. Every fresh push
+  re-renders the current title from the journal, so keeping it cannot
+  resurrect a stale one (see the **Run title info** paragraph above).
 
 Every other line (cost, tokens, tool calls, durations, gate decisions, retry
-and blocker counters, worktree sweep, run start, `pi_flow_run_role_info`, and the
-remaining non-state v2 families `pi_flow_phase`/`pi_flow_wait_seconds`/
-`pi_flow_step_seconds`) is re-emitted byte-identical, so done-run cost history on
-the runs board is untouched. **Nothing is ever deleted** — deleting the group
-would erase those cost rows too (the `pi_flow_step` and `pi_flow_run_title_info`
-omissions are per-series omissions inside a full-group re-POST, not a group
-delete).
+and blocker counters, worktree sweep, run start, `pi_flow_run_role_info`, the
+`pi_flow_run_title_info` title series, and the remaining non-state v2 families
+`pi_flow_wait_seconds`/`pi_flow_step_seconds`) is re-emitted byte-identical, so
+done-run cost history on the runs board is untouched. The pass DELETEs the
+group and then re-POSTs the transformed body — on this merge-on-write gateway
+that is what makes the phase/step drops effective, and it is safe by
+construction: the re-posted body is a transform of the group read seconds
+earlier, so every non-target family is rebuilt wholesale. No non-target family
+is intended to be lost. A DELETE failure skips with no re-POST at all (the
+group stays untouched); a POST failure after a successful DELETE gets one
+bounded in-process retry, and if that fails too the warning names
+`/flow-cost <ref> --push` as the restore path (the body is deterministic from
+the journal and session files). The one accepted residual: a process crash in
+the narrow DELETE→POST window leaves the group gone until that same manual
+restore is run.
 
 One consequence of cutting over to v2 (matches the 6.5 cutover): a group
 **stored before the v2 render landed** carries only v1 lines and no
@@ -638,9 +646,10 @@ instead (retire every halted/waiting group whose ticket is closed) is
 deliberately out of scope: a stored group carries no identity beyond its
 `ref` label, so a sweep means guessing which journal that ref belongs to, and
 a sweep that ignores `ref` entirely would reach adhoc runs and other jobs'
-groups. If this bites, `/flow-reconcile-push` cannot help either — retire the
-series by hand (re-push the group without the v2 state line) or let the
-`piflow-waiting-on-human` rule page and close the loop.
+groups. If this bites, `/flow-reconcile-push` cannot help either — snapshot the
+full `/metrics` dump, DELETE only the affected group, then re-push its retained
+body (omitting the v2 state line is not enough on the merge-on-write gateway),
+or let the `piflow-waiting-on-human` rule page and close the loop.
 
 **Fail-closed on aven errors.** If `aven list` fails, times out, or returns
 something unexpected, the pass tombstones **nothing** and logs exactly one

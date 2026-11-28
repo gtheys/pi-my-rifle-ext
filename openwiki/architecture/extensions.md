@@ -413,7 +413,16 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   automatically when a run ends and on the daemon's liveness re-push (env-gated
   by `PI_FLOW_PUSHGATEWAY_URL`, idempotent; `/flow-cost --push` is the manual
   retry/backfill); a stale closed run's `pi_flow_state` is tombstoned to
-  `state="stale"` by reconcile. The four v1 state-vocabulary lines
+  `state="stale"` by reconcile. `pi_flow_phase` is emitted only while a run is
+  running, waiting, or halted — done/stale runs serve no phase line (PMR-2EGV).
+  Because the homelab gateway merges on write, terminal publication removes
+  stored residue actively: the done autopush runs a guarded purge (read the
+  group back, DELETE only when the fresh body covers every stored non-target
+  series, then POST) and the reconcile tombstone DELETEs the group and
+  re-POSTs its transformed body, so stored `pi_flow_phase`/`pi_flow_step`
+  residue is removed while all other history (cost, durations, title) survives
+  — the manual `/flow-cost --push` stays a plain, non-destructive POST. The
+  four v1 state-vocabulary lines
   (`pi_flow_run_status`, `pi_flow_run_halt_reason`, `pi_flow_human_wait_seconds`,
   `pi_flow_gate_wait_seconds`) are retired. (2) **Loki** — the live-session
   writer fan-out (`telemetry/dispatch.ts` → `telemetry/loki.ts`, session-side
