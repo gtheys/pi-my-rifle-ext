@@ -12,7 +12,9 @@ worker can execute. Two stages, gated:
   ticket in `plan-state=review`. NO aven tree yet.
 - **Stage 2 — create the tree**: only after the user explicitly approves
   ("approve <REF>"). Runs the output contract: phases/subtasks as epic
-  children, each carrying its own `plan-path` metadata.
+  children, each carrying its own `plan-path` metadata. In **pi-flow
+  context** the approval signal is the human's `/flow answer <REF> approve`
+  receipt instead — see the stage 2 precondition note.
 
 Plan lifecycle (metadata on the feature ticket): `draft` (interview done,
 plan.md incomplete — resume to finish), `review` (plan.md complete, awaiting
@@ -308,6 +310,13 @@ created only after explicit approval, possibly in a later session.
 ## Stage 2 — Create the tree (after approval)
 
 Precondition: the user has explicitly approved the plan ("approve <REF>").
+In **pi-flow context** (this skill running inside a pi-flow session) the
+approval signal is the human's `/flow answer <REF> approve` receipt
+instead: recording it auto-wakes this session, the spoken word is not the
+gate, and `spec_approve` refuses fail-closed without the receipt — the
+agent never runs the raw `aven edit --metadata plan-state=approved` in
+flow context. **Standalone** usage of this skill (no pi-flow) keeps the
+explicit "approve <REF>" word as the gate, exactly as written here.
 Check state first — if `plan-state` is `draft`/`review`, stop: the plan is
 not approved; offer to iterate instead (back to stage 1's planner with the
 existing plan.md). On approval:

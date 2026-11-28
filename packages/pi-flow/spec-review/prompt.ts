@@ -1,10 +1,15 @@
 // AIDEV-NOTE: review-prompt builder for /spec-review (PMR-MR36). Pure
 // module. The injected message makes the SESSION the reviewer: it loads the
 // feature-plan-aven review-stage behavior, reads each plan.md fully, fixes
-// the spec in place in one go, and may only transition a spec via the
-// user's explicit "approve <REF>" — which calls the spec_approve tool
+// the spec in place in one go.
+// AIDEV-NOTE: PMR-DMHH 4.4 — approval is receipt-gated in pi-flow context:
+// the human records it with "/flow answer <REF> approve" (human-only);
+// the receipt is the approval signal and recording it wakes this session
+// automatically. When the receipt exists — after the wake, or when the
+// user says "approve <REF>" — the agent calls the spec_approve tool
 // (workspace-pinned approveSpec, loud failure) and then /spec-publish.
-// Never approve without that explicit word.
+// A spoken word without a receipt only means "go check": spec_approve
+// refuses fail-closed without it. Never run raw aven edits for approval.
 
 import type { PickedSpec } from './picker.ts'
 
@@ -35,21 +40,33 @@ export function buildReviewPrompt(picked: PickedSpec[]): string {
   lines.push('   one go. Do not wait for per-spec approval.')
   lines.push('3. Report what you checked and what you changed.')
   lines.push('')
-  lines.push('Approval is explicit and manual:')
+  lines.push('Approval is receipt-gated in pi-flow context:')
+  lines.push(`- The human records approval with "/flow answer <REF> approve"`)
   lines.push(
-    `- ONLY when the user explicitly says "approve <REF>" (for example`,
+    '  (human-only; writes the durable approval receipt). The receipt is the',
+  )
+  lines.push('  approval signal — no spoken "approve" is required or expected.')
+  lines.push(
+    '- Recording the answer wakes this session automatically; when you are',
+  )
+  lines.push('  woken, call the spec_approve tool with that ref. A spoken')
+  lines.push(
+    `  "approve <REF>" (for example "approve ${picked[0]?.ref ?? '<REF>'}")`,
+  )
+  lines.push('  without a receipt only means "go check": call spec_approve')
+  lines.push(
+    '  anyway — it refuses fail-closed without the receipt; on refusal tell',
   )
   lines.push(
-    `  "approve ${picked[0]?.ref ?? '<REF>'}"), call the spec_approve tool`,
+    '  the human to record the answer with "/flow answer <REF> approve".',
   )
-  lines.push(`  with that ref. Never run the aven edit command yourself —`)
-  lines.push(`  spec_approve owns the workspace pin and fails loud on error.`)
+  lines.push(`- Never run the aven edit command yourself — spec_approve owns`)
+  lines.push(`  the workspace pin and fails loud on error.`)
   lines.push(
-    `  After spec_approve returns ok, call the spec_publish tool with that ref.`,
+    `- After spec_approve returns ok, call the spec_publish tool with that ref.`,
   )
   lines.push(
-    '- NEVER approve a spec without that explicit word, and never approve',
+    '- NEVER approve more than the ref the receipt (or the user) named.',
   )
-  lines.push('  more than the ref the user named.')
   return lines.join('\n')
 }

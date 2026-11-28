@@ -38,6 +38,20 @@ test('buildReviewPrompt: approval requires explicit "approve <REF>" via spec_app
   assert.match(prompt, /never approve/i)
 })
 
+test('buildReviewPrompt: approval is receipt-gated — /flow answer receipt + auto-wake, spoken word only means "go check" (PMR-DMHH)', () => {
+  const prompt = buildReviewPrompt(PICKED)
+  assert.match(prompt, /\/flow answer <REF> approve/)
+  assert.match(prompt, /human-only/i)
+  // Phrases may wrap across lines in the prompt builder.
+  assert.match(prompt, /receipt is the\s+approval signal/i)
+  assert.match(prompt, /wakes this session automatically/i)
+  assert.match(prompt, /fail-closed/i)
+  // A spoken "approve <REF>" without a receipt still triggers a check:
+  // spec_approve refuses fail-closed and the human is told to record the
+  // answer. The raw aven edit stays forbidden (pinned by the next test).
+  assert.match(prompt, /go check/i)
+})
+
 test('buildReviewPrompt: does not instruct raw aven edit for approval', () => {
   const prompt = buildReviewPrompt(PICKED)
   assert.ok(
