@@ -1,4 +1,4 @@
-// AIDEV-NOTE: PMR-DMHH subtask 2.2 — SOURCE-level wiring contracts for the
+// AIDEV-NOTE: PMR-DMHH subtasks 2.2 + 3.1 — SOURCE-level wiring contracts for the
 // gate-answer wake (same pattern as agent-settled-wiring.test.ts and the
 // flow-picker grep-proof): the behavioral suites pin answer-wake.ts's
 // decision logic and executeFlowAnswer's hook seam, but nothing exercised
@@ -24,6 +24,16 @@ import { fileURLToPath } from 'node:url'
 
 const indexSource = readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.ts'),
+  'utf8',
+)
+
+const phaseCommandSource = readFileSync(
+  path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'flow',
+    'phase-command.ts',
+  ),
   'utf8',
 )
 
@@ -103,6 +113,51 @@ test('BOTH executeFlowAnswer call sites pass the shared makeAnswerDeps(ctx)', ()
       'every answer site must use the shared factory — parity by construction (ISC-5)',
     )
   }
+})
+
+// --- Subtask 3.1: /plan dispatch arms the standalone awaiting marker ---
+
+// The plan registration region: from `name: 'plan',` to the next
+// registerPhaseCommand call. Region-scoped so the onPromptSent pin cannot be
+// satisfied by a registration on another phase command.
+function planRegistrationRegion(): string {
+  const start = phaseCommandSource.indexOf("name: 'plan',")
+  if (start === -1) return ''
+  const rest = phaseCommandSource.slice(start)
+  const next = rest.indexOf('registerPhaseCommand(')
+  if (next === -1) return rest
+  return rest.slice(0, next)
+}
+
+test('phase-command invokes onPromptSent only after sendOrNotify and only for non-block results', () => {
+  assert.match(
+    phaseCommandSource,
+    /sendOrNotify\(pi, ctx, options\.name, ref, result\)(?:\s|\/\/[^\n]*\n)*if \(result\.kind !== 'block' && options\.onPromptSent !== undefined\)\s*\{?\s*options\.onPromptSent\(ref\)/,
+    "the shared handler tail must invoke onPromptSent(ref) after sendOrNotify, guarded by result.kind !== 'block' — a blocked prompt was never sent, so no marker may be armed",
+  )
+})
+
+test('only the plan registration arms the awaiting marker via onPromptSent', () => {
+  assert.match(
+    planRegistrationRegion(),
+    /onPromptSent:\s*\(ref\)\s*=>\s*markAwaitingSpecApproval\(ref\)/,
+    'the standalone /plan dispatch must pass markAwaitingSpecApproval as onPromptSent (PMR-DMHH)',
+  )
+  const registrationsRegion = phaseCommandSource.slice(
+    phaseCommandSource.indexOf('export function registerPhaseCommands('),
+  )
+  const marks = registrationsRegion.match(/markAwaitingSpecApproval\(/g) ?? []
+  assert.equal(
+    marks.length,
+    1,
+    'exactly one registration may arm the awaiting marker — implement/validate/feedback/brainstorm never arm it',
+  )
+  const onPromptSents = registrationsRegion.match(/onPromptSent:/g) ?? []
+  assert.equal(
+    onPromptSents.length,
+    1,
+    'exactly one registration may declare onPromptSent — only /plan',
+  )
 })
 
 test('the /flow start path retires the gate-answer wake state for the started ref', () => {

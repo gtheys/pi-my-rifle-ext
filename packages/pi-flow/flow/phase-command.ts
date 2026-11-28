@@ -24,6 +24,7 @@ import { parsePlanArgs } from '../plan/args.ts'
 import { getRepoName } from '../plan-tools/helpers.ts'
 import { parseValidateArgs } from '../validate/args.ts'
 import type { WorkMode } from '../work-mode.ts'
+import { markAwaitingSpecApproval } from './awaiting-approval.ts'
 import { findJiraEpic, findTicketBrainstormTarget } from './jira-ref.ts'
 import {
   type BrainstormOverride,
@@ -131,6 +132,12 @@ interface PhaseCommandOptions<Parsed extends { kind: string }> {
   /** Called when ticket brainstorming finds no aven epic or synced ticket and
    *  falls back to acli. */
   onBrainstormFallback?: (jiraId: string, ctx: ExtensionCommandContext) => void
+  // AIDEV-NOTE: PMR-DMHH — optional post-send hook, invoked by the shared
+  // handler tail ONLY when the prompt was actually sent (result.kind !==
+  // 'block'). Used by /plan to arm the standalone awaiting-approval marker
+  // so a later `/flow answer <ref> approve` can plain-wake this session.
+  /** Called after the phase prompt was sent (never for block results). */
+  onPromptSent?: (ref: string) => void
 }
 
 function registerPhaseCommand<Parsed extends { kind: string }>(
@@ -170,6 +177,11 @@ function registerPhaseCommand<Parsed extends { kind: string }>(
       if (options.name === 'brainstorm')
         adhocBeginMain('brainstorm', ref, false)
       sendOrNotify(pi, ctx, options.name, ref, result)
+      // AIDEV-NOTE: PMR-DMHH — arm only when the prompt actually went out;
+      // a block result means nothing was sent, so nothing may be awaited.
+      if (result.kind !== 'block' && options.onPromptSent !== undefined) {
+        options.onPromptSent(ref)
+      }
     },
   })
 }
@@ -225,6 +237,10 @@ export function registerPhaseCommands(pi: ExtensionAPI): void {
       'PIV plan phase. Usage: /plan <jira-id | aven-ref | aven:<ref> | jira:<key>>',
     usage: '/plan <jira-id | aven-ref | aven:<ref> | jira:<key>>',
     parse: parsePlanArgs,
+    // AIDEV-NOTE: PMR-DMHH — standalone /plan arms the awaiting-approval
+    // marker so a later `/flow answer <ref> approve` can plain-wake this
+    // session. implement/validate/feedback/brainstorm never arm it.
+    onPromptSent: (ref) => markAwaitingSpecApproval(ref),
   })
 
   // AIDEV-NOTE: Gate wiring lives in implement/routing.ts via
