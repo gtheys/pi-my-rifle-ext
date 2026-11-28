@@ -31,6 +31,13 @@ export interface PlanPromptInput {
 // the agent's spec_approve tool is receipt-gated and refuses without it.
 // Raw aven plan-state edits are forbidden in flow context. flow_phase_complete
 // instructions and the planned-label consequences are unchanged.
+// AIDEV-NOTE: PMR-DMHH 4.1 — the receipt is the approval signal, and the
+// auto-wake is the learning path: recording the answer wakes this session
+// (in a flow run the loop re-arms and re-prompts), so the suffix tells the
+// agent to proceed when re-prompted instead of waiting for a spoken
+// "approve". A spoken word alone only means "go check" — spec_approve
+// succeeds when the receipt exists and refuses fail-closed otherwise. The
+// manual fallback when the wake misses is /flow <ref>.
 // PMR-C0YV — the suffix also carries the auto-advance/closing-message
 // contract below, and the unapproved route says "pauses" (not "halts"),
 // matching loop.ts's graceful-pause notify. Review P1 — the advancement
@@ -61,11 +68,17 @@ export interface PlanPromptInput {
 // must be reflected here and in docs/pi-flow-observability.md §5.
 const APPROVAL_SUFFIX = `
 Approval is recorded by the HUMAN, not the agent: the human runs
-"/flow answer <ticket ref> approve" (a human-only slash command — it starts
-no model turn and writes the durable approval receipt). Your spec_approve
-tool is receipt-gated: it refuses until that receipt exists, so call it only
-AFTER the human has answered. Never run raw
+"/flow answer <ticket ref> approve" (a human-only slash command that writes
+the durable approval receipt). The receipt is the
+approval signal — no spoken "approve" is required or expected. Your
+spec_approve tool is receipt-gated: it refuses until that receipt exists.
+Never run raw
 "aven edit --metadata plan-state=approved" in flow context.
+You learn the answer automatically: when the human records it, this
+session is woken — in a flow run the loop re-arms and you are re-prompted;
+proceed immediately when re-prompted (do not wait for a spoken "approve").
+If you are not re-prompted, the wake missed — tell the human to run
+"/flow <ticket ref>" to resume the flow.
 When the receipt exists and the skill workflow is FULLY complete — including
 the aven phase/subtask hierarchy — set the ticket status to
 "todo" and call the flow_phase_complete tool with ref=<ticket ref> and
@@ -84,7 +97,9 @@ and a premature "planned" would misroute the run. Direct aven label edits on
 lifecycle labels are blocked. If the user does not
 approve during this phase, leave the ticket at plan-state "review" WITHOUT
 the "planned" label and end the phase — the flow pauses at plan and
-resumes via /flow once the tree exists.`
+resumes automatically once the tree exists and the human records the
+answer; if the auto-resume does not land, the human reruns "/flow
+<ticket ref>" manually.`
 
 export function buildPlanPrompt(input: PlanPromptInput): string {
   const header = `Plan phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
@@ -142,10 +157,13 @@ Personal aven flow. Steps:
    The skill's resume ladder owns ALL resume states (no plan.md yet, draft,
    review, approved, existing children) — do NOT re-check the epic tree or
    parse plan-state here.
-   Approval is receipt-gated in flow context: when the user says "approve",
-   tell them to run "/flow answer ${input.ref} approve" first (human-only;
-   writes the durable receipt), then call the spec_approve tool — it refuses
-   without the receipt, so re-call it only once the human has answered. Do
+   Approval is receipt-gated in flow context: the human runs
+   "/flow answer ${input.ref} approve" (human-only; writes the durable
+   receipt). Recording it wakes this session automatically — when you are
+   re-prompted, proceed and call the spec_approve tool. A spoken "approve"
+   alone means "go check": call spec_approve — it succeeds when the receipt
+   exists and refuses fail-closed without the receipt; on refusal tell the
+   human to record the answer with "/flow answer ${input.ref} approve". Do
    NOT run raw "aven edit --metadata plan-state=approved" in flow context
    (the feature-plan-aven skill's standalone approval outside a flow is
    unchanged). The flow_phase_complete gate checks only lifecycle-label

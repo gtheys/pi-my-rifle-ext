@@ -214,9 +214,11 @@ test('yolo: the prompt input carries the yolo bit (PMR yolo plan 2.1)', async ()
 })
 
 // AIDEV-NOTE: yolo plan 4.1 — byte-pin the non-yolo personal plan prompt so
-// the yolo branch can never leak into it. The golden text is POST-S7FQ: it
-// now carries the plan.route-confirmed prose added by PMR-GXFR, so this pin
-// asserts "unchanged since post-S7FQ", not the original pre-yolo invariant.
+// the yolo branch can never leak into it. The golden text is POST-DMHH: it
+// carries the plan.route-confirmed prose added by PMR-GXFR and the
+// receipt-as-approval-signal rewrite of APPROVAL_SUFFIX + step 5
+// (PMR-DMHH 4.1), so this pin asserts "unchanged since post-DMHH", not the
+// original pre-yolo invariant.
 const NON_YOLO_PERSONAL_PLAN_PROMPT = `Plan phase (PIV flow). Mode: personal. Ref: TP-1.
 Personal aven flow. Steps:
 
@@ -257,10 +259,13 @@ Personal aven flow. Steps:
    The skill's resume ladder owns ALL resume states (no plan.md yet, draft,
    review, approved, existing children) — do NOT re-check the epic tree or
    parse plan-state here.
-   Approval is receipt-gated in flow context: when the user says "approve",
-   tell them to run "/flow answer TP-1 approve" first (human-only;
-   writes the durable receipt), then call the spec_approve tool — it refuses
-   without the receipt, so re-call it only once the human has answered. Do
+   Approval is receipt-gated in flow context: the human runs
+   "/flow answer TP-1 approve" (human-only; writes the durable
+   receipt). Recording it wakes this session automatically — when you are
+   re-prompted, proceed and call the spec_approve tool. A spoken "approve"
+   alone means "go check": call spec_approve — it succeeds when the receipt
+   exists and refuses fail-closed without the receipt; on refusal tell the
+   human to record the answer with "/flow answer TP-1 approve". Do
    NOT run raw "aven edit --metadata plan-state=approved" in flow context
    (the feature-plan-aven skill's standalone approval outside a flow is
    unchanged). The flow_phase_complete gate checks only lifecycle-label
@@ -268,11 +273,17 @@ Personal aven flow. Steps:
    after the receipt-gated spec_approve has succeeded.
 
 Approval is recorded by the HUMAN, not the agent: the human runs
-"/flow answer <ticket ref> approve" (a human-only slash command — it starts
-no model turn and writes the durable approval receipt). Your spec_approve
-tool is receipt-gated: it refuses until that receipt exists, so call it only
-AFTER the human has answered. Never run raw
+"/flow answer <ticket ref> approve" (a human-only slash command that writes
+the durable approval receipt). The receipt is the
+approval signal — no spoken "approve" is required or expected. Your
+spec_approve tool is receipt-gated: it refuses until that receipt exists.
+Never run raw
 "aven edit --metadata plan-state=approved" in flow context.
+You learn the answer automatically: when the human records it, this
+session is woken — in a flow run the loop re-arms and you are re-prompted;
+proceed immediately when re-prompted (do not wait for a spoken "approve").
+If you are not re-prompted, the wake missed — tell the human to run
+"/flow <ticket ref>" to resume the flow.
 When the receipt exists and the skill workflow is FULLY complete — including
 the aven phase/subtask hierarchy — set the ticket status to
 "todo" and call the flow_phase_complete tool with ref=<ticket ref> and
@@ -291,13 +302,58 @@ and a premature "planned" would misroute the run. Direct aven label edits on
 lifecycle labels are blocked. If the user does not
 approve during this phase, leave the ticket at plan-state "review" WITHOUT
 the "planned" label and end the phase — the flow pauses at plan and
-resumes via /flow once the tree exists.`
+resumes automatically once the tree exists and the human records the
+answer; if the auto-resume does not land, the human reruns "/flow
+<ticket ref>" manually.`
 
-test('plan: non-yolo personal prompt is byte-identical to the post-S7FQ text (yolo 4.1)', async () => {
+test('plan: non-yolo personal prompt is byte-identical to the post-DMHH text (yolo 4.1 / PMR-DMHH 4.1)', async () => {
   const result = await buildPhasePrompt('plan', BASE)
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   assert.equal(result.prompt, NON_YOLO_PERSONAL_PLAN_PROMPT)
+})
+
+// AIDEV-NOTE: PMR-DMHH 4.1 — the receipt is the approval signal and the
+// auto-wake is the learning path. APPROVAL_SUFFIX is shared by the work and
+// personal routes, so pin the receipt-as-signal sentence, the auto-wake
+// learning path, the do-not-wait-for-a-spoken-approve framing, and the
+// manual /flow <ref> fallback for BOTH modes.
+test('plan: approval suffix makes the receipt the approval signal (PMR-DMHH 4.1)', async () => {
+  const personal = await buildPhasePrompt('plan', BASE)
+  const work = await buildPhasePrompt('plan', { ...BASE, mode: 'work' })
+  for (const result of [personal, work]) {
+    assert.equal(result.kind, 'send')
+    if (result.kind !== 'send') continue
+    assert.match(result.prompt, /The receipt is the\s+approval signal/)
+    assert.match(result.prompt, /session is woken/)
+    assert.match(result.prompt, /do not wait for a spoken "approve"/)
+    assert.match(result.prompt, /"\/flow <ticket ref>" to resume the flow/)
+    // the unapproved-route tail notes the auto-resume with the manual fallback
+    assert.match(
+      result.prompt,
+      /resumes automatically[\s\S]*reruns "\/flow\s+<ticket ref>" manually/,
+    )
+  }
+})
+
+// AIDEV-NOTE: PMR-DMHH 4.1 — personal step 5 no longer requires a spoken
+// "approve" as a precondition: recording the receipt wakes the session, and
+// a spoken word only means "go check" (spec_approve refuses fail-closed
+// without the receipt).
+test('plan: personal step 5 drops the spoken-word precondition (PMR-DMHH 4.1)', async () => {
+  const result = await buildPhasePrompt('plan', BASE)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const step5 = result.prompt.slice(
+    result.prompt.indexOf('If confirmed as plan'),
+  )
+  assert.ok(
+    !step5.includes('when the user says'),
+    'step 5 must not require a spoken "approve" as a precondition',
+  )
+  assert.match(step5, /wakes this session automatically/)
+  assert.match(step5, /"go check"/)
+  assert.match(step5, /refuses fail-closed without the receipt/)
 })
 
 test('yolo plan: prompt auto-applies classifySize and self-approves (yolo 4.1)', async () => {
