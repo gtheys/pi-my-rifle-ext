@@ -316,6 +316,10 @@ test('auto push labels metrics with the Jira key and pushes to the work group', 
       pushed.push({ ref, body, mode })
       return { ok: true }
     },
+    // PMR-2EGV: no-residue defaults — this journal derives no terminal v2
+    // state, so the purge never fires; the stubs only satisfy the deps shape.
+    fetchGroupBody: async () => ({ ok: true, body: '' }),
+    deleteGroup: async () => ({ ok: true }),
     enabled: () => true,
     notify: () => {},
     settle: async () => {},

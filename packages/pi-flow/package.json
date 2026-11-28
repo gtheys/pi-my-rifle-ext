@@ -56,6 +56,7 @@
     "flow/liveness.ts",
     "flow/reconcile-command.ts",
     "flow/cost-autopush.ts",
+    "flow/terminal-purge.ts",
     "flow/cost-command.ts",
     "flow/durable-refs.ts",
     "flow/step-output.ts",

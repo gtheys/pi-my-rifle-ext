@@ -115,6 +115,7 @@ import {
   splitGateValue,
   TICKET_ROW_VALUE,
 } from './flow/picker.ts'
+import { deleteGroup, fetchGroupBody } from './flow/push.ts'
 import {
   type ReconcileCommandDeps,
   registerReconcileCommand,
@@ -1906,6 +1907,44 @@ export default function (
   autoPushCost = createCostAutoPush({
     ...costDeps,
     enabled: () => (process.env.PI_FLOW_PUSHGATEWAY_URL ?? '').length > 0,
+    // AIDEV-NOTE (PMR-2EGV 2.2): the terminal purge's two gateway seams,
+    // pre-bound to the same env URL/token as the push wrapper above. The
+    // enabled() gate runs first, so these are never called without a URL —
+    // the in-wrapper guard only keeps the never-throw posture if that ever
+    // changes. The manual /flow-cost --push stays a plain POST (it gets
+    // costDeps only, never these).
+    fetchGroupBody: (ref, mode) => {
+      const url = process.env.PI_FLOW_PUSHGATEWAY_URL
+      if (url === undefined || url.length === 0) {
+        return Promise.resolve({
+          ok: false,
+          error: 'PI_FLOW_PUSHGATEWAY_URL is not set',
+        })
+      }
+      return fetchGroupBody(
+        url,
+        ref,
+        mode,
+        process.env.PI_FLOW_PUSHGATEWAY_TOKEN,
+        (u, init) => fetch(u, init),
+      )
+    },
+    deleteGroup: (ref, mode) => {
+      const url = process.env.PI_FLOW_PUSHGATEWAY_URL
+      if (url === undefined || url.length === 0) {
+        return Promise.resolve({
+          ok: false,
+          error: 'PI_FLOW_PUSHGATEWAY_URL is not set',
+        })
+      }
+      return deleteGroup(
+        url,
+        ref,
+        (u, init) => fetch(u, init),
+        process.env.PI_FLOW_PUSHGATEWAY_TOKEN,
+        mode,
+      )
+    },
     notify: (message, level) => {
       if (notifyUser !== null) notifyUser(`flow-cost ${message}`, level)
     },

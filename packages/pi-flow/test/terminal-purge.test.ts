@@ -1,0 +1,258 @@
+// PMR-2EGV 2.2 — the guarded terminal purge: pure decision (planTerminalPurge),
+// the read-back orchestrator (purgeTerminalResidue), and the packaging pin
+// (flow/terminal-purge.ts must ship in the files allowlist).
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  planTerminalPurge,
+  purgeTerminalResidue,
+  type TerminalPurgeDeps,
+} from '../flow/terminal-purge.ts'
+
+const REF = 'TP-9'
+
+// The stored body is what fetchGroupBody hands back: grouping labels (job,
+// ref, mode) injected by the gateway, `instance` already stripped there but
+// tolerated here.
+const STORED_COST =
+  'pi_flow_run_cost_usd{job="pi-flow",ref="TP-9",phase="plan",agent="main"} 0.25'
+const STORED_STATE =
+  'pi_flow_state{job="pi-flow",ref="TP-9",state="done",reason=""} 1'
+const STORED_PHASE =
+  'pi_flow_phase{job="pi-flow",ref="TP-9",phase="feedback"} 1'
+const STORED_STEP =
+  'pi_flow_step{job="pi-flow",ref="TP-9",phase="feedback",step="review"} 1'
+
+// The fresh body is what buildPushBody renders: ref label, no job/mode.
+const FRESH_COST =
+  'pi_flow_run_cost_usd{ref="TP-9",phase="plan",agent="main"} 0.25'
+const FRESH_STATE = 'pi_flow_state{ref="TP-9",state="done",reason=""} 1'
+
+function body(...lines: string[]): string {
+  return `${lines.join('\n')}\n`
+}
+
+// ---- planTerminalPurge (pure decision) -------------------------------------
+
+test('planTerminalPurge: an empty stored group posts without deleting', () => {
+  assert.deepEqual(planTerminalPurge('', body(FRESH_STATE, FRESH_COST)), {
+    action: 'post',
+  })
+})
+
+test('planTerminalPurge: a stored group with no phase/step residue posts without deleting', () => {
+  const stored = body(STORED_STATE, STORED_COST)
+  assert.deepEqual(planTerminalPurge(stored, body(FRESH_STATE, FRESH_COST)), {
+    action: 'post',
+  })
+})
+
+test('planTerminalPurge: stored pi_flow_phase with a fresh superset purges', () => {
+  const stored = body(STORED_STATE, STORED_PHASE, STORED_COST)
+  assert.deepEqual(planTerminalPurge(stored, body(FRESH_STATE, FRESH_COST)), {
+    action: 'purge',
+  })
+})
+
+test('planTerminalPurge: stored pi_flow_step residue alone also purges', () => {
+  const stored = body(STORED_STATE, STORED_STEP, STORED_COST)
+  assert.deepEqual(planTerminalPurge(stored, body(FRESH_STATE, FRESH_COST)), {
+    action: 'purge',
+  })
+})
+
+test('planTerminalPurge: similarly-prefixed sibling families are NOT purge targets', () => {
+  // pi_flow_phase_seconds / pi_flow_step_seconds are cumulative durations —
+  // they must never trigger (or be removed by) the purge.
+  const stored = body(
+    STORED_STATE,
+    'pi_flow_phase_seconds{job="pi-flow",ref="TP-9",phase="plan"} 60',
+    'pi_flow_step_seconds{job="pi-flow",ref="TP-9",phase="plan",step="review"} 30',
+    STORED_COST,
+  )
+  const fresh = body(
+    FRESH_STATE,
+    'pi_flow_phase_seconds{ref="TP-9",phase="plan"} 60',
+    'pi_flow_step_seconds{ref="TP-9",phase="plan",step="review"} 30',
+    FRESH_COST,
+  )
+  assert.deepEqual(planTerminalPurge(stored, fresh), { action: 'post' })
+})
+
+test('planTerminalPurge: the injected instance label is stripped from the identity', () => {
+  const stored = body(
+    'pi_flow_phase{job="pi-flow",ref="TP-9",instance="",phase="feedback"} 1',
+    'pi_flow_run_cost_usd{job="pi-flow",ref="TP-9",instance="",phase="plan",agent="main"} 0.25',
+  )
+  assert.deepEqual(planTerminalPurge(stored, body(FRESH_COST)), {
+    action: 'purge',
+  })
+})
+
+test('planTerminalPurge: label order does not change the identity', () => {
+  const stored = body(
+    STORED_PHASE,
+    'pi_flow_run_cost_usd{agent="main",phase="plan",ref="TP-9",job="pi-flow"} 0.25',
+  )
+  assert.deepEqual(planTerminalPurge(stored, body(FRESH_COST)), {
+    action: 'purge',
+  })
+})
+
+test('planTerminalPurge: a stored non-target series missing from the fresh body skips and names it', () => {
+  // The rotated-session case: the stored group still has a cost row the fresh
+  // rollup no longer produces — deleting would lose it for good.
+  const stored = body(STORED_STATE, STORED_PHASE, STORED_COST)
+  const decision = planTerminalPurge(stored, body(FRESH_STATE))
+  assert.equal(decision.action, 'skip')
+  assert.match(decision.reason ?? '', /pi_flow_run_cost_usd/)
+  assert.match(decision.reason ?? '', /phase="plan"/)
+})
+
+// ---- purgeTerminalResidue (orchestrator) -----------------------------------
+
+function purgeDeps(over: {
+  stored?: string
+  readError?: string
+  readThrows?: boolean
+  deleteError?: string
+  deleteThrows?: boolean
+}) {
+  const calls: string[] = []
+  const deps: TerminalPurgeDeps = {
+    fetchGroupBody: async () => {
+      calls.push('fetch')
+      if (over.readThrows) throw new Error('socket hangup')
+      if (over.readError !== undefined) {
+        return { ok: false, error: over.readError }
+      }
+      return { ok: true, body: over.stored ?? '' }
+    },
+    deleteGroup: async () => {
+      calls.push('delete')
+      if (over.deleteThrows) throw new Error('boom')
+      if (over.deleteError !== undefined) {
+        return { ok: false, error: over.deleteError }
+      }
+      return { ok: true }
+    },
+  }
+  return { deps, calls }
+}
+
+test('purgeTerminalResidue: read failure never deletes and never throws', async () => {
+  const t = purgeDeps({ readError: 'pushgateway GET responded 500' })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE),
+  )
+  assert.deepEqual(outcome, {
+    kind: 'read-failed',
+    error: 'pushgateway GET responded 500',
+  })
+  assert.deepEqual(t.calls, ['fetch'])
+})
+
+test('purgeTerminalResidue: a throwing read is a read failure, not an exception', async () => {
+  const t = purgeDeps({ readThrows: true })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE),
+  )
+  assert.equal(outcome.kind, 'read-failed')
+  if (outcome.kind === 'read-failed')
+    assert.match(outcome.error, /socket hangup/)
+  assert.deepEqual(t.calls, ['fetch'])
+})
+
+test('purgeTerminalResidue: no stored residue posts without a DELETE', async () => {
+  const t = purgeDeps({ stored: body(STORED_STATE, STORED_COST) })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE, FRESH_COST),
+  )
+  assert.deepEqual(outcome, { kind: 'no-residue' })
+  assert.deepEqual(t.calls, ['fetch'])
+})
+
+test('purgeTerminalResidue: residue plus a fresh superset deletes the group', async () => {
+  const t = purgeDeps({ stored: body(STORED_STATE, STORED_PHASE, STORED_COST) })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'work',
+    body(FRESH_STATE, FRESH_COST),
+  )
+  assert.deepEqual(outcome, { kind: 'purged' })
+  assert.deepEqual(t.calls, ['fetch', 'delete'])
+})
+
+test('purgeTerminalResidue: a missing stored series skips without a DELETE', async () => {
+  const t = purgeDeps({ stored: body(STORED_PHASE, STORED_COST) })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE),
+  )
+  assert.equal(outcome.kind, 'skipped')
+  if (outcome.kind === 'skipped') {
+    assert.match(outcome.reason, /pi_flow_run_cost_usd/)
+  }
+  assert.deepEqual(t.calls, ['fetch'])
+})
+
+test('purgeTerminalResidue: a failed DELETE is reported, never thrown', async () => {
+  const t = purgeDeps({
+    stored: body(STORED_PHASE),
+    deleteError: 'pushgateway DELETE responded 500',
+  })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE),
+  )
+  assert.deepEqual(outcome, {
+    kind: 'delete-failed',
+    error: 'pushgateway DELETE responded 500',
+  })
+  assert.deepEqual(t.calls, ['fetch', 'delete'])
+})
+
+test('purgeTerminalResidue: a throwing DELETE is a delete failure, not an exception', async () => {
+  const t = purgeDeps({ stored: body(STORED_PHASE), deleteThrows: true })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE),
+  )
+  assert.equal(outcome.kind, 'delete-failed')
+  if (outcome.kind === 'delete-failed') assert.match(outcome.error, /boom/)
+})
+
+// ---- packaging pin ----------------------------------------------------------
+
+test('flow/terminal-purge.ts is listed in the package files allowlist', () => {
+  const pkgRoot = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+  )
+  const pkg = JSON.parse(
+    readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'),
+  ) as { files?: string[] }
+  assert.ok(
+    (pkg.files ?? []).includes('flow/terminal-purge.ts'),
+    'package.json files allowlist must list flow/terminal-purge.ts',
+  )
+})

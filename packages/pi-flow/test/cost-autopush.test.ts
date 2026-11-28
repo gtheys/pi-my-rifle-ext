@@ -44,9 +44,17 @@ function setup(over: {
   events?: FlowRunEvent[] | null
   pushOk?: boolean
   pushThrows?: boolean
+  /** PMR-2EGV: stored group body the purge read-back returns ('' = clean). */
+  storedBody?: string
+  readError?: string
+  deleteError?: string
 }) {
   const pushed: Array<{ ref: string; body: string }> = []
   const notes: Array<{ message: string; level: string }> = []
+  // PMR-2EGV: gateway call order — the purge must read/decide/DELETE before
+  // the terminal POST, and never touch the gateway on non-terminal journals.
+  const order: string[] = []
+  const deletes: Array<{ ref: string; mode?: string }> = []
   let journalReads = 0
   const base: FlowCostDeps = {
     readRunEvents: async () => {
@@ -61,6 +69,7 @@ function setup(over: {
     },
     push: async (ref, body) => {
       if (over.pushThrows) throw new Error('boom')
+      order.push('push')
       pushed.push({ ref, body })
       if (over.pushOk === false) return { ok: false, error: 'HTTP 503' }
       return { ok: true }
@@ -68,11 +77,26 @@ function setup(over: {
   }
   const run = createCostAutoPush({
     ...base,
+    fetchGroupBody: async () => {
+      order.push('fetch')
+      if (over.readError !== undefined) {
+        return { ok: false, error: over.readError }
+      }
+      return { ok: true, body: over.storedBody ?? '' }
+    },
+    deleteGroup: async (ref, mode) => {
+      order.push('delete')
+      deletes.push({ ref, mode })
+      if (over.deleteError !== undefined) {
+        return { ok: false, error: over.deleteError }
+      }
+      return { ok: true }
+    },
     enabled: () => over.enabled !== false,
     notify: (message, level) => notes.push({ message, level }),
     settle: async () => {},
   })
-  return { run, pushed, notes, reads: () => journalReads }
+  return { run, pushed, notes, order, deletes, reads: () => journalReads }
 }
 
 test('auto push: rolls up the main session and pushes cost per phase', async () => {
@@ -86,12 +110,13 @@ test('auto push: rolls up the main session and pushes cost per phase', async () 
   assert.equal(t.notes[0].level, 'info')
 })
 
-test('auto push: disabled (no gateway URL) does nothing, not even a journal read', async () => {
-  const t = setup({ enabled: false })
+test('auto push: disabled (no gateway URL) does nothing — no journal read, no purge, no push', async () => {
+  const t = setup({ enabled: false, events: DONE_EVENTS })
   await t.run(REF)
   assert.equal(t.pushed.length, 0)
   assert.equal(t.notes.length, 0)
   assert.equal(t.reads(), 0)
+  assert.deepEqual(t.order, [])
 })
 
 test('auto push: no journal / nothing to roll up stays silent', async () => {
@@ -117,6 +142,132 @@ test('auto push: gateway failure warns with the retry command, never throws', as
   await thrown.run(REF)
   assert.equal(thrown.notes[0].level, 'warning')
   assert.match(thrown.notes[0].message, /boom/)
+})
+
+// ---- PMR-2EGV 2.2: the guarded terminal purge on the done autopush
+
+function change(state: string, reason: string, at: string): FlowRunEvent {
+  return { kind: 'state-change', at, ref: REF, state, reason } as FlowRunEvent
+}
+
+const DONE_EVENTS: FlowRunEvent[] = [
+  ...EVENTS,
+  change('done', '', '2026-11-07T07:02:00.000Z'),
+]
+const HALTED_EVENTS: FlowRunEvent[] = [
+  ...EVENTS,
+  change('halted', 'label_miss', '2026-11-07T07:02:00.000Z'),
+]
+const WAITING_EVENTS: FlowRunEvent[] = [
+  ...EVENTS,
+  change('waiting_human', '', '2026-11-07T07:02:00.000Z'),
+]
+
+// Stored residue exactly as the gateway serves it (grouping labels injected).
+const STORED_RESIDUE =
+  'pi_flow_phase{job="pi-flow",ref="TP-9",phase="plan"} 1\n'
+// Residue plus a cost row the fresh rollup does NOT have (rotated session).
+const STORED_RESIDUE_WITH_EXTRA =
+  'pi_flow_phase{job="pi-flow",ref="TP-9",phase="plan"} 1\n' +
+  'pi_flow_run_cost_usd{job="pi-flow",ref="TP-9",phase="validate",agent="main"} 9.99\n'
+
+test('auto push: a done run purges stored phase residue before the terminal POST', async () => {
+  const t = setup({ events: DONE_EVENTS, storedBody: STORED_RESIDUE })
+  await t.run(REF)
+  assert.deepEqual(t.order, ['fetch', 'delete', 'push'])
+  assert.deepEqual(t.deletes, [{ ref: REF, mode: 'personal' }])
+  assert.equal(t.pushed.length, 1)
+  // The terminal body itself carries no phase line (render guard, 1.1).
+  assert.doesNotMatch(t.pushed[0].body, /pi_flow_phase\{/)
+  const purged = t.notes.filter(
+    (n) => n.level === 'info' && /purge/i.test(n.message),
+  )
+  assert.equal(purged.length, 1)
+})
+
+test('auto push: a done run with a clean stored group POSTs without a DELETE', async () => {
+  const t = setup({ events: DONE_EVENTS, storedBody: '' })
+  await t.run(REF)
+  assert.deepEqual(t.order, ['fetch', 'push'])
+  assert.equal(t.deletes.length, 0)
+  // Clean group: exactly the pre-existing push-success note, nothing else.
+  assert.equal(t.notes.length, 1)
+  assert.equal(t.notes[0].level, 'info')
+})
+
+test('auto push: halted and waiting runs never read back or DELETE', async () => {
+  const halted = setup({ events: HALTED_EVENTS, storedBody: STORED_RESIDUE })
+  await halted.run(REF)
+  assert.deepEqual(halted.order, ['push'])
+  assert.equal(halted.deletes.length, 0)
+  assert.equal(halted.notes.length, 1)
+  assert.equal(halted.notes[0].level, 'info')
+
+  const waiting = setup({ events: WAITING_EVENTS, storedBody: STORED_RESIDUE })
+  await waiting.run(REF)
+  assert.deepEqual(waiting.order, ['push'])
+  assert.equal(waiting.deletes.length, 0)
+})
+
+test('auto push: a purge skip warns with the manual runbook and still POSTs', async () => {
+  const t = setup({
+    events: DONE_EVENTS,
+    storedBody: STORED_RESIDUE_WITH_EXTRA,
+  })
+  await t.run(REF)
+  assert.deepEqual(t.order, ['fetch', 'push'])
+  assert.equal(t.deletes.length, 0)
+  const warning = t.notes.find((n) => n.level === 'warning')
+  assert.ok(warning, 'a skip must warn')
+  assert.match(warning.message, /pi_flow_run_cost_usd/)
+  assert.match(warning.message, /manual/i)
+  assert.match(warning.message, /\/flow-cost TP-9 --push/)
+})
+
+test('auto push: a failed purge read-back warns and still POSTs', async () => {
+  const t = setup({
+    events: DONE_EVENTS,
+    readError: 'pushgateway GET responded 500',
+  })
+  await t.run(REF)
+  assert.deepEqual(t.order, ['fetch', 'push'])
+  const warning = t.notes.find((n) => n.level === 'warning')
+  assert.ok(warning, 'a read failure must warn')
+  assert.match(warning.message, /GET responded 500/)
+  assert.match(warning.message, /manual runbook/)
+  assert.match(warning.message, /DELETE the pushgateway group/)
+  assert.match(warning.message, /\/flow-cost TP-9 --push/)
+})
+
+test('auto push: a failed DELETE warns and still POSTs', async () => {
+  const t = setup({
+    events: DONE_EVENTS,
+    storedBody: STORED_RESIDUE,
+    deleteError: 'pushgateway DELETE responded 500',
+  })
+  await t.run(REF)
+  assert.deepEqual(t.order, ['fetch', 'delete', 'push'])
+  assert.equal(t.pushed.length, 1)
+  const warning = t.notes.find((n) => n.level === 'warning')
+  assert.ok(warning, 'a DELETE failure must warn')
+  assert.match(warning.message, /DELETE responded 500/)
+  assert.match(warning.message, /manual runbook/)
+  assert.match(warning.message, /DELETE the pushgateway group/)
+  assert.match(warning.message, /\/flow-cost TP-9 --push/)
+})
+
+test('auto push: a POST failure after a successful purge keeps the /flow-cost recovery warning', async () => {
+  const t = setup({
+    events: DONE_EVENTS,
+    storedBody: STORED_RESIDUE,
+    pushOk: false,
+  })
+  await t.run(REF)
+  assert.deepEqual(t.order, ['fetch', 'delete', 'push'])
+  const warning = t.notes.find((n) => n.level === 'warning')
+  assert.ok(warning, 'a POST failure must warn')
+  assert.match(warning.message, /HTTP 503/)
+  assert.match(warning.message, /\/flow-cost TP-9 --push/)
 })
 
 // ---- the loop signals every terminal transition

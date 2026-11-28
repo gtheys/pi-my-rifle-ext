@@ -19,19 +19,62 @@
 // cannot land after this one.
 // Same render path on both sides (buildPushBody), so a liveness body and
 // a terminal body differ only in the status line.
+// AIDEV-NOTE (PMR-2EGV 2.2): when the run's derived state retires the phase
+// gauge (done/stale — isPhaseRetiredState), the terminal POST is preceded by
+// the GUARDED purge (flow/terminal-purge.ts): read the stored group back,
+// DELETE it only when the fresh body provably contains every stored series
+// except pi_flow_phase/pi_flow_step, then POST as before. The gateway merges
+// on write, so without the DELETE the phase stored while the run was active
+// would be served forever. Halted/waiting runs keep the plain POST — a
+// halted run is still IN its phase. Every purge failure mode degrades to a
+// warning plus the plain POST; the push itself is never blocked.
 import { buildPushBody } from './cost.ts'
 import { computeCostRollup, type FlowCostDeps } from './cost-command.ts'
+import type { GroupBodyResult, PushResult } from './push.ts'
+import { deriveV2State, isPhaseRetiredState } from './state-metrics.ts'
+import {
+  purgeTerminalResidue,
+  type TerminalPurgeOutcome,
+} from './terminal-purge.ts'
 
 export interface CostAutoPushDeps extends FlowCostDeps {
   /** True when a Pushgateway URL is configured (env PI_FLOW_PUSHGATEWAY_URL). */
   enabled: () => boolean
   notify: (message: string, level: 'info' | 'warning') => void
   /**
+   * PMR-2EGV: read one stored group back (full-dump GET, filtered — the
+   * push.ts fetchGroupBody, pre-bound to URL/token by the wiring). Only
+   * called on terminal (done/stale) publications, after the enabled() gate.
+   */
+  fetchGroupBody: (
+    ref: string,
+    mode: 'work' | 'personal',
+  ) => Promise<GroupBodyResult>
+  /**
+   * PMR-2EGV: DELETE one stored group (the push.ts deleteGroup, pre-bound).
+   * Called only when the purge guard proved the fresh body a superset.
+   */
+  deleteGroup: (ref: string, mode: 'work' | 'personal') => Promise<PushResult>
+  /**
    * Let the journal's fire-and-forget appends land before re-reading it
    * (the loop writes phase-complete / "flow complete" right before it ends
    * the run). Default 1500 ms; tests inject an immediate resolver.
    */
   settle?: () => Promise<void>
+}
+
+/** Turn a non-clean purge outcome into the warning that names the recovery. */
+function purgeWarning(ref: string, outcome: TerminalPurgeOutcome): string {
+  if (outcome.kind === 'skipped') {
+    return `${ref}: terminal purge SKIPPED (${outcome.reason}) — stored pi_flow_phase/pi_flow_step residue left in place; remove it with the manual runbook (DELETE the pushgateway group, then /flow-cost ${ref} --push).`
+  }
+  if (outcome.kind === 'read-failed') {
+    return `${ref}: terminal purge could not read the stored group (${outcome.error}) — pushing without cleanup; stored phase residue may survive. Once the gateway recovers, use the manual runbook: DELETE the pushgateway group, then run /flow-cost ${ref} --push.`
+  }
+  if (outcome.kind === 'delete-failed') {
+    return `${ref}: terminal purge DELETE failed (${outcome.error}) — pushing without cleanup; stored phase residue may survive. Use the manual runbook: DELETE the pushgateway group, then run /flow-cost ${ref} --push.`
+  }
+  return ''
 }
 
 export function createCostAutoPush(
@@ -45,16 +88,36 @@ export function createCostAutoPush(
       await settle()
       const rollup = await computeCostRollup(ref, deps)
       if (rollup.kind !== 'ok') return
-      const result = await deps.push(
+      const body = buildPushBody(
         rollup.trackRef,
-        buildPushBody(
-          rollup.trackRef,
-          rollup.rows,
-          rollup.durations,
-          rollup.events,
-        ),
-        rollup.mode,
+        rollup.rows,
+        rollup.durations,
+        rollup.events,
       )
+      // PMR-2EGV: only a done/stale publication purges. Halted keeps its
+      // phase (the run may resume); waiting/running are not terminal at all.
+      // rollup.events is optional on the CostRollup type; an absent list
+      // derives a null state, which isPhaseRetiredState treats as non-terminal.
+      if (isPhaseRetiredState(deriveV2State(rollup.events ?? []))) {
+        const outcome = await purgeTerminalResidue(
+          {
+            fetchGroupBody: deps.fetchGroupBody,
+            deleteGroup: deps.deleteGroup,
+          },
+          rollup.trackRef,
+          rollup.mode,
+          body,
+        )
+        if (outcome.kind === 'purged') {
+          deps.notify(
+            `${ref}: terminal purge removed stored pi_flow_phase/pi_flow_step residue.`,
+            'info',
+          )
+        } else if (outcome.kind !== 'no-residue') {
+          deps.notify(purgeWarning(ref, outcome), 'warning')
+        }
+      }
+      const result = await deps.push(rollup.trackRef, body, rollup.mode)
       if (result.ok) {
         deps.notify(`${ref}: cost metrics pushed to the pushgateway.`, 'info')
         return
