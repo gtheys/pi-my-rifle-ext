@@ -49,27 +49,21 @@
 // state-vocabulary blocks are removed and the v2 gauges above are the only
 // state vocabulary this module renders. See the header 7.1 note for the new
 // frozen set; the FROZEN-UNTIL-CUTOVER framing above is kept as history.
-// AIDEV-NOTE (PMR-9DZ0 2.1): the run-title block below is an ADDITIVE
-// AMENDMENT to that frozen shape, not a change to it: `pi_flow_run_title_info`
-// is a new family appended AFTER the frozen set and AFTER the v2 state
-// families (block 7), so nothing existing moved, renamed or reordered and the
-// frozen-prefix pins stay byte-for-byte. It is journal-derived only (the LAST
-// run-start carrying a title wins), renders through the existing
-// labelString/escapeLabelValue seam above, and adds NO import — the node-only
-// closure guarded by test/cost-rows-node-only.test.ts is untouched. Dashboards
-// join it as `* on (ref) group_left (title)`. flow/push.ts prunes this family
-// from re-posted group bodies. That prune only ever runs on a DEAD run (it is
-// reachable only through fetchGroupBody → the reconcile tombstone, which fires
-// once a state line flips to `stale`), and its real effect is NOT to protect
-// the join: under OFFICIAL Pushgateway REPLACE semantics omitting the line
-// DELETES the run's CURRENT title on tombstone — cost/history panels lose their
-// `group_left (title)` join and fall back to the bare ref — while on the
-// homelab gateway, which MERGES on write (PMR-WBC2), omitting the line cannot
-// delete an already-stored series, so it is a NO-OP and a title change can
-// leave the old series served until a fresh push overwrites it or it is removed
-// by hand (accepted residual; see the push.ts PMR-9DZ0 2.2 / PMR-2CPZ note).
-// The drop is kept anyway as the conservative choice: a retired run has no live
-// title to advertise under replace semantics, and under merge it costs nothing.
+// AIDEV-NOTE (PMR-9DZ0 2.1; title retention amended by PMR-2EGV): the
+// run-title block below is an ADDITIVE AMENDMENT to that frozen shape, not a
+// change to it: `pi_flow_run_title_info` is a new family appended AFTER the
+// frozen set and AFTER the v2 state families (block 7), so nothing existing
+// moved, renamed or reordered and the frozen-prefix pins stay byte-for-byte.
+// It is journal-derived only (the LAST run-start carrying a title wins),
+// renders through the existing labelString/escapeLabelValue seam above, and
+// adds NO import — the node-only closure guarded by
+// test/cost-rows-node-only.test.ts is untouched. Dashboards join it as `* on
+// (ref) group_left (title)`. flow/push.ts now KEEPS this family in fetched
+// group bodies (superseding the PMR-9DZ0 2.2 / PMR-2CPZ prune): terminal
+// publication DELETEs the group and re-POSTs the body, so dropping the title
+// would erase run-title history. Keeping it cannot resurrect an old title —
+// every fresh push renders the current journal title and overwrites the stored
+// series, while the terminal re-post carries the last fresh title forward.
 import type { FlowRunEvent } from '../run-state.ts'
 import { projectRunState } from '../run-state.ts'
 import { labelString } from './cost-rows.ts'
