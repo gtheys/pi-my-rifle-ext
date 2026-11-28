@@ -2059,12 +2059,24 @@ export default function (
         return
       }
       if (answerParsed.kind === 'answer') {
-        // AIDEV-NOTE: PMR-R5VB — /flow answer is the HUMAN-ONLY decision
-        // recorder. Slash commands run before the agent loop (extensions.md),
-        // and this path must never call pi.sendUserMessage: the work runs and
-        // returns (same shape as /herdr-sync below), so no model turn is ever
-        // triggered by an answer. Same ref charset guard as the run path —
-        // the journal filename derives from the ref.
+        // AIDEV-NOTE: PMR-R5VB + PMR-DMHH 2.2 — /flow answer is the
+        // HUMAN-ONLY decision recorder, and the answer is RECEIPT-FIRST:
+        // executeFlowAnswer fail-closed-writes the metadata receipt before
+        // anything else can act on the choice (a failed write means no
+        // wake, no note, no journal — early return inside
+        // executeFlowAnswer). AFTER a successful record the dispatcher's
+        // optional onGateAnswered hook MAY inject a wake — `/flow <ref>`
+        // for approve-on-paused, a plain message for reject/standalone —
+        // reusing the resumeParkedRun injection pattern
+        // (pi.sendUserMessage with expandPromptTemplates). The wake is
+        // human-initiated by construction: slash commands run before the
+        // agent loop (extensions.md) and cannot be invoked by the agent,
+        // so a model turn is only ever triggered by a human keystroke.
+        // The never-forge property (PMR-R5VB) is preserved because the
+        // wake carries no authority: spec_approve re-reads the receipt
+        // fail-closed, so an injected wake without a receipt still
+        // refuses. Same ref charset guard as the run path — the journal
+        // filename derives from the ref.
         if (!isValidRef(answerParsed.ref)) {
           ctx.ui.notify(
             `/flow answer ${answerParsed.ref}: invalid ref (must match [A-Za-z0-9][A-Za-z0-9._-]{0,99}) — aborting.`,
@@ -2095,8 +2107,14 @@ export default function (
         // other arg shape keeps the parseFlowArgs usage notify below —
         // /flow X Y is a typo, not a picker. The picker ANSWERS gates via
         // executeFlowAnswer with the SAME deps the /flow answer subcommand
-        // uses (makeAnswerDeps) — it never resumes runs, never spawns, and
-        // never calls sendUserMessage (PMR-W60H, ISC-A-1). It is fully
+        // uses (makeAnswerDeps). PMR-DMHH 2.2 renegotiates the old
+        // PMR-W60H/ISC-A-1 never-sendUserMessage claim for the ANSWER
+        // branch by explicit decision: a picked answer shares the
+        // onGateAnswered wake hook, so it wakes exactly like a typed one
+        // (parity by construction, ISC-5) and passes the same
+        // paused-waiter ownership guard (ISC-13). The picker itself still
+        // never STARTS a run: it never spawns, and the only fall-through
+        // is the ready-ticket 'run' plan handled below. It is fully
         // independent of T6 (D10). All decision logic is pure
         // (planPickerOutcome); this handler only performs ctx.ui.select IO
         // and acts on the plan. Menu option values are the composite
@@ -2110,8 +2128,11 @@ export default function (
         // as { kind: 'aven', ref } and the block falls through into the
         // standard run path — the exact same start a typed /flow <ref> gets.
         // Every other picker outcome returns inside this block. No
-        // sendUserMessage / spawn / resume here (PMR-W60H / ISC-A-1):
-        // falling through IS the flow start.
+        // sendUserMessage / spawn / resume on the fall-through path itself
+        // (PMR-W60H / ISC-A-1): falling through IS the flow start. (The
+        // ANSWER branch's wake now goes through the shared makeAnswerDeps
+        // hook — see the PMR-DMHH 2.2 anchor above — not through any send
+        // on this run fall-through path.)
         let gates: OpenGate[] = []
         const collected = await collectGatesOrWarn(ctx)
         if (collected === null) {
