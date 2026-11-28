@@ -37,6 +37,7 @@
     "feedback/prompt.ts",
     "feedback/triage.ts",
     "flow/answer.ts",
+    "flow/answer-wake.ts",
     "flow/effect-gate.ts",
     "flow/args.ts",
     "flow/ask-emitter.ts",
