@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { pushToGateway as pushToGatewayViaCost } from '../flow/cost.ts'
 import {
+  deleteGroup,
   fetchGroupBody,
   type GroupFetch,
   groupUrl,
@@ -418,14 +419,16 @@ test('fetchGroupBody keeps a parseable dump byte-faithful (P2-5 no regression)',
 })
 
 // ---------------------------------------------------------------------------
-// PMR-9DZ0 2.2: stale title series must never ride a re-POST. The gateway
-// merges on write (PMR-WBC2), so a title_info series left in a re-POSTed body
-// could coexist with a stale one from an older run of the same tracking ref
-// and fan out the dashboards' group_left(title) join. `filterGroupLines`
-// therefore drops the family by EXACT metric name — every other `pi_flow*`
-// line keeps surviving byte-identically (instance pair stripped, mode rule
-// intact), and a similar name like `pi_flow_run_title_info_seconds` is NOT
-// dropped.
+// PMR-2EGV 2.1: the title series must RIDE every re-POST — the old PMR-9DZ0
+// 2.2 prune is gone (approved intent change). Terminal publication (the done
+// purge, the stale tombstone) DELETEs the group and re-posts the full stored
+// body, so a title line dropped here would be deleted for good under replace
+// semantics AND under the delete-then-re-post terminal path on the
+// merge-on-write gateway (PMR-WBC2): dropping it would erase run-title
+// history. The title is kept byte-identically (injected `instance=""` pair
+// stripped, mode rule intact), and a similar name like
+// `pi_flow_run_title_info_seconds` keeps surviving like any other `pi_flow*`
+// line.
 // ---------------------------------------------------------------------------
 
 /** The 2.1 render tail as the live gateway exposes it: `instance=""` injected
@@ -436,7 +439,7 @@ const TITLE_LINE_WORK =
   'pi_flow_run_title_info{instance="",job="pi-flow",mode="work",ref="DP-236",title="Show the ticket title"} 1'
 const TITLE_DUMP = `${DUMP}${TITLE_LINE_PERSONAL}\n${TITLE_LINE_WORK}\n`
 
-test('fetchGroupBody drops pi_flow_run_title_info from a re-posted personal body (PMR-9DZ0 2.2)', async () => {
+test('fetchGroupBody keeps pi_flow_run_title_info in a re-posted personal body (PMR-2EGV)', async () => {
   const { fetchImpl } = responding(TITLE_DUMP)
   const result = await fetchGroupBody(
     'https://gw.example',
@@ -445,8 +448,9 @@ test('fetchGroupBody drops pi_flow_run_title_info from a re-posted personal body
     undefined,
     fetchImpl,
   )
-  // Byte-identical to the pin above "keeps only the ref's lines": the title
-  // line is gone, every other survivor is unchanged.
+  // The title line survives with the injected `instance=""` pair stripped;
+  // every other survivor is unchanged from the pin above "keeps only the
+  // ref's lines".
   assert.deepEqual(result, {
     ok: true,
     body: group(
@@ -454,11 +458,12 @@ test('fetchGroupBody drops pi_flow_run_title_info from a re-posted personal body
       'pi_flow_run_cost_usd{agent="main",job="pi-flow",phase="plan",ref="PMR-C0WG",session="main-01a202f3",subtask=""} 0',
       'pi_flow_run_halt_reason{job="pi-flow",reason="flow halted at plan: phase completed without landing the \\"planned\\" label",ref="PMR-C0WG"} 1',
       'pi_flow_run_status{job="pi-flow",ref="PMR-C0WG",status="halted"} 1',
+      'pi_flow_run_title_info{job="pi-flow",ref="PMR-C0WG",title="Show the ticket title next to every ref"} 1',
     ),
   })
 })
 
-test('fetchGroupBody drops pi_flow_run_title_info from a re-posted work body (PMR-9DZ0 2.2)', async () => {
+test('fetchGroupBody keeps pi_flow_run_title_info in a re-posted work body (PMR-2EGV)', async () => {
   const { fetchImpl } = responding(TITLE_DUMP)
   const result = await fetchGroupBody(
     'https://gw.example',
@@ -472,15 +477,24 @@ test('fetchGroupBody drops pi_flow_run_title_info from a re-posted work body (PM
     body: group(
       'pi_flow_run_duration_seconds{job="pi-flow",mode="work",phase="implement",ref="DP-236"} 56.587',
       'pi_flow_run_status{job="pi-flow",mode="work",ref="DP-236",status="halted"} 1',
+      'pi_flow_run_title_info{job="pi-flow",mode="work",ref="DP-236",title="Show the ticket title"} 1',
     ),
   })
 })
 
-test('fetchGroupBody never re-posts the exact pi_flow_run_title_info name (PMR-9DZ0 2.2)', async () => {
+test('fetchGroupBody keeps the exact pi_flow_run_title_info name in every re-posted body (PMR-2EGV)', async () => {
   const { fetchImpl } = responding(TITLE_DUMP)
-  for (const [ref, mode] of [
-    ['PMR-C0WG', 'personal'],
-    ['DP-236', 'work'],
+  for (const [ref, mode, titleLine] of [
+    [
+      'PMR-C0WG',
+      'personal',
+      'pi_flow_run_title_info{job="pi-flow",ref="PMR-C0WG",title="Show the ticket title next to every ref"} 1',
+    ],
+    [
+      'DP-236',
+      'work',
+      'pi_flow_run_title_info{job="pi-flow",mode="work",ref="DP-236",title="Show the ticket title"} 1',
+    ],
   ] as const) {
     const result = await fetchGroupBody(
       'https://gw.example',
@@ -491,21 +505,16 @@ test('fetchGroupBody never re-posts the exact pi_flow_run_title_info name (PMR-9
     )
     assert.equal(result.ok, true)
     const body = result.ok ? result.body : ''
-    for (const line of body.split('\n')) {
-      if (line.length === 0) continue
-      assert.notEqual(
-        line.slice(0, line.indexOf('{')).trim(),
-        'pi_flow_run_title_info',
-        `title series survived the re-post filter: ${line}`,
-      )
-    }
+    assert.ok(
+      body.includes(titleLine),
+      `title series missing from the re-post body: ${titleLine}`,
+    )
   }
 })
 
-/** Exact-match discipline: the drop keys on the metric NAME, so a differently
- *  named series (a hypothetical `_seconds` family next to title_info) must
- *  survive like any other `pi_flow*` line — only the injected `instance=""`
- *  pair is stripped. */
+/** Sibling-name discipline: a differently named series (a hypothetical
+ *  `_seconds` family next to title_info) must survive like any other
+ *  `pi_flow*` line — only the injected `instance=""` pair is stripped. */
 test('fetchGroupBody keeps pi_flow_run_title_info_seconds (exact-match only, PMR-9DZ0 2.2)', async () => {
   const dump = `${DUMP}pi_flow_run_title_info_seconds{instance="",job="pi-flow",ref="PMR-C0WG"} 1.79e+09\n`
   const { fetchImpl } = responding(dump)
@@ -528,10 +537,11 @@ test('fetchGroupBody keeps pi_flow_run_title_info_seconds (exact-match only, PMR
   })
 })
 
-/** P2-5 stays fail-closed for the new family: an unparseable title_info line
- *  is still a line this group owns, so it fails the READ rather than being
- *  silently dropped by the 2.2 prune. (Theoretical for our own titles — they
- *  are sanitized at journal-write time — but the rule must not narrow.) */
+/** P2-5 stays fail-closed for the title family: an unparseable title_info
+ *  line is still a line this group owns, so it fails the READ rather than
+ *  being silently dropped by the filter. (Theoretical for our own titles —
+ *  they are sanitized at journal-write time — but the rule must not
+ *  narrow.) */
 test('fetchGroupBody still fails the read on an unparseable pi_flow_run_title_info line (P2-5 intact)', async () => {
   const broken = `${DUMP}pi_flow_run_title_info{instance="",job="pi-flow",ref="PMR-C0WG",title="broken 1\n`
   const { fetchImpl } = responding(broken)
@@ -547,4 +557,92 @@ test('fetchGroupBody still fails the read on an unparseable pi_flow_run_title_in
     (result as { ok: false; error: string }).error,
     /^unparseable dump line: pi_flow_run_title_info/,
   )
+})
+
+// ---------------------------------------------------------------------------
+// PMR-2EGV 2.1: deleteGroup — DELETE one stored group so the merge-on-write
+// gateway (PMR-WBC2) actually removes the series a re-POST only omits. Same
+// group URL, auth header, and never-throws error posture as pushToGateway.
+// ---------------------------------------------------------------------------
+
+test('deleteGroup sends DELETE to the personal group URL with bearer auth', async () => {
+  const calls: Array<{ url: string; init: unknown }> = []
+  const result = await deleteGroup(
+    'https://gw.example/',
+    'PMR-TEST',
+    async (url, init) => {
+      calls.push({ url, init })
+      return { status: 202, statusText: 'Accepted' }
+    },
+    'sekret',
+    'personal',
+  )
+  assert.deepEqual(result, { ok: true })
+  assert.equal(calls.length, 1)
+  assert.equal(
+    calls[0].url,
+    'https://gw.example/metrics/job/pi-flow/ref/PMR-TEST',
+  )
+  const init = calls[0].init as {
+    method: string
+    headers: Record<string, string>
+  }
+  assert.equal(init.method, 'DELETE')
+  assert.equal(init.headers.authorization, 'Bearer sekret')
+})
+
+test('deleteGroup appends the /mode/work suffix for work mode only', async () => {
+  const calls: Array<{ url: string; init: unknown }> = []
+  const fetchImpl = async (url: string, init: unknown) => {
+    calls.push({ url, init })
+    return { status: 200, statusText: 'OK' }
+  }
+  const work = await deleteGroup(
+    'https://gw.example',
+    'DP-236',
+    fetchImpl,
+    undefined,
+    'work',
+  )
+  assert.deepEqual(work, { ok: true })
+  assert.equal(
+    calls[0].url,
+    'https://gw.example/metrics/job/pi-flow/ref/DP-236/mode/work',
+  )
+  // No token configured → no authorization header at all.
+  const init = calls[0].init as { headers: Record<string, string> }
+  assert.equal(init.headers.authorization, undefined)
+
+  await deleteGroup('https://gw.example', 'DP-236', fetchImpl)
+  assert.equal(
+    calls[1].url,
+    'https://gw.example/metrics/job/pi-flow/ref/DP-236',
+  )
+})
+
+test('deleteGroup maps HTTP errors to a bounded PushResult error', async () => {
+  const httpFail = await deleteGroup(
+    'https://gw.example',
+    'PMR-1',
+    async () => ({
+      status: 400,
+      statusText: 'Bad Request',
+      text: async () => `${'x'.repeat(500)}\nsecond line`,
+    }),
+  )
+  assert.equal(httpFail.ok, false)
+  assert.match(
+    httpFail.error ?? '',
+    /^pushgateway DELETE responded 400 Bad Request: /,
+  )
+  assert.ok(!httpFail.error?.includes('\n'))
+  assert.ok((httpFail.error ?? '').length <= 400)
+})
+
+test('deleteGroup maps network errors instead of throwing', async () => {
+  const netFail = await deleteGroup('https://gw.example', 'PMR-1', async () => {
+    throw new Error('connection refused')
+  })
+  assert.equal(netFail.ok, false)
+  assert.match(netFail.error ?? '', /connection refused/)
 })

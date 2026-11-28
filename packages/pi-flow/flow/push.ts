@@ -178,6 +178,48 @@ function trimBase(url: string): string {
 }
 
 /**
+ * Delete one stored group (PMR-2EGV). The homelab gateway MERGES on write
+ * (PMR-WBC2 note at the top of this file), so a POST that omits a series can
+ * never remove it — the terminal purge (done) and the tombstone (stale)
+ * DELETE the group first, then re-POST the surviving lines. Same posture as
+ * {@link pushToGateway}: the bearer token (when configured) rides the
+ * Authorization header, non-2xx returns {ok:false} with the bounded error
+ * snippet, and it never throws — the caller decides whether a failed DELETE
+ * skips the re-POST (it must: a re-POST after a failed DELETE would leave the
+ * stale series served).
+ */
+export async function deleteGroup(
+  url: string,
+  ref: string,
+  fetchImpl: PushFetch,
+  token?: string,
+  mode?: 'work' | 'personal',
+): Promise<PushResult> {
+  const headers: Record<string, string> = {}
+  if (token !== undefined && token.length > 0) {
+    headers.authorization = `Bearer ${token}`
+  }
+  try {
+    const response = await fetchImpl(groupUrl(trimBase(url), ref, mode), {
+      method: 'DELETE',
+      headers,
+      body: '',
+    })
+    if (response.status < 200 || response.status >= 300) {
+      const reason = await errorSnippet(response)
+      return {
+        ok: false,
+        error: `pushgateway DELETE responded ${response.status} ${response.statusText}${reason}`,
+      }
+    }
+    return { ok: true }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : `${err}`
+    return { ok: false, error: message }
+  }
+}
+
+/**
  * Read one stored group back: GET the full exposition dump and keep only the
  * lines whose label set belongs to this group — `job="pi-flow"`,
  * `ref=<ref>`, and `mode="work"` present iff `mode === 'work'` (matching
@@ -351,12 +393,11 @@ function labelMatches(
 }
 
 /** Drop `#` comment lines and foreign lines, keep this group's lines with the
- *  injected `instance=""` pair stripped. Two drops are deliberate: metric
- *  names outside `pi_flow*` (the gateway's own `push_*` bookkeeping,
- *  PMR-WBC2) and the stale-title prune below (PMR-9DZ0). A non-comment line
- *  that could belong to this group but cannot be PARSED fails the WHOLE read
- *  ({@link unparseableLine}) rather than being dropped — see P2-5 in
- *  {@link fetchGroupBody}. */
+ *  injected `instance=""` pair stripped. One drop is deliberate: metric names
+ *  outside `pi_flow*` (the gateway's own `push_*` bookkeeping, PMR-WBC2). A
+ *  non-comment line that could belong to this group but cannot be PARSED
+ *  fails the WHOLE read ({@link unparseableLine}) rather than being dropped —
+ *  see P2-5 in {@link fetchGroupBody}. */
 function filterGroupLines(
   dump: string,
   ref: string,
@@ -385,31 +426,16 @@ function filterGroupLines(
     // push_failure_time_seconds) carry the group labels but must never be
     // re-POSTed — see the header note. Only `pi_flow*` metrics are ours.
     if (!line.slice(0, open).trim().startsWith('pi_flow')) continue
-    // AIDEV-NOTE (PMR-9DZ0 2.2, rationale corrected by PMR-2CPZ): title_info
-    // never survives a re-POST. This prune is reachable ONLY through
-    // fetchGroupBody, whose lone caller is the reconcile tombstone, and that
-    // re-POST fires only once `tombstoneBody` has flipped a state line to
-    // `stale` — so it can only ever affect a DEAD run's group. The accurate
-    // consequence (the earlier "would otherwise RESURRECT that stale title on
-    // every tombstone" claim was wrong: the stored group from the last fresh
-    // push carries the CURRENT title, not a stale one): under OFFICIAL
-    // Pushgateway REPLACE semantics dropping the line DELETES the run's title
-    // on tombstone, so cost/history panels lose their `group_left(title)`
-    // join and fall back to the bare ref; on the deployed homelab gateway that
-    // MERGES on write (PMR-WBC2) an omitted series keeps being served, so the
-    // drop is a NO-OP and cannot delete or resurrect anything. We keep the drop
-    // anyway: it is the conservative choice (a retired run has no live title to
-    // advertise under replace semantics, and under merge it costs nothing), the
-    // same belt-and-braces shape as the pi_flow_step open-gauge drop in the
-    // tombstone path (flow/reconcile.ts). Accepted residual on the merge
-    // gateway: a title CHANGE across runs of one trackRef keeps the old series
-    // served until it is overwritten or deleted by hand (duplicate join rows on
-    // the boards); `topk by (ref) (1, pi_flow_run_title_info)` is the
-    // pre-analyzed dashboard-side lever if it ever bites. The fresh push
-    // (running phase) re-adds exactly the current title. Match is the EXACT
-    // metric name: a hypothetical `pi_flow_run_title_info_seconds` family
-    // survives like any other line.
-    if (line.slice(0, open).trim() === 'pi_flow_run_title_info') continue
+    // AIDEV-NOTE (PMR-2EGV, supersedes the PMR-9DZ0 2.2 / PMR-2CPZ prune):
+    // `pi_flow_run_title_info` is KEPT in fetched bodies. Terminal
+    // publication (the done purge, the stale tombstone) re-posts the full
+    // stored body — on the merge-on-write gateway (PMR-WBC2) after a DELETE
+    // of the group — so the title must ride that re-post to survive: dropping
+    // it here would delete run-title history (the stored group is rebuilt
+    // from exactly what we send). Keeping it cannot resurrect a stale title:
+    // the fresh running-phase push overwrites the series with the CURRENT
+    // title, and the terminal re-post carries forward whatever the last fresh
+    // push stored.
     const survivors = tokens.filter(
       (token) => !(token.key === 'instance' && token.value === ''),
     )
