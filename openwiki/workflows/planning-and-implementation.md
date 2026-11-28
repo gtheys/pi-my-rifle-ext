@@ -29,11 +29,16 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   receipt-gated: the HUMAN runs `/flow answer <ref> approve` first (human-only
   slash command; writes the durable approval receipt), then the agent's
   `spec_approve` accepts — it refuses without the receipt. A `/flow` run
-  pauses gracefully while a spec awaits approval instead of halting.
+  pauses gracefully while a spec awaits approval instead of halting, and
+  recording the answer auto-resumes the paused run in the same owner session
+  (PMR-DMHH): approve re-arms the loop, reject wakes with the refusal signal
+  but no re-arm, and `/flow <ref>` stays the manual fallback. A foreign
+  process only records the receipt — it never wakes the owner session.
 
 1. **Plan** — work: `feature-plan-aven` skill (epic/dep tree, plan-state
    approval gate — answer-first: the human runs `/flow answer <ref> approve`,
-   then the receipt-gated `spec_approve` goes through); personal: now also delegates to the `feature-plan-aven`
+   which auto-resumes the paused run in the same session, then the
+   receipt-gated `spec_approve` goes through); personal: now also delegates to the `feature-plan-aven`
    skill (the old split-gate module was removed); a personal oneshot skips the
    spec-approval gate AND the receipt requirement — tickets carrying the `oneshot`
    label are exempt at both check sites (commit d9cff0b), so `flow_phase_complete(plan)`
