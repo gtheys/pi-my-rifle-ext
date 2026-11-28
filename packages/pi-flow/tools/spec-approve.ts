@@ -79,8 +79,16 @@ export function registerSpecApproveTool(
       'Approve a spec under review: pins it to the plan label, sets plan-state=approved, moves it to todo. This is the ONLY way to approve a spec — never run `aven edit <ref> --metadata plan-state=approved` yourself. Tickets carrying the oneshot label OR runs journaled as yolo (--yolo) skip the receipt gate. After this returns ok, call the spec_publish tool with the same ref.',
     promptSnippet:
       'Approval transition for specs in plan-state=review — call instead of raw aven edits.',
+    // AIDEV-NOTE: PMR-DMHH 4.2 — guideline 1 frames the recorded receipt
+    // as the sole approval signal: recording it auto-wakes the session
+    // (the dispatcher's onGateAnswered hook in index.ts wakes the waiting
+    // session), so the agent proceeds when re-prompted instead of waiting
+    // for a spoken "approve". A spoken word alone only means "go check" —
+    // call the tool and let the fail-closed receipt gate (PMR-R5VB)
+    // refuse when the receipt is absent. The oneshot (PMR-J6TW) and yolo
+    // (PMR-ZWX8) exemptions are unchanged.
     promptGuidelines: [
-      'Only call spec_approve when the user explicitly said "approve <REF>" — never without that explicit word, and only for the ref they named — and only after the human ran `/flow answer <ref> approve` (the tool refuses without that receipt; tickets carrying the `oneshot` label skip this receipt, and so do runs the human started with --yolo).',
+      'Call spec_approve for the ref the human named once the approval receipt has been recorded — the human runs `/flow answer <ref> approve` (human-only), and that recorded receipt is the sole approval signal. After the receipt is recorded this session is woken automatically, so proceed without waiting for a spoken "approve". A spoken "approve <REF>" without a receipt only means "go check": call the tool anyway and let it refuse fail-closed when the receipt is absent, then tell the human to record the answer with `/flow answer <ref> approve`. Tickets carrying the `oneshot` label skip this receipt, and so do runs the human started with --yolo.',
       'After spec_approve returns ok, call the spec_publish tool with that ref (never the /spec-publish slash command — agents cannot run slash commands). On a tool error, report the reason to the user — do not retry with raw aven commands. If spec_approve refuses with "no human approval receipt", tell the human to run `/flow answer <ref> approve`, then re-call spec_approve once the receipt exists.',
       'Dedup is flow-run-only (PMR-FA3D): outside an active flow run the approval receipt is not journaled, so a repeated spec_approve re-checks the human gate instead of adopting a stored receipt. That is expected fail-safe behavior, not an error — the human gate simply applies again.',
     ],

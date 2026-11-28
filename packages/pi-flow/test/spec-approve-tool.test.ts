@@ -206,6 +206,49 @@ async function withFakeAven(fn: () => Promise<void>): Promise<void> {
   }
 }
 
+// AIDEV-NOTE: PMR-DMHH 4.2 — guideline-text pin: guideline 1 must frame
+// the recorded receipt as the sole approval signal (auto-wake expectation,
+// a spoken word only means "go check", fail-closed refusal semantics)
+// while the oneshot/yolo exemption survives. Text-only pin — no aven
+// interaction, so no PATH/cwd fixtures.
+test('spec_approve tool: guidelines pin the receipt-as-signal wording (PMR-DMHH)', () => {
+  let guidelines: string[] | undefined
+  const mockPi = {
+    registerTool: (options: { promptGuidelines: string[] }) => {
+      guidelines = options.promptGuidelines
+    },
+  }
+  const stubReceipts: ReceiptJournal = {
+    async find() {
+      return null
+    },
+    async record() {
+      // no-op stub — registration never records
+    },
+  }
+  registerSpecApproveTool(
+    mockPi as unknown as Parameters<typeof registerSpecApproveTool>[0],
+    stubReceipts,
+    undefined,
+    async () => false,
+  )
+  if (guidelines === undefined) {
+    throw new Error('spec_approve tool registered no promptGuidelines')
+  }
+  const text = guidelines.join('\n')
+  // Receipt is the sole approval signal; recording it auto-wakes the session.
+  assert.match(text, /receipt is the sole approval signal/)
+  assert.match(text, /woken automatically/)
+  // A spoken word without a receipt means "go check" — fail-closed refusal.
+  assert.match(text, /go check/)
+  assert.match(text, /refuse fail-closed/)
+  // The spoken word is no longer a hard precondition.
+  assert.doesNotMatch(text, /explicitly said/)
+  // Oneshot/yolo exemption survives (PMR-J6TW / PMR-ZWX8).
+  assert.match(text, /`oneshot` label skip/)
+  assert.match(text, /--yolo/)
+})
+
 test('spec_approve tool: approve receipt lets the approval proceed', async () => {
   const execute = specApproveExecute()
   await withFakeAven(async () => {
