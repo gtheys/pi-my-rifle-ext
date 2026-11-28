@@ -8,6 +8,10 @@
 // resolver-produced plan path in worktrees (PMR-HHS8 fix round 2).
 // Approval is never done here: the injected prompt makes the session the
 // reviewer and gates approval on the user's explicit "approve <REF>".
+// PMR-DMHH: approval itself is recorded by the human via `/flow answer <ref>
+// approve` (the receipt is the gate) — every picked ref is marked awaiting
+// spec approval after the combined send, so recording the answer wakes this
+// session (marker + wake), no spoken follow-up required.
 // /spec-publish (PMR-MR36 subtask PMR-2D2X): shared publish for /spec-review
 // approvals and feature-plan-aven sessions. Resolution + task text are pure
 // (publish.ts); the actual git work runs in a subagent worker — push failure
@@ -25,6 +29,7 @@ import {
   avenOverrideArg,
   resolveSpecWorkspace,
 } from '../aven/client.ts'
+import { markAwaitingSpecApproval } from '../flow/awaiting-approval.ts'
 import { getRepoName } from '../plan-tools/helpers.ts'
 import { toolResult } from '../tools/result.ts'
 import { parseSpecReviewArgs } from './args.ts'
@@ -241,6 +246,15 @@ export function registerSpecCommands(pi: ExtensionAPI): void {
         return
       }
       pi.sendUserMessage(buildReviewPrompt(outcome.picked))
+      // AIDEV-NOTE: PMR-DMHH — every reviewed ref arms the standalone
+      // awaiting marker; a later `/flow answer <ref> approve` for any of
+      // them plain-wakes this session (receipt-gated, human-only). Marked
+      // after the combined send so a send throw never arms a ref whose
+      // review prompt never landed; the single combined send above is
+      // untouched (review prompts never interleave).
+      for (const spec of outcome.picked) {
+        markAwaitingSpecApproval(spec.ref)
+      }
     },
   })
 

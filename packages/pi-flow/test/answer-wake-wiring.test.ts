@@ -1,4 +1,4 @@
-// AIDEV-NOTE: PMR-DMHH subtasks 2.2 + 3.1 — SOURCE-level wiring contracts for the
+// AIDEV-NOTE: PMR-DMHH subtasks 2.2 + 3.1 + 3.2 — SOURCE-level wiring contracts for the
 // gate-answer wake (same pattern as agent-settled-wiring.test.ts and the
 // flow-picker grep-proof): the behavioral suites pin answer-wake.ts's
 // decision logic and executeFlowAnswer's hook seam, but nothing exercised
@@ -33,6 +33,16 @@ const phaseCommandSource = readFileSync(
     '..',
     'flow',
     'phase-command.ts',
+  ),
+  'utf8',
+)
+
+const specReviewCommandsSource = readFileSync(
+  path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'spec-review',
+    'commands.ts',
   ),
   'utf8',
 )
@@ -157,6 +167,40 @@ test('only the plan registration arms the awaiting marker via onPromptSent', () 
     onPromptSents.length,
     1,
     'exactly one registration may declare onPromptSent — only /plan',
+  )
+})
+
+// --- Subtask 3.2: /spec-review arms the awaiting marker for every picked ref ---
+
+// The combined-send tail of the /spec-review handler: from the one
+// sendUserMessage(buildReviewPrompt(...)) call to the end of its enclosing
+// statement block. Region-scoped so the per-ref mark pin cannot be satisfied
+// by an unrelated markAwaitingSpecApproval call elsewhere in the file.
+function specReviewSendTailRegion(): string {
+  const start = specReviewCommandsSource.indexOf(
+    'pi.sendUserMessage(buildReviewPrompt(',
+  )
+  if (start === -1) return ''
+  return specReviewCommandsSource.slice(start)
+}
+
+test('/spec-review marks every picked ref right after the combined review prompt send', () => {
+  const region = specReviewSendTailRegion()
+  assert.notEqual(
+    region,
+    '',
+    'the /spec-review handler must keep its single combined sendUserMessage(buildReviewPrompt(...)) — the loop-batch guard is untouched',
+  )
+  const sends = specReviewCommandsSource.match(/sendUserMessage\(/g) ?? []
+  assert.equal(
+    sends.length,
+    1,
+    'exactly one combined send for the whole picked batch — review prompts never interleave',
+  )
+  assert.match(
+    region,
+    /for \(const spec of outcome\.picked\) \{\s*markAwaitingSpecApproval\(spec\.ref\),?\s*\}/,
+    'every picked ref must be marked awaiting spec approval right after the combined review prompt send, so a later /flow answer <ref> approve plain-wakes this session (PMR-DMHH)',
   )
 })
 
