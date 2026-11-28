@@ -62,9 +62,14 @@ import {
   executeFlowAnswer,
   parseFlowAnswerArgs,
 } from './flow/answer.ts'
+import { wakeOnGateAnswer } from './flow/answer-wake.ts'
 import { FLOW_USAGE, type FlowArgs, parseFlowArgs } from './flow/args.ts'
 import { createAskEmitter } from './flow/ask-emitter.ts'
 import { spawnJournalTarget } from './flow/attribution.ts'
+import {
+  consumeAwaitingSpecApproval,
+  isAwaitingSpecApproval,
+} from './flow/awaiting-approval.ts'
 import {
   type HealResult,
   healFlowBinding,
@@ -179,6 +184,7 @@ import {
   type FlowRunEvent,
   projectRunState,
   readRunEvents,
+  readRunState,
   runStatePath,
 } from './run-state.ts'
 import { resolveRunTitle } from './run-title.ts'
@@ -389,6 +395,16 @@ export default function (
   // a real rerun re-arms the consumer. agent_settled fires often; the latch
   // plus the rename-first ENOENT contract makes repeated settles no-ops.
   const resumeLatch = new Set<string>()
+  // AIDEV-NOTE: PMR-DMHH subtask 2.1 — per-ref latch for the gate-answer
+  // wake (decision logic in flow/answer-wake.ts). Two kinds: 'rearm' (a
+  // `/flow <ref>` resume injection is in flight — survives until the /flow
+  // start path clears it, mirroring resumeLatch's lifecycle, so a queued
+  // but not-yet-executed /flow blocks a second injection) and 'plain' (a
+  // standalone plain wake — superseded by each new human answer for that
+  // ref, so reject → revise → approve wakes again). A send throw clears its
+  // own entry inside wakeOnGateAnswer, so a failed injection stays
+  // retryable.
+  const gateWakeLatch = new Map<string, 'rearm' | 'plain'>()
   // AIDEV-NOTE: the ref of the restored session binding (PMR-PJM0), when
   // one exists — the only ref the agent_settled consumer checks. session_start
   // fires before any settle, so this is always populated before use.
@@ -931,6 +947,35 @@ export default function (
       writeAvenNote: (ref, text) => writeAvenNote(ref, text),
       appendJournal: (event) => journalOnly(event),
       now: () => new Date().toISOString(),
+      // AIDEV-NOTE: PMR-DMHH subtask 2.1 — post-record wake hook, fired by
+      // executeFlowAnswer only after a successful receipt write. The typed
+      // answer branch AND the zero-arg picker share makeAnswerDeps, so both
+      // wake identically (picker parity by construction, ISC-5) and both
+      // pass through the paused-waiter ownership guard (ISC-13): the local
+      // identity is process.pid + the session_start-refreshed
+      // mainSessionFile — the same value the loop stamps into its
+      // owner-session events via getSessionFile(), so the same-session
+      // comparison is exact. The send wrapper mirrors resumeConsumerDeps:
+      // expandPromptTemplates lets the injected `/flow <ref>` expand exactly
+      // like a human-typed command.
+      onGateAnswered: (ref, gate, choice) =>
+        wakeOnGateAnswer(ref, gate, choice, {
+          loopActive: () => loop.isActive(),
+          readRunState: (r) => readRunState(getAgentDir(), r),
+          localIdentity: () => ({
+            pid: process.pid,
+            sessionFile: mainSessionFile,
+          }),
+          hasStandaloneAwait: (r) => isAwaitingSpecApproval(r),
+          consumeStandaloneAwait: (r) => {
+            consumeAwaitingSpecApproval(r)
+          },
+          latch: gateWakeLatch,
+          notify: (message, level) => ctx.ui.notify(message, level),
+          send: (message) => {
+            pi.sendUserMessage(message, { expandPromptTemplates: true })
+          },
+        }),
     }
   }
   // AIDEV-NOTE: ui.notify holder — command and event handlers each get their
@@ -2501,6 +2546,13 @@ export default function (
       // AIDEV-NOTE: PMR-XTQQ subtask 3.3 — a real rerun re-arms the pending
       // consumer for this ref.
       resumeLatch.delete(ref)
+      // AIDEV-NOTE: PMR-DMHH subtask 2.1 — a real rerun re-arms the
+      // gate-answer wake for this ref (the fresh owner-session stamp above
+      // re-identifies this process as the restarted run's owner) and retires
+      // the standalone awaiting-approval marker: the flow owns the ref now,
+      // so the standalone plain-wake path is dead.
+      gateWakeLatch.delete(ref)
+      consumeAwaitingSpecApproval(ref)
     },
   })
 

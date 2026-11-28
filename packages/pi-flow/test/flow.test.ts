@@ -872,15 +872,24 @@ test('flow handler: plain /flow keeps the ready-ticket picker and run path (unch
   })
 })
 
-test('flow handler: answer routes to answer path, never sendUserMessage', async () => {
+test('flow handler: answer records the receipt first, then a scoped no-run wake notify (never sendUserMessage)', async () => {
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand()
     const notifications: Array<{ message: string; level: string }> = []
     await handler('answer PMR-XXX approve', flowCtx(notifications))
     assert.equal(sent.length, 0)
-    assert.equal(notifications.length, 1)
+    // AIDEV-NOTE: PMR-DMHH — renegotiated contract: the receipt is recorded
+    // first, then the ISC-7 fail-soft no-scope wake notify fires (no run
+    // snapshot, no standalone marker in this env → notification-only with
+    // the manual /flow recovery hint). Still never sendUserMessage here.
+    assert.equal(notifications.length, 2)
     assert.equal(notifications[0].level, 'info')
     assert.match(notifications[0].message, /PMR-XXX spec=approve recorded/)
+    assert.equal(notifications[1].level, 'info')
+    assert.match(
+      notifications[1].message,
+      /flow answer: PMR-XXX approve recorded — no auto-wake \(no run found\)\. Resume manually with \/flow PMR-XXX if the run should continue\./,
+    )
     const calls = readFileSync(HANDLER_LOG, 'utf8')
     assert.match(calls, /edit PMR-XXX/)
     assert.match(calls, /spec-answer=approve/)
