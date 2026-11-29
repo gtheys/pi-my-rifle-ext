@@ -58,6 +58,7 @@ const ALLOWED = [
   '../run-state.ts',
   './agent-role.ts',
   './cost-rows-journal.ts',
+  './cost-rows-rows.ts',
   './run-health.ts',
   './push.ts',
   './reconcile-deps.ts',
