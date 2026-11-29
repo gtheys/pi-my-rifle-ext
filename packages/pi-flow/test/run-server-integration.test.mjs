@@ -21,6 +21,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -67,15 +68,21 @@ test('real daemon: pidfile, projection, journal append pickup, stays alive', asy
   child.stderr.on('data', (chunk) => {
     stderr += chunk
   })
+  const diagnostics = () =>
+    captureDaemonDiagnostics({ agentDir, ref, child, stderr })
 
   try {
     // Pidfile appears with our child's pid (torn-write tolerant read,
     // PMR-572Y).
     let pidInfo = null
-    await waitFor(() => {
-      pidInfo = readJsonTolerant(pidFile)
-      return pidInfo !== null
-    }, 'pidfile')
+    await waitFor(
+      () => {
+        pidInfo = readJsonTolerant(pidFile)
+        return pidInfo !== null
+      },
+      'pidfile',
+      { diagnostics },
+    )
     assert.equal(pidInfo?.pid, child.pid)
     assert.equal(
       pidInfo?.gitSha,
@@ -90,10 +97,14 @@ test('real daemon: pidfile, projection, journal append pickup, stays alive', asy
 
     // Seeded journal is reprojected (torn-write tolerant read, PMR-572Y).
     let projected = null
-    await waitFor(() => {
-      projected = readJsonTolerant(projectionFile)
-      return projected !== null
-    }, 'projection for seeded journal')
+    await waitFor(
+      () => {
+        projected = readJsonTolerant(projectionFile)
+        return projected !== null
+      },
+      'projection for seeded journal',
+      { diagnostics },
+    )
     assert.equal(projected?.ref, ref)
     assert.equal(projected?.currentPhase, null)
 
@@ -111,12 +122,16 @@ test('real daemon: pidfile, projection, journal append pickup, stays alive', asy
         phase: markerPhase,
       })}\n`,
     )
-    await waitFor(() => {
-      // Torn-write tolerant read (PMR-572Y): a mid-rewrite projection parses
-      // as "not ready yet", the poll retries.
-      const state = readJsonTolerant(projectionFile)
-      return state?.currentPhase === markerPhase
-    }, 'projection reflects appended phase-start')
+    await waitFor(
+      () => {
+        // Torn-write tolerant read (PMR-572Y): a mid-rewrite projection parses
+        // as "not ready yet", the poll retries.
+        const state = readJsonTolerant(projectionFile)
+        return state?.currentPhase === markerPhase
+      },
+      'projection reflects appended phase-start',
+      { diagnostics },
+    )
 
     // The daemon outlives its spawner: still running once the test's own
     // setup/await work has returned.
@@ -127,7 +142,9 @@ test('real daemon: pidfile, projection, journal append pickup, stays alive', asy
     // pending/ is created harmlessly at daemon startup (spec phase-1
     // acceptance); its presence must not have broken anything (startup
     // reached pidfile + projections above).
-    await waitFor(() => existsSync(join(piFlowDir, 'pending')), 'pending dir')
+    await waitFor(() => existsSync(join(piFlowDir, 'pending')), 'pending dir', {
+      diagnostics,
+    })
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
@@ -177,10 +194,18 @@ test('real daemon: parked loop-state creates pending record, terminal snapshot c
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   child.stderr.setEncoding('utf8')
+  let stderr = ''
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  const diagnostics = () =>
+    captureDaemonDiagnostics({ agentDir, ref, child, stderr })
 
   try {
     // Pending record appears ≤5s from the parked journal.
-    await waitFor(() => existsSync(pendingFile), 'pending record')
+    await waitFor(() => existsSync(pendingFile), 'pending record', {
+      diagnostics,
+    })
     const record = JSON.parse(readFileSync(pendingFile, 'utf8'))
     assert.equal(record.ref, ref)
     assert.equal(record.phase, 'plan')
@@ -189,7 +214,9 @@ test('real daemon: parked loop-state creates pending record, terminal snapshot c
     // A fake consumed marker (left from an earlier consume) is swept.
     mkdirSync(join(piFlowDir, 'pending'), { recursive: true })
     writeFileSync(consumedFile, '{}\n')
-    await waitFor(() => !existsSync(consumedFile), 'consumed sweep')
+    await waitFor(() => !existsSync(consumedFile), 'consumed sweep', {
+      diagnostics,
+    })
 
     // Terminal loop-state appended AFTER spawn clears the pending record.
     appendEvent({
@@ -204,7 +231,9 @@ test('real daemon: parked loop-state creates pending record, terminal snapshot c
         status: 'done',
       },
     })
-    await waitFor(() => !existsSync(pendingFile), 'pending record cleared')
+    await waitFor(() => !existsSync(pendingFile), 'pending record cleared', {
+      diagnostics,
+    })
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
@@ -213,21 +242,99 @@ test('real daemon: parked loop-state creates pending record, terminal snapshot c
   }
 })
 
+test('waitFor timeout names the wait and preserves its diagnostic snapshot', async () => {
+  const snapshot = [
+    'journal size: 123 bytes',
+    'pidfile mtime: fake-pidfile-mtime',
+    'projection mtime: fake-projection-mtime',
+    'child pid=123 exitCode=null signalCode=SIGTERM',
+    'stderr tail:\nfake stderr evidence',
+    'server.log tail:\nfake server log evidence',
+  ].join('\n')
+
+  let failure = null
+  try {
+    await waitFor(() => false, 'forced diagnostic regression', {
+      timeoutMs: 0,
+      diagnostics: () => snapshot,
+    })
+  } catch (error) {
+    failure = error
+  }
+
+  assert.ok(failure instanceof Error)
+  assert.match(
+    failure.message,
+    /timed out waiting for forced diagnostic regression after \d+ms/,
+  )
+  assert.ok(failure.message.includes(`diagnostics:\n${snapshot}`))
+})
+
 // AIDEV-NOTE: PMR-7B8M 1.8 — 20s ceiling, was 5s: under the root all-workspaces
 // parallel suite (the flow_land gate command) the real-daemon spawn + first
 // projection can exceed 5s on a loaded machine — reproduced identically on main
 // (cab2428), so a pre-existing load flake, not a feature regression. Same class
 // as the PMR-572Y torn-write note below ("refused a landing"). The 100ms poll
 // is unchanged: green runs finish just as fast, only the failure ceiling moves.
-async function waitFor(predicate, what) {
-  const deadline = Date.now() + 20_000
+async function waitFor(predicate, what, options = {}) {
+  const { timeoutMs = 20_000, diagnostics } = options
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutMs
   while (Date.now() < deadline) {
     if (predicate()) {
       return
     }
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
-  throw new Error(`timed out waiting for ${what}`)
+  const elapsedMs = Date.now() - startedAt
+  let snapshot = 'not provided'
+  if (diagnostics) {
+    snapshot = diagnostics()
+  }
+  throw new Error(
+    `timed out waiting for ${what} after ${elapsedMs}ms\ndiagnostics:\n${snapshot}`,
+  )
+}
+
+// AIDEV-NOTE: capture synchronously inside waitFor's throw path, before the
+// caller's finally SIGKILLs the child and removes agentDir. Tails are bounded
+// to the last 4000 characters; no production daemon logging is involved.
+function captureDaemonDiagnostics({ agentDir, ref, child, stderr }) {
+  const piFlowDir = join(agentDir, 'pi-flow')
+  const journalFile = join(piFlowDir, 'runs', `${ref}.journal.jsonl`)
+  const projectionFile = join(piFlowDir, 'runs', `${ref}.json`)
+  const pidFile = join(piFlowDir, 'server.pid')
+  const serverLogFile = join(piFlowDir, 'server.log')
+
+  const fileFact = (file, format) => {
+    try {
+      return format(statSync(file))
+    } catch (error) {
+      return `unavailable: ${error.message}`
+    }
+  }
+  const tail = (text) => {
+    if (text.length === 0) {
+      return '<empty>'
+    }
+    return text.slice(-4_000)
+  }
+  const fileTail = (file) => {
+    try {
+      return tail(readFileSync(file, 'utf8'))
+    } catch (error) {
+      return `unavailable: ${error.message}`
+    }
+  }
+
+  return [
+    `journal size: ${fileFact(journalFile, (stat) => `${stat.size} bytes`)}`,
+    `pidfile mtime: ${fileFact(pidFile, (stat) => stat.mtime.toISOString())}`,
+    `projection mtime: ${fileFact(projectionFile, (stat) => stat.mtime.toISOString())}`,
+    `child pid=${child.pid} exitCode=${child.exitCode} signalCode=${child.signalCode}`,
+    `stderr tail:\n${tail(stderr)}`,
+    `server.log tail:\n${fileTail(serverLogFile)}`,
+  ].join('\n')
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -288,15 +395,21 @@ test('real daemon: no runs/ dir at startup → stays alive on poll, picks up lat
   child.stderr.on('data', (chunk) => {
     stderr += chunk
   })
+  const diagnostics = () =>
+    captureDaemonDiagnostics({ agentDir, ref, child, stderr })
 
   try {
     // Pidfile appears even though runs/ never existed (torn-write tolerant
     // read, PMR-572Y).
     let pidInfo = null
-    await waitFor(() => {
-      pidInfo = readJsonTolerant(pidFile)
-      return pidInfo !== null
-    }, 'pidfile')
+    await waitFor(
+      () => {
+        pidInfo = readJsonTolerant(pidFile)
+        return pidInfo !== null
+      },
+      'pidfile',
+      { diagnostics },
+    )
     assert.equal(pidInfo?.pid, child.pid)
     assert.equal(
       pidInfo?.gitSha,
@@ -335,6 +448,7 @@ test('real daemon: no runs/ dir at startup → stays alive on poll, picks up lat
     await waitFor(
       () => existsSync(projectionFile),
       'projection for post-startup journal (poll backstop)',
+      { diagnostics },
     )
 
     // Marker must be a guard-valid phase (PHASES vocabulary) — same reason
@@ -350,12 +464,16 @@ test('real daemon: no runs/ dir at startup → stays alive on poll, picks up lat
         phase: markerPhase,
       })}\n`,
     )
-    await waitFor(() => {
-      // Torn-write tolerant read (PMR-572Y): a mid-rewrite projection parses
-      // as "not ready yet", the poll retries.
-      const state = readJsonTolerant(projectionFile)
-      return state?.currentPhase === markerPhase
-    }, 'projection reflects appended phase-start')
+    await waitFor(
+      () => {
+        // Torn-write tolerant read (PMR-572Y): a mid-rewrite projection parses
+        // as "not ready yet", the poll retries.
+        const state = readJsonTolerant(projectionFile)
+        return state?.currentPhase === markerPhase
+      },
+      'projection reflects appended phase-start',
+      { diagnostics },
+    )
 
     assert.equal(child.exitCode, null, 'daemon exited after journal pickup')
     assert.equal(child.signalCode, null, 'daemon was signaled after pickup')
@@ -444,16 +562,22 @@ test('real daemon: journal append inside the scan read-to-signature gap is still
   child.stderr.on('data', (chunk) => {
     stderr += chunk
   })
+  const diagnostics = () =>
+    captureDaemonDiagnostics({ agentDir, ref, child, stderr })
 
   try {
     // Seeded projection appears (the startup task writes it while its
     // post-read signature stat is still sleeping in the delayed
     // fs.promises.stat — that sleeping stat IS the poison window pre-fix).
     let projected = null
-    await waitFor(() => {
-      projected = readJsonTolerant(projectionFile)
-      return projected !== null
-    }, 'seeded projection (poison regression)')
+    await waitFor(
+      () => {
+        projected = readJsonTolerant(projectionFile)
+        return projected !== null
+      },
+      'seeded projection (poison regression)',
+      { diagnostics },
+    )
     assert.equal(projected?.ref, ref)
     assert.equal(projected?.currentPhase, null)
 
@@ -471,12 +595,16 @@ test('real daemon: journal append inside the scan read-to-signature gap is still
         phase: markerPhase,
       })}\n`,
     )
-    await waitFor(() => {
-      // Torn-write tolerant read (PMR-572Y): a mid-rewrite projection parses
-      // as "not ready yet", the poll retries.
-      const state = readJsonTolerant(projectionFile)
-      return state?.currentPhase === markerPhase
-    }, 'projection reflects appended phase-start (poison regression)')
+    await waitFor(
+      () => {
+        // Torn-write tolerant read (PMR-572Y): a mid-rewrite projection parses
+        // as "not ready yet", the poll retries.
+        const state = readJsonTolerant(projectionFile)
+        return state?.currentPhase === markerPhase
+      },
+      'projection reflects appended phase-start (poison regression)',
+      { diagnostics },
+    )
 
     assert.equal(child.exitCode, null, 'daemon exited during poison regression')
     assert.equal(
@@ -520,12 +648,21 @@ test('real daemon: SIGTERM shutdown removes pidfile and exits cleanly', async ()
     env: { ...process.env, PI_FLOW_AGENT_DIR: agentDir },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
+  let stderr = ''
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  const diagnostics = () =>
+    captureDaemonDiagnostics({ agentDir, ref, child, stderr })
 
   try {
-    await waitFor(() => existsSync(pidFile), 'pidfile')
+    await waitFor(() => existsSync(pidFile), 'pidfile', { diagnostics })
     child.kill('SIGTERM')
-    await waitFor(() => !existsSync(pidFile), 'pidfile removal on SIGTERM')
-    await waitFor(() => child.exitCode !== null, 'daemon exit')
+    await waitFor(() => !existsSync(pidFile), 'pidfile removal on SIGTERM', {
+      diagnostics,
+    })
+    await waitFor(() => child.exitCode !== null, 'daemon exit', { diagnostics })
     assert.equal(child.exitCode, 0)
     assert.equal(child.signalCode, null, 'daemon should exit cleanly')
   } finally {
