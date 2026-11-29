@@ -1,23 +1,27 @@
-// AIDEV-NOTE: PMR-7N3D — REAL git, no fakes. The field scenario the stale
-// `branch.<feature>.flowbasesha` pin could not survive: a personal-mode flow
-// whose branch was REBASED onto main mid-flow ("rebase-then-reland",
-// PMR-1KAE). The recorded sha points at the PRE-rebase base, so a sha-pinned
-// range sweeps every commit other flows landed on main since worktree create.
-// Personal mode therefore resolves the gate-time base as
-// merge-base(HEAD, <LOCAL flowbase branch>) via the shared local-only
-// resolver (MODE_PROFILE.baseResolution = 'merge-base-local', PMR-R4AP: the
-// SAME resolver the review gate uses) — never the base's upstream ref
-// (PMR-MH1Y/DQ7Z). Work mode keeps its recorded-sha semantics; Case 1 pins
-// that deliberately (ISC-4). Case 2 pins the no-rebase contract (ISC-8):
-// merge-base(HEAD, main) == flowbasesha, so nothing changes for an
-// unrebased flow. Template: test/flow-base-real-git.test.ts; rebase pattern:
+// AIDEV-NOTE: PMR-5NZB — REAL git, no fakes. The personal-mode stable-range
+// contract: the gate base is the creation-time `flowbasesha` recorded at
+// worktree create, integrity-probed by merge-base(HEAD, <flowbase branch>)
+// === flowbasesha (shared/stable-range.ts; MODE_PROFILE.baseResolution =
+// 'recorded-sha-integrity', PMR-R4AP: the SAME resolver every personal gate
+// uses) — never the base's upstream ref (PMR-MH1Y/DQ7Z). A mid-flow rebase
+// ("rebase-then-reland", PMR-1KAE) moves the probe away from the recorded
+// sha, so a rebased personal flow REFUSES fail-closed ('diverged') instead
+// of re-anchoring to a moving base; recovery routes to the human (or to
+// flow_land's sanctioned integration). Case 1 pins that refusal AND that
+// work mode keeps its recorded-sha semantics byte-for-byte (ISC-4). Case 2
+// pins the no-rebase contract (ISC-1/ISC-8): merge-base(HEAD, main) ==
+// flowbasesha, so an unrebased flow resolves exactly the recorded range.
+// History: this file pinned the PMR-7N3D gate-time merge-base policy
+// (personal re-anchored to merge-base(HEAD, <local branch>) after a rebase)
+// — PMR-5NZB replaced that mechanism. Template:
+// test/flow-base-real-git.test.ts; rebase pattern:
 // test/land-advancement-real-git.test.ts rebaseOntoMain.
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { after } from 'node:test'
-import { commitMessagesForRange, diffForRange } from '../shared/diff-base.ts'
+import { commitMessagesForRange } from '../shared/diff-base.ts'
 import { readFlowBase, recordFlowBase } from '../shared/flow-base.ts'
 import { resolveDeviationRange } from '../tools/deviation.ts'
 import {
@@ -77,7 +81,7 @@ after(() => {
   cleanupSandboxes()
 })
 
-test('real git: rebased personal flow ranges from the new merge-base; work stays sha-anchored', async () => {
+test('real git: rebased personal flow REFUSES the stable-range integrity check; work stays sha-anchored', async () => {
   const { repo, wt, shaA } = await setupFlow()
   // Another flow lands on main (touches other.txt), then our branch is
   // rebased onto the moved main — the PMR-1KAE guided procedure.
@@ -85,22 +89,20 @@ test('real git: rebased personal flow ranges from the new merge-base; work stays
   const mainTip = git(repo, 'rev-parse', 'main')
   git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'rebase', '-q', 'main')
 
-  // Personal: the rebase-aware base is the NEW main tip, so the spread
-  // carries only the flow's own commits (ISC-1).
+  // Personal (PMR-5NZB): the integrity probe merge-base(HEAD, main) is now
+  // the new main tip, NOT the recorded creation-time shaA → fail-closed
+  // 'diverged' refusal with human-routed recovery. Never a re-anchored
+  // moving base, never upstream commits presented as flow work (ISC-2).
   const personal = await resolveDeviationRange(exec, wt, 'personal')
-  assert.equal(personal.ok, true)
-  if (personal.ok) {
-    assert.equal(personal.value.flowRange.baseSha, mainTip)
-    const log = await commitMessagesForRange(
-      exec,
-      wt,
-      personal.value.flowRange.range,
-    )
-    const diff = await diffForRange(exec, wt, personal.value.flowRange.range)
-    assert.match(log, /F1-feature-work/)
-    assert.match(log, /F2-feature-work/)
-    assert.doesNotMatch(log, /unrelated-main-commit/)
-    assert.doesNotMatch(diff, /other\.txt/)
+  assert.equal(personal.ok, false)
+  if (!personal.ok) {
+    assert.match(personal.reason, /diverged/)
+    assert.match(personal.reason, /integrity check failed/)
+    assert.match(personal.reason, /creation-time base/)
+    assert.match(personal.reason, /STOP and ask the human/)
+    assert.match(personal.reason, /never treat the merge-base as the new base/)
+    assert.ok(personal.reason.includes(mainTip))
+    assert.ok(personal.reason.includes(shaA))
   }
 
   // Work: the recorded flowbasesha still anchors the range, so the rebased-in
@@ -129,7 +131,9 @@ test('real git: unrebased personal flow base equals the recorded flowbasesha', a
   assert.equal(base.value.branch, 'main')
 
   // No rebase in the flow's history: merge-base(HEAD, main) is exactly the
-  // sha recorded at worktree create, so the gate behaves as it always did.
+  // sha recorded at worktree create, so the stable-range integrity probe
+  // passes and the gate resolves the SAME range as before (new path, values
+  // identical — ISC-1).
   const personal = await resolveDeviationRange(exec, wt, 'personal')
   assert.equal(personal.ok, true)
   if (personal.ok) {

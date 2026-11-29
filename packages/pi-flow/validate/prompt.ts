@@ -57,7 +57,14 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
    range the reviewer describes differs from the recorded one, ASK the human
    — never call it a reviewer or tool error. If <base> cannot be resolved
    unambiguously, STOP and ask the human.`
-  if (MODE_PROFILE[mode].baseResolution === 'merge-base-local') {
+  // AIDEV-NOTE: PMR-5NZB — TEMPORARY compatibility guard (owned by the
+  // PMR-5NZB subtask tree): the personal mode-profile row flipped to
+  // 'recorded-sha-integrity', so this branch keys on !== 'recorded-sha' to
+  // keep the personal 6a text byte-for-byte the pre-flip (PMR-7N3D
+  // merge-base) wording until the validate-prompt subtask (plan 1.5)
+  // rewrites buildBasePinStep onto the recorded-sha + integrity
+  // cross-check text. Work mode is unaffected.
+  if (MODE_PROFILE[mode].baseResolution !== 'recorded-sha') {
     return `6a. Pin the diff base ONCE, before the review gate: BASE_SHA is the
    merge-base of HEAD and the flow base branch recorded at worktree create —
    read it with

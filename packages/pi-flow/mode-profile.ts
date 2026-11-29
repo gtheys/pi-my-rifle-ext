@@ -12,11 +12,18 @@ export interface ModeProfile {
    *  checkout — never a push (PMR-HYZA). */
   landingRoute: 'pr' | 'merge-main'
   /** Gate-time diff-base resolution. work: the flowbasesha recorded at
-   *  worktree create (legacy fallback: the recorded branch). personal:
-   *  merge-base of HEAD and the LOCAL flowbase branch at gate time —
-   *  rebase-aware (PMR-7N3D); never the base's upstream ref (PMR-MH1Y,
-   *  DQ7Z): personal never pushes, upstream lags local main. */
-  baseResolution: 'recorded-sha' | 'merge-base-local'
+   *  worktree create (legacy fallback: the recorded branch). personal: the
+   *  creation-time flowbasesha with a fail-closed integrity probe —
+   *  merge-base(HEAD, <local flowbase branch>) must EQUAL the recorded sha
+   *  (PMR-5NZB; the ONE shared resolver is shared/stable-range.ts, consumed
+   *  by every personal gate per the PMR-R4AP single-resolver rule). A
+   *  mid-flow rebase or base-merge refuses ('diverged') — never re-anchor
+   *  to a moving base, never the base's upstream ref (PMR-MH1Y, DQ7Z):
+   *  personal never pushes, upstream lags local main. This REPLACES the
+   *  PMR-7N3D gate-time merge-base policy (replaced-mechanism history:
+   *  personal used to re-anchor to merge-base(HEAD, <local branch>) at
+   *  gate time). */
+  baseResolution: 'recorded-sha' | 'recorded-sha-integrity'
   /** Env var naming the external notes/artifact root for this mode. */
   artifactRootEnv: 'LLM_NOTES_ROOT' | 'PERSONAL_FEATURES'
   /** Whether Jira IDs are valid flow/research refs (work repos sync Jira;
@@ -44,7 +51,7 @@ export const MODE_PROFILE: Record<WorkMode, ModeProfile> = {
   },
   personal: {
     landingRoute: 'merge-main',
-    baseResolution: 'merge-base-local',
+    baseResolution: 'recorded-sha-integrity',
     artifactRootEnv: 'PERSONAL_FEATURES',
     acceptsJiraRefs: false,
     branchRule: 'ref-prefixed-slug',

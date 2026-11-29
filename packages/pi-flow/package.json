@@ -140,6 +140,7 @@
     "shared/diff-base.ts",
     "shared/flow-base.ts",
     "shared/sonarqube-utils.ts",
+    "shared/stable-range.ts",
     "sonarqube/sonarqube.ts",
     "spec-review/approve.ts",
     "spec-review/args.ts",

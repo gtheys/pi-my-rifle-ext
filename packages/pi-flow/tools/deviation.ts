@@ -45,6 +45,10 @@ import {
 } from '../shared/diff-base.ts'
 import { readFlowBase } from '../shared/flow-base.ts'
 import {
+  resolveStableRange,
+  stableRefusalText,
+} from '../shared/stable-range.ts'
+import {
   type DeviationArtifact,
   parseDeviationArtifact,
 } from '../validate/deviation-gate.ts'
@@ -120,20 +124,26 @@ export async function resolveDeviationCwd(
 // resolver (shared/diff-base.ts, same one pi-review uses) -> diff + commit
 // messages. Missing base, unresolvable base or empty range is an error —
 // the gate never runs on an empty diff.
-// AIDEV-NOTE: PMR-7N3D — the baseRef handed to the shared resolver is
+// AIDEV-NOTE: PMR-5NZB — the baseRef handed to the shared resolver is
 // mode-keyed data (MODE_PROFILE[mode].baseResolution), so BOTH gates resolve
-// personal mode through the ONE shared local-only resolver (resolveFlowRange)
-// and can never disagree (PMR-R4AP). PMR-K74M: the mode itself is DERIVED
-// inside execute (deriveGateMode) — a wrong LLM-supplied params.mode can no
-// longer flip the base between the recorded sha and the local merge-base,
-// which makes the never-disagree claim literally true. personal: the
-// recorded flowbase BRANCH,
-// i.e. merge-base(HEAD, <local branch>) — rebase-aware, because a mid-flow
-// rebase (PMR-1KAE) moves the merge-base while the recorded flowbasesha
-// cannot self-heal and sweeps every commit other flows landed on main since
-// worktree create. NEVER the base's upstream ref (PMR-MH1Y/DQ7Z). work: the
-// flowbasesha recorded at worktree create (legacy fallback: the branch) —
-// byte-for-byte the previous behavior.
+// personal mode through the ONE shared stable-range resolver
+// (shared/stable-range.ts) and can never disagree (PMR-R4AP). PMR-K74M: the
+// mode itself is DERIVED inside execute (deriveGateMode) — a wrong
+// LLM-supplied params.mode can no longer flip the base, which makes the
+// never-disagree claim literally true. personal: the recorded creation-time
+// flowbasesha, integrity-probed — merge-base(HEAD, <local flowbase branch>)
+// must EQUAL the recorded sha; a mid-flow rebase or base-merge refuses
+// fail-closed ('diverged') instead of re-anchoring to a moving base. NEVER
+// the base's upstream ref (PMR-MH1Y/DQ7Z). work: the flowbasesha recorded
+// at worktree create (legacy fallback: the branch) — byte-for-byte the
+// previous behavior.
+// AIDEV-NOTE: PMR-7N3D (REPLACED by PMR-5NZB — kept as history) — personal
+// mode used to resolve the gate-time base as merge-base(HEAD, <local
+// flowbase branch>): rebase-aware, because a mid-flow rebase (PMR-1KAE)
+// moved the merge-base while the recorded flowbasesha could not self-heal
+// and swept every commit other flows landed on main since worktree create.
+// The stable-range contract inverted that policy: the recorded sha is now
+// the pin and a moved merge-base is an integrity failure, not a new base.
 // AIDEV-NOTE: PMR-K74M — same derivation review.ts gets from resolveMode
 // (config.ts), but pinned to the flow worktree: resolveMode runs its
 // rev-parse in the session cwd, while this gate must classify the WORKTREE
@@ -165,25 +175,39 @@ export async function resolveDeviationRange(
   cwd: string,
   mode: WorkMode,
 ): Promise<ResolvedRangeResult> {
-  const base = await readFlowBase(exec, cwd)
-  if (!base.ok) return base
-  let baseRef = base.value.sha ?? base.value.branch
-  if (MODE_PROFILE[mode].baseResolution === 'merge-base-local') {
-    baseRef = base.value.branch
-  }
-  const range = await resolveFlowRange(exec, cwd, base.value.branch, baseRef)
-  if (!range.ok) return range
-  try {
-    const diff = await diffForRange(exec, cwd, range.value.range)
-    if (diff.trim() === '') {
-      return { ok: false, reason: `empty diff for ${range.value.range}` }
+  let range: FlowRange
+  if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
+    // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
+    // stable-range resolver; its typed refusal becomes the gate's
+    // fail-closed {ok:false} with the recovery text intact.
+    const stable = await resolveStableRange(exec, cwd)
+    if (!stable.ok) {
+      return { ok: false, reason: stableRefusalText(stable, 'deviation') }
     }
-    const commitMessages = await commitMessagesForRange(
+    range = stable.value
+  } else {
+    // AIDEV-NOTE: PMR-5NZB — work mode byte-for-byte unchanged: the
+    // recorded flowbasesha (legacy fallback: the recorded branch) anchors
+    // the range; no integrity probe, no stable-range resolver.
+    const base = await readFlowBase(exec, cwd)
+    if (!base.ok) return base
+    const baseRef = base.value.sha ?? base.value.branch
+    const resolved = await resolveFlowRange(
       exec,
       cwd,
-      range.value.range,
+      base.value.branch,
+      baseRef,
     )
-    return { ok: true, value: { diff, commitMessages, flowRange: range.value } }
+    if (!resolved.ok) return resolved
+    range = resolved.value
+  }
+  try {
+    const diff = await diffForRange(exec, cwd, range.range)
+    if (diff.trim() === '') {
+      return { ok: false, reason: `empty diff for ${range.range}` }
+    }
+    const commitMessages = await commitMessagesForRange(exec, cwd, range.range)
+    return { ok: true, value: { diff, commitMessages, flowRange: range } }
   } catch (error) {
     return {
       ok: false,

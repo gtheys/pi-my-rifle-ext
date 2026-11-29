@@ -75,7 +75,15 @@ function fakeExec(opts: { headAfterReview?: string }): FakeExec {
     if (cmd === 'git' && key === 'config branch.feat/x.flowbasesha') {
       return { code: 0, stdout: `${BASE}\n` }
     }
+    // PMR-5NZB stable-range path (personal): sha verify + integrity probe
+    // + the recorded-sha range resolution — all agree on BASE (unrebased).
+    if (cmd === 'git' && key === `rev-parse --verify ${BASE}^{commit}`) {
+      return { code: 0, stdout: `${BASE}\n` }
+    }
     if (cmd === 'git' && key === 'merge-base HEAD develop') {
+      return { code: 0, stdout: `${BASE}\n` }
+    }
+    if (cmd === 'git' && key === `merge-base HEAD ${BASE}`) {
       return { code: 0, stdout: `${BASE}\n` }
     }
     if (cmd === 'git' && key === 'rev-parse HEAD') {

@@ -364,7 +364,15 @@ export async function resolveBranchRefForReview(
   } else {
     resolvedMode = mode
   }
-  if (MODE_PROFILE[resolvedMode].baseResolution !== 'merge-base-local') {
+  // AIDEV-NOTE: PMR-5NZB — TEMPORARY compatibility guard (owned by the
+  // PMR-5NZB subtask tree): the personal mode-profile row flipped to
+  // 'recorded-sha-integrity' while this consumer still resolves the legacy
+  // gate-time merge-base below. Keying on === 'recorded-sha' keeps work
+  // byte-for-byte and personal identical to the pre-flip behavior until
+  // the review-gate subtask (plan 1.3) reworks resolveBranchRefForReview
+  // onto resolveStableRange — do not "fix" the fall-through in the
+  // meantime.
+  if (MODE_PROFILE[resolvedMode].baseResolution === 'recorded-sha') {
     if (recorded.value.sha !== null) return recorded.value.sha
     return requestedBranch
   }

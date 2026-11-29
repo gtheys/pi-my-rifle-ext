@@ -3,6 +3,10 @@ import test from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { Exec } from '../shared/diff-base.ts'
 import {
+  type StableRangeRefusal,
+  stableRefusalText,
+} from '../shared/stable-range.ts'
+import {
   type DeviationReviewDetails,
   type DeviationReviewToolParams,
   deviationResultToToolResult,
@@ -146,15 +150,18 @@ function gitFake(
   }
 }
 
-// AIDEV-NOTE: PMR-7N3D — GOOD_GIT now serves BOTH base resolutions: the
-// recorded sha 'bbb' (work) and the recorded branch 'develop' (personal,
-// merge-base-local). The unrebased sandbox makes them agree on values
-// (merge-base HEAD develop == merge-base HEAD bbb == 'bbb') while the ARGV
-// differs, so each case pins which ref its mode handed the resolver.
+// AIDEV-NOTE: PMR-5NZB — GOOD_GIT serves BOTH base resolutions: the work
+// path (recorded sha 'bbb' straight into resolveFlowRange) and the personal
+// stable-range path (integrity probe merge-base HEAD develop == 'bbb', sha
+// verify, then the SAME recorded sha anchors the range via the shared
+// resolver). The unrebased sandbox makes the values agree while the ARGV
+// sequence differs, so each case pins which refs its mode handed the
+// resolvers. (Replaces the PMR-7N3D merge-base-local contract.)
 const GOOD_GIT = {
   'rev-parse --abbrev-ref HEAD': { stdout: 'feat/x\n' },
   'config branch.feat/x.flowbase': { stdout: 'develop\n' },
   'config branch.feat/x.flowbasesha': { stdout: 'bbb\n' },
+  'rev-parse --verify bbb^{commit}': { stdout: 'bbb\n' },
   'merge-base HEAD bbb': { stdout: 'bbb\n' },
   'merge-base HEAD develop': { stdout: 'bbb\n' },
   'rev-parse HEAD': { stdout: 'ccc\n' },
@@ -197,7 +204,7 @@ test('resolveDeviationRange (work) resolves base, diff and commits itself', asyn
   assert.deepEqual(mergeBaseRefs, ['bbb'])
 })
 
-test('resolveDeviationRange (personal) resolves the base via the recorded branch', async () => {
+test('resolveDeviationRange (personal, unrebased) resolves the recorded creation-time sha', async () => {
   const { exec, mergeBaseRefs } = gitFakeWithMergeBase(GOOD_GIT)
   const r = await resolveDeviationRange(exec, '/w', 'personal')
   assert.equal(r.ok, true)
@@ -205,26 +212,60 @@ test('resolveDeviationRange (personal) resolves the base via the recorded branch
     assert.equal(r.value.flowRange.baseSha, 'bbb')
     assert.equal(r.value.flowRange.range, 'bbb..HEAD')
   }
-  // PMR-7N3D: personal mode hands the LOCAL flowbase BRANCH to the shared
-  // resolver (merge-base-aware, never the recorded sha, never upstream).
-  assert.deepEqual(mergeBaseRefs, ['develop'])
+  // PMR-5NZB: personal probes merge-base(HEAD, develop) for the integrity
+  // check, then anchors the range on the RECORDED sha 'bbb' via the shared
+  // resolver (never a moving base, never upstream).
+  assert.deepEqual(mergeBaseRefs, ['develop', 'bbb'])
 })
 
-test('resolveDeviationRange (personal legacy, no flowbasesha) still resolves via the branch', async () => {
-  // Legacy worktree: the flowbasesha config read fails → readFlowBase yields
-  // sha null; personal resolution never depended on it.
+test('resolveDeviationRange (personal, no flowbasesha) refuses fail-closed', async () => {
+  // Legacy/damaged worktree: the flowbasesha config read fails →
+  // readFlowBase yields sha null → the stable range cannot be derived.
   const legacyGit = {
     ...GOOD_GIT,
     'config branch.feat/x.flowbasesha': { stdout: '', code: 1 },
   }
-  const { exec, mergeBaseRefs } = gitFakeWithMergeBase(legacyGit)
-  const r = await resolveDeviationRange(exec, '/w', 'personal')
-  assert.equal(r.ok, true)
-  if (r.ok) {
-    assert.equal(r.value.flowRange.baseSha, 'bbb')
-    assert.equal(r.value.flowRange.range, 'bbb..HEAD')
+  const r = await resolveDeviationRange(gitFake(legacyGit), '/w', 'personal')
+  assert.equal(r.ok, false)
+  if (!r.ok) {
+    assert.match(r.reason, /no-sha/)
+    assert.match(r.reason, /creation-time SHA is missing/)
+    assert.match(r.reason, /STOP and ask the human/)
   }
-  assert.deepEqual(mergeBaseRefs, ['develop'])
+})
+
+test('resolveDeviationRange (personal, diverged) refuses the integrity check', async () => {
+  // A mid-flow rebase/base-merge moved merge-base(HEAD, develop) away from
+  // the recorded creation-time sha → fail-closed, never a re-anchored base.
+  const divergedGit = {
+    ...GOOD_GIT,
+    'merge-base HEAD develop': { stdout: 'ddd\n' },
+  }
+  const r = await resolveDeviationRange(gitFake(divergedGit), '/w', 'personal')
+  assert.equal(r.ok, false)
+  if (!r.ok) {
+    assert.match(r.reason, /diverged/)
+    assert.match(r.reason, /integrity check failed/)
+    assert.match(r.reason, /creation-time base/)
+    assert.match(r.reason, /STOP and ask the human/)
+    assert.match(r.reason, /never treat the merge-base as the new base/)
+  }
+})
+
+test('resolveDeviationRange (personal, corrupt sha) refuses fail-closed', async () => {
+  // The recorded flowbasesha does not resolve → corrupt metadata, never a
+  // silent fall back to a moving base.
+  const corruptGit = {
+    ...GOOD_GIT,
+    'rev-parse --verify bbb^{commit}': { code: 1 },
+  }
+  const r = await resolveDeviationRange(gitFake(corruptGit), '/w', 'personal')
+  assert.equal(r.ok, false)
+  if (!r.ok) {
+    assert.match(r.reason, /corrupt-sha/)
+    assert.match(r.reason, /does not resolve/)
+    assert.match(r.reason, /corrupt/)
+  }
 })
 
 test('resolveDeviationRange errors when flow base is not recorded', async () => {
@@ -234,6 +275,37 @@ test('resolveDeviationRange errors when flow base is not recorded', async () => 
     'personal',
   )
   assert.equal(r.ok, false)
+  if (!r.ok) {
+    // PMR-182S: the no-binding refusal carries the existing reason verbatim.
+    assert.match(r.reason, /flow worktree is not bound/)
+    assert.match(r.reason, /Do NOT set branch\./)
+  }
+})
+
+// --- PMR-5NZB: stableRefusalText contract ---
+
+test('stableRefusalText: distinct per kind; no-binding carries the PMR-182S reason verbatim', () => {
+  const noBinding: StableRangeRefusal = {
+    ok: false,
+    kind: 'no-binding',
+    reason:
+      "no recorded flow base for 'feat/x' — the flow worktree is not bound. Do NOT set branch.feat/x.flowbase by hand.",
+  }
+  assert.equal(stableRefusalText(noBinding, 'deviation'), noBinding.reason)
+
+  const kinds = ['no-sha', 'corrupt-sha', 'diverged', 'range-error'] as const
+  const seen = new Set<string>()
+  for (const kind of kinds) {
+    const text = stableRefusalText(
+      { ok: false, kind, reason: `why-${kind}` },
+      'deviation',
+    )
+    assert.ok(text.includes('deviation'), `gate name missing: ${text}`)
+    assert.ok(text.includes(kind), `kind missing: ${text}`)
+    assert.ok(text.includes(`why-${kind}`), `reason missing: ${text}`)
+    seen.add(text)
+  }
+  assert.equal(seen.size, kinds.length)
 })
 
 test('resolveDeviationRange errors on empty range', async () => {
