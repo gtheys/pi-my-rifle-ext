@@ -754,6 +754,10 @@ rules armed **NoData-inactive** at the push (the previously-firing `piflow-run-h
 the kept-metrics `piflow-retry-budget` rule proved it was still firing through the push — the push broke nothing).
 **The first real `/flow` run after this code lands arms both v2 rules; re-verify them then.**
 
+**Re-verified on PMR-MSFG, 2026-11-29.** At 06:58:20Z both v2 rules (`piflow-waiting-on-human`, `piflow-run-halted`)
+were inactive/ok, unpaused, and evaluating their expected v2 queries. The one natural halted firing observed earlier
+that morning was PMR-GY01, a different ref — not PMR-MSFG; no artificial halt or wait was induced to force a firing.
+
 ### Tempo behaviours that bite (measured on the homelab Tempo 2.10)
 
 | Behaviour | Evidence | Mitigation |
@@ -852,8 +856,15 @@ Tempo's 14 d retention removes the traces.
 - Redaction for content capture (none today).
 - Backfill main-session cost for runs before the `main-session` journal event (would need the main session file per
   run; not recorded then).
-- Live re-verify the two v2 alert rules (`piflow-waiting-on-human`, `piflow-run-halted`) arm on the first real run
-  after this code lands (§10).
+- ~~Live re-verify the two v2 alert rules (`piflow-waiting-on-human`, `piflow-run-halted`) arm on the first real run
+  after this code lands (§10).~~ **Verified 2026-11-29 on PMR-MSFG** (outcome in §10). The same run also produced
+  closed-enum journal state changes and the registered `plan.spec-approval` step pair; all six v2 metric families
+  plus run-start/title were observed over explicit 15 s range history; the daemon liveness re-push fired at the
+  actual 300 s interval (no PMR-C9QG lag anomaly); Loki delivered the state/step events. Terminal autopush is NOT
+  yet observable and stays post-run runbook scope.
+- Candidate defect (record-only, from the PMR-MSFG verification): the Loki stream carries an extra
+  `service_name="pi-flow"` label, so the observed stream label set is not perfectly closed — revisit when Loki labelling is
+  next touched.
 
 ## Incident 2026-11-07 (evening): TP-1VFZ had no plan/implement/orchestrator cost
 
