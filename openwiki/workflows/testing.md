@@ -1,9 +1,10 @@
 # Testing & Flake Stress Matrix
 
 How pi-flow's test suite is gated, how to stress it for timing-sensitive
-flakes, the classified results of the PMR-VHEY 1.2 full-matrix run, and the
+flakes, the classified results of the PMR-VHEY 1.2 full-matrix run, the
 2.5 root-cause investigation of the two recurring waitFor-stall pipelines
-(flow-viewer re-render, daemon projection pickup).
+(flow-viewer re-render, daemon projection pickup), and the 3.1 final
+post-fix matrix, gates, and honest report.
 
 ## Gates
 
@@ -296,3 +297,76 @@ luck — the injected delay makes the interleaving certain.
 - **inotify exhaustion** — limits are 524288 watches / 1024 instances
   (`/proc/sys/fs/inotify/`), usage ~27 instances; and the viewer trace shows
   `fs.watch` attached successfully.
+
+## 2026-11-29 final post-fix matrix, gates, and honest report (PMR-VHEY 3.1)
+
+HEAD `d3001f0` (includes all three reproduced fixes: 001d7b4, e4bf656,
+d3001f0; investigation evidence e38b887). Every command below ran exactly
+once at this HEAD; no rerun was used anywhere in this final verification.
+
+### Final matrix (`bun run test:stress -- --full`, first execution)
+
+**50 runs, 50 passed, 0 failed, exit 0.** Leg A 20/20, B 10/10, C 9/9
+(3× concurrent gate), D 10/10 (package gate), E 1/1 (root all-workspaces).
+LogDir (ephemeral, not committed): `/tmp/pi-flow-stress-KyehKp/`; harness
+table: `/tmp/pmr-vhey-31-final-matrix.log`.
+
+### Final gates (each run exactly once, in plan order)
+
+| Gate | Command | Exit | Result |
+|---|---|---|---|
+| Package gate | `cd packages/pi-flow && bun run test` | 0 | 2589 pass / 0 fail |
+| Root all-workspaces | `bun run test` (repo root) | 0 | all 10 workspaces exited 0 |
+| Lint/typecheck/mermaid | `bun run check` (repo root) | 0 | green |
+
+### Honest report
+
+**Fixed classes (mechanism → fix → proving test):**
+
+- **C1 — non-atomic projection torn reads.** `recordRunEvent`'s default io
+  and the daemon's `defaultReprojectIo` wrote projections with plain
+  `fs.writeFile` (truncate/write window); readers caught partial JSON.
+  Reproduced in-vitro pre-fix (20/20 probe iterations red, ~30% of reads
+  torn). Fix: shared `writeFileAtomic` (unique same-directory tmp +
+  `fs.rename`) at both default writer seams; io contracts unchanged.
+  Proving test: `test/run-state-atomic.test.ts` — red pre-fix, green
+  post-fix. **PMR-C9QG closed with evidence at 001d7b4.**
+- **Viewer render-before-watch race (2.6).** `main()`/`runReplay` published
+  the initial render before attaching journal watchers; an append in that
+  window was invisible to both watchers permanently. Fix: watchers attach
+  before the live and replay initial renders in
+  `plugins/herdr/flow-viewer.mjs`. Proving tests: the two PMR-VHEY 2.6
+  order regressions in `test/flow-viewer.test.mjs`. Commit `e4bf656`.
+- **Daemon post-read signature poisoning (2.7).** `scanRuns` cached the
+  journal signature sampled AFTER the projection write, so a mid-task append
+  was cached as already-projected and every later poll sig-matched and
+  skipped the re-read — permanent stall. Fix: cache the pre-read signature
+  so a mid-task append forces pickup on the next poll. Proving test: the
+  poison regression in `test/run-server-integration.test.mjs` (real daemon +
+  stat-delay preload). Commit `d3001f0`.
+
+**Unreproduced classes (bounded-matrix caveat):**
+
+- **C2 drain budget, C3 daemon subprocess/mtime, C4 sweep straggler:**
+  zero occurrences under the agreed bounded matrix (1.2 full run and both
+  post-fix full runs). Subtasks 2.4 / 2.3 / 2.2 were canceled without
+  changes; their candidate mechanisms were never fixed because they were
+  never reproduced. "Not reproduced" is a bounded-matrix finding, not a
+  proof of absence.
+
+**Process record:**
+
+- Scope expansion (2.5–2.7, the two waitFor-stall pipelines) was
+  human-approved after the post-C1-fix matrix came back 47/50; the
+  investigation evidence is committed at `e38b887`.
+- No test was weakened or skipped anywhere on the branch; no blanket
+  timeout/budget increase; protected tests byte-identical; the only test-file
+  deletions on the branch are a replaced AIDEV-NOTE comment (mechanism
+  vocabulary sweep after the atomic-write fix).
+- The final 50/50 matrix green claim rests on first executions only — no
+  rerun was used for the final green claim.
+
+Branch-diff audit (`git diff main...HEAD`): no `.skip`/`.todo`/`.only`
+added, no assertion deleted or loosened, no timeout changes in existing
+code; the sole new timeout is the new stress-harness test's own budget for
+spawning real gate runs (`test/stress-harness.test.ts`, a new file).
