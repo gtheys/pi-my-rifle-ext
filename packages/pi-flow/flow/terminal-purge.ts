@@ -13,6 +13,26 @@
 // row) must SKIP the delete — losing the residue is recoverable, losing cost
 // history is not.
 //
+// AIDEV-NOTE (PMR-3W5K): beyond the rotated-session cost row, two known
+// stored-only series make the guard skip BY DESIGN (fail-closed), leaving the
+// pi_flow_phase/pi_flow_step residue in place:
+//   1. Old-title residual — pi_flow_run_title_info renders last-title-wins
+//      (flow/run-health.ts), but on the merge-on-write gateway (PMR-WBC2) a
+//      resumed run whose ticket was renamed stores the NEW title alongside
+//      the OLD one (a different title label is a different series; merge
+//      never deletes). The fresh body carries only the current title, so the
+//      stored old-title variant is a missing non-target series → skip.
+//   2. Stored v1 residue — groups written before the PMR-ZV9Y 7.1 v1
+//      retirement still serve pi_flow_run_status / pi_flow_run_halt_reason /
+//      pi_flow_human_wait_seconds / pi_flow_gate_wait_seconds; no fresh body
+//      ever contains them → skip.
+// Both are safe: the residue stays served, the cost/history series are
+// untouched, and the caller's warning names the manual cleanup runbook —
+// DELETE the pushgateway group, then /flow-cost <ref> --push (purgeWarning in
+// flow/cost-autopush.ts). Do NOT weaken the guard to purge past these cases:
+// an automatic delete that ignores a stored-only series is exactly the data
+// loss the guard exists to prevent.
+//
 // Node-only like its push.ts dependencies: no pi runtime imports.
 
 import type { GroupBodyResult, PushResult } from './push.ts'
@@ -168,6 +188,11 @@ function seriesDisplay(line: SeriesLine): string {
  *   - any stored non-target series missing from the fresh body → 'skip',
  *     naming the missing series (deleting would lose it — the merge-on-write
  *     gateway keeps it otherwise, and the pair-runbook cleans it later).
+ *     Known intentional skip cases (PMR-3W5K, see the header note): a stored
+ *     old pi_flow_run_title_info title variant (renamed ticket, merge-on-write
+ *     keeps both) and stored retired v1 series (pi_flow_run_status et al).
+ *     The safe manual cleanup for both is the runbook the caller's warning
+ *     names: DELETE the pushgateway group, then /flow-cost <ref> --push.
  */
 export function planTerminalPurge(
   storedBody: string,

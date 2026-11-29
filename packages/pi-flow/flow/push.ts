@@ -432,10 +432,16 @@ function filterGroupLines(
     // stored body — on the merge-on-write gateway (PMR-WBC2) after a DELETE
     // of the group — so the title must ride that re-post to survive: dropping
     // it here would delete run-title history (the stored group is rebuilt
-    // from exactly what we send). Keeping it cannot resurrect a stale title:
-    // the fresh running-phase push overwrites the series with the CURRENT
-    // title, and the terminal re-post carries forward whatever the last fresh
-    // push stored.
+    // from exactly what we send). Keeping it cannot resurrect a stale title
+    // IN THE RENDER — the fresh running-phase push renders the CURRENT title
+    // — but AIDEV-NOTE (PMR-3W5K): on this merge-on-write gateway only an
+    // UNCHANGED title is overwritten in place. A renamed ticket's fresh push
+    // stores the new title alongside the old-title series (merge never
+    // deletes), so the stored group can hold multiple title variants; the
+    // old variant then makes the terminal-purge guard SKIP fail-closed
+    // (flow/terminal-purge.ts, PMR-3W5K note), and the terminal re-post
+    // carries forward whatever the last fresh push stored. The safe cleanup
+    // is manual: DELETE the pushgateway group, then /flow-cost <ref> --push.
     const survivors = tokens.filter(
       (token) => !(token.key === 'instance' && token.value === ''),
     )

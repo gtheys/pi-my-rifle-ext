@@ -64,9 +64,18 @@
 // (ref) group_left (title)`. flow/push.ts now KEEPS this family in fetched
 // group bodies (superseding the PMR-9DZ0 2.2 / PMR-2CPZ prune): terminal
 // publication DELETEs the group and re-POSTs the body, so dropping the title
-// would erase run-title history. Keeping it cannot resurrect an old title —
-// every fresh push renders the current journal title and overwrites the stored
-// series, while the terminal re-post carries the last fresh title forward.
+// would erase run-title history. Keeping it cannot resurrect an old title IN
+// THE RENDER — every fresh push re-renders the current journal title — but
+// AIDEV-NOTE (PMR-3W5K): on the merge-on-write gateway (PMR-WBC2) an
+// unchanged title is the only case a fresh push overwrites in place. A
+// resumed run whose ticket was RENAMED stores the new title ALONGSIDE the
+// old-title series (a different title label is a different series; merge
+// never deletes), and the terminal re-post carries forward whatever the last
+// fresh push stored — so a renamed run's stored group can hold multiple title
+// variants. The old variant is also a stored non-target series the fresh body
+// never contains, so the terminal-purge guard SKIPs fail-closed on it
+// (flow/terminal-purge.ts, PMR-3W5K note); the safe cleanup is the manual
+// runbook — DELETE the pushgateway group, then /flow-cost <ref> --push.
 import type { FlowRunEvent } from '../run-state.ts'
 import { projectRunState } from '../run-state.ts'
 import { labelString } from './cost-rows.ts'

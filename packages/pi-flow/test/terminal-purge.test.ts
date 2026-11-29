@@ -183,6 +183,68 @@ test('planTerminalPurge: a stored non-target series missing from the fresh body 
   assert.match(decision.reason ?? '', /phase="plan"/)
 })
 
+// PMR-3W5K — the two known fail-closed skip cases. Both are stored-only
+// non-target series the fresh body can never contain, so the guard must SKIP
+// (never DELETE) and leave cleanup to the manual runbook (DELETE the
+// pushgateway group, then /flow-cost <ref> --push).
+const STORED_TITLE_OLD =
+  'pi_flow_run_title_info{job="pi-flow",ref="TP-9",title="Old ticket title"} 1'
+const FRESH_TITLE_NEW =
+  'pi_flow_run_title_info{ref="TP-9",title="New ticket title"} 1'
+
+// Retired v1 state-vocabulary series (PMR-ZV9Y 7.1) as stored groups written
+// before the cutover still serve them on the merge-on-write gateway.
+const STORED_V1_LINES = [
+  'pi_flow_run_status{job="pi-flow",ref="TP-9",status="done"} 1',
+  'pi_flow_run_halt_reason{job="pi-flow",reason="flow halted at plan",ref="TP-9"} 1',
+  'pi_flow_human_wait_seconds{job="pi-flow",ref="TP-9"} 300',
+  'pi_flow_gate_wait_seconds{job="pi-flow",gate="plan",ref="TP-9"} 120',
+]
+
+test('planTerminalPurge: a stored old-title variant the fresh body replaced skips fail-closed (PMR-3W5K)', () => {
+  // A resumed run whose ticket was renamed: merge-on-write stored the new
+  // title ALONGSIDE the old one, and the fresh body renders only the
+  // last-title-wins current title. The stored old-title variant is a
+  // missing non-target series, so the purge must not delete.
+  const stored = body(
+    STORED_STATE_RUNNING,
+    STORED_STATE_START_RUNNING,
+    STORED_PHASE,
+    STORED_COST,
+    STORED_TITLE_OLD,
+    FRESH_TITLE_NEW,
+  )
+  const fresh = body(
+    FRESH_STATE_DONE,
+    FRESH_STATE_START_DONE,
+    FRESH_COST,
+    FRESH_TITLE_NEW,
+  )
+  const decision = planTerminalPurge(stored, fresh)
+  assert.equal(decision.action, 'skip')
+  assert.match(decision.reason ?? '', /pi_flow_run_title_info/)
+  assert.match(decision.reason ?? '', /Old ticket title/)
+})
+
+test('planTerminalPurge: stored retired v1 series skip fail-closed (PMR-3W5K)', () => {
+  // A group written before the v1 retirement still serves the v1 lines; no
+  // fresh body ever contains them, so the purge must not delete.
+  const stored = body(
+    STORED_STATE_RUNNING,
+    STORED_STATE_START_RUNNING,
+    STORED_PHASE,
+    STORED_COST,
+    ...STORED_V1_LINES,
+  )
+  const fresh = body(FRESH_STATE_DONE, FRESH_STATE_START_DONE, FRESH_COST)
+  const decision = planTerminalPurge(stored, fresh)
+  assert.equal(decision.action, 'skip')
+  assert.match(decision.reason ?? '', /pi_flow_run_status/)
+  assert.match(decision.reason ?? '', /pi_flow_run_halt_reason/)
+  assert.match(decision.reason ?? '', /pi_flow_human_wait_seconds/)
+  assert.match(decision.reason ?? '', /pi_flow_gate_wait_seconds/)
+})
+
 // ---- purgeTerminalResidue (orchestrator) -----------------------------------
 
 function purgeDeps(over: {
@@ -314,6 +376,28 @@ test('purgeTerminalResidue: a missing stored series skips without a DELETE', asy
   assert.equal(outcome.kind, 'skipped')
   if (outcome.kind === 'skipped') {
     assert.match(outcome.reason, /pi_flow_run_cost_usd/)
+  }
+  assert.deepEqual(t.calls, ['fetch'])
+})
+
+test('purgeTerminalResidue: a stored old-title variant skips without a DELETE (PMR-3W5K)', async () => {
+  const t = purgeDeps({
+    stored: body(
+      STORED_STATE_RUNNING,
+      STORED_PHASE,
+      STORED_COST,
+      STORED_TITLE_OLD,
+    ),
+  })
+  const outcome = await purgeTerminalResidue(
+    t.deps,
+    REF,
+    'personal',
+    body(FRESH_STATE_DONE, FRESH_COST, FRESH_TITLE_NEW),
+  )
+  assert.equal(outcome.kind, 'skipped')
+  if (outcome.kind === 'skipped') {
+    assert.match(outcome.reason, /pi_flow_run_title_info/)
   }
   assert.deepEqual(t.calls, ['fetch'])
 })
