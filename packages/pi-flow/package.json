@@ -7,7 +7,8 @@
     "pi-package"
   ],
   "scripts": {
-    "test": "node --test test/*.test.ts test/*.test.mjs"
+    "test": "node --test test/*.test.ts test/*.test.mjs",
+    "test:stress": "node scripts/stress.mjs"
   },
   "license": "MIT",
   "repository": {
