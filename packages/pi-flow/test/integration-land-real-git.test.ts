@@ -586,6 +586,32 @@ test('(1) clean rebase: main advances after the pass -> flow_land integrates, te
   assert.equal(h.landCalls(), 1, 'bounded: exactly one flow_land call')
 })
 
+test('(1b) foreign checkout: the recorded branch is enforced over real git before any integration side effect', async () => {
+  const h = await setupFlow({ ref: 'PMR-INT1B' })
+  advanceMain(h, 'main-advance.txt', 'x\n', 'main advances after the pass')
+  const mainHead = headOf(h.mainRepo)
+  git(h.worktree, 'checkout', '-q', '-b', 'foreign-checkout')
+  assert.equal(headOf(h.worktree), h.reviewedHead)
+
+  const result = await h.land({ ref: h.ref, route: 'merge-main' })
+  assert.equal(result.isError, true)
+  assert.equal(result.reason, 'integration refused')
+  assert.match(result.text, /foreign branch 'foreign-checkout'/)
+  assert.ok(result.text.includes(`expected recorded flow branch '${h.branch}'`))
+  assert.ok(result.text.includes(`git switch '${h.branch}'`))
+  assert.match(result.text, /re-bind/)
+
+  assert.equal(headOf(h.worktree), h.reviewedHead, 'HEAD was not rewritten')
+  assert.equal(headOf(h.mainRepo), mainHead)
+  assert.equal(h.suiteCalls.length, 0)
+  assert.equal(h.state.mergeAuthorized, null)
+  const events = await journalEvents(h.agentDir, h.ref)
+  assert.equal(effectDeclarations(events, h.ref).length, 0)
+  assert.equal(integrationLinks(events, h.ref).length, 0)
+  assert.equal(commandReceipts(events, h.ref, 'flow_land').length, 0)
+  assert.equal(h.landCalls(), 1)
+})
+
 // ---------------------------------------------------------------------------
 // (2) conflicted rebase
 // ---------------------------------------------------------------------------

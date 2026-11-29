@@ -75,6 +75,8 @@ const INTEGRATION_REBASE_TIMEOUT_MS = 10 * 60 * 1000
 // (adoption evidence at the integrated head); its failures never block.
 export interface IntegrationDeps {
   exec: Exec
+  /** Recorded branch of the bound flow worktree; never inferred from HEAD. */
+  flowBranch: string
   /** FAIL-CLOSED: null = directory existence could not be determined. */
   probeDirectory: DirectoryProbe
   runSuite: SuiteRunner
@@ -339,6 +341,30 @@ async function resolveFullHead(
   return { ok: true, head }
 }
 
+// AIDEV-NOTE: HEAD equality proves nothing about branch identity. The bound
+// worktree's recorded branch is authoritative; detached HEAD and branch-probe
+// failures refuse too, but only AFTER the mid-rebase conflict-pause arm.
+async function validateFlowBranch(
+  deps: IntegrationDeps,
+  worktreePath: string,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const current = await currentBranch(deps.exec, worktreePath)
+  const recovery = `Recovery: run git switch '${deps.flowBranch}' in ${worktreePath} to switch back to the recorded flow branch, or re-bind the correct flow worktree, then re-call flow_land`
+  if (!current.ok) {
+    return {
+      ok: false,
+      reason: `cannot verify that ${worktreePath} is on the recorded flow branch '${deps.flowBranch}' (${current.reason}) — integration refused (fail-closed). ${recovery}`,
+    }
+  }
+  if (current.branch !== deps.flowBranch) {
+    return {
+      ok: false,
+      reason: `the flow worktree ${worktreePath} is checked out on foreign branch '${current.branch}', expected recorded flow branch '${deps.flowBranch}' — integration refused even when HEAD matches a tested integration terminal. ${recovery}`,
+    }
+  }
+  return { ok: true }
+}
+
 function conflictPauseReason(
   baseBranch: string,
   worktreePath: string,
@@ -384,6 +410,8 @@ async function deriveIntegration(
       value: { head, events: [], state: { kind: 'mid-rebase' } },
     }
   }
+  const branch = await validateFlowBranch(deps, worktreePath)
+  if (!branch.ok) return { ok: false, reason: branch.reason }
   const events = await deps.readEvents(ref)
   if (events === null) {
     return {
@@ -728,6 +756,8 @@ export async function runIntegrationCycle(
       reason: conflictPauseReason(baseBranch, worktreePath, ''),
     }
   }
+  const branchCheck = await validateFlowBranch(deps, worktreePath)
+  if (!branchCheck.ok) return { kind: 'refused', reason: branchCheck.reason }
   // AIDEV-NOTE: PMR-5NZB 3.2 review P2 — the rebase target is validated
   // against the main checkout's checked-out branch (and the recorded
   // flowbase) BEFORE any declaration or rebase.

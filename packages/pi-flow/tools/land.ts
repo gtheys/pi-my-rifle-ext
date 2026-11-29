@@ -1058,6 +1058,7 @@ async function runMergeMainIntegration(input: {
   makeIntegrationDeps: (
     worktreePath: string,
     baseBranch: string,
+    flowBranch: string,
   ) => IntegrationDeps
   resolveMainRepo: MainRepoResolver
   resolveLandingBranch: LandingBranchResolver
@@ -1087,7 +1088,11 @@ async function runMergeMainIntegration(input: {
         reason: 'integration base unresolvable',
       }
     }
-    const deps = input.makeIntegrationDeps(worktree.path, base.branch)
+    const deps = input.makeIntegrationDeps(
+      worktree.path,
+      base.branch,
+      worktree.branch,
+    )
     let outcome = await resumeIntegration(
       deps,
       input.ref,
@@ -1135,7 +1140,11 @@ async function runMergeMainIntegration(input: {
         reason: 'integration base unresolvable',
       }
     }
-    const deps = input.makeIntegrationDeps(worktree.path, base.branch)
+    const deps = input.makeIntegrationDeps(
+      worktree.path,
+      base.branch,
+      worktree.branch,
+    )
     const outcome = await runIntegrationCycle(
       deps,
       input.ref,
@@ -1422,8 +1431,9 @@ export function registerLandTool(
           ref: params.ref,
           continuation: humanGateContinuation,
           integrationExec,
-          makeIntegrationDeps: (worktreePath, baseBranch) => ({
+          makeIntegrationDeps: (worktreePath, baseBranch, flowBranch) => ({
             exec: integrationExec,
+            flowBranch,
             probeDirectory: integrationProbeDirectory,
             runSuite,
             declareRebase: async (ref, fromHead) =>

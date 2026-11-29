@@ -99,6 +99,8 @@ interface FakeState {
   probeFails: boolean
   /** The injected directory probe fails (fail-closed paths). */
   directoryProbeFails: boolean
+  /** Branch checked out in the FLOW worktree; null = branch probe failure. */
+  flowBranch: string | null
   /** Branch checked out in the MAIN checkout (base-target validation). */
   mainBranch: string
   /** branch.<flow>.flowbase config in the worktree: value, unset, or error. */
@@ -140,6 +142,7 @@ function makeHarness(
     midRebase: false,
     probeFails: false,
     directoryProbeFails: false,
+    flowBranch: BRANCH,
     mainBranch: BASE,
     flowbaseConfig: null,
     rebasePlan: [],
@@ -170,7 +173,10 @@ function makeHarness(
       if (options?.cwd === MAIN_REPO) {
         return { stdout: `${full.mainBranch}\n`, code: 0 }
       }
-      return { stdout: `${BRANCH}\n`, code: 0 }
+      if (full.flowBranch === null) {
+        return { stdout: '', stderr: 'fatal: branch probe failed', code: 128 }
+      }
+      return { stdout: `${full.flowBranch}\n`, code: 0 }
     }
     if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === '--git-path') {
       if (full.probeFails) {
@@ -229,6 +235,7 @@ function makeHarness(
   }
   const deps: IntegrationDeps = {
     exec,
+    flowBranch: BRANCH,
     probeDirectory: async (path) => {
       if (full.directoryProbeFails) return null
       if (path === '/fake/git/rebase-merge' && full.midRebase) return true
@@ -810,6 +817,69 @@ test('resume: green terminal AT the current HEAD is already integrated — a no-
   assert.equal(calls.suites, 0)
 })
 
+test('resume: a green terminal on a foreign branch refuses before suite or receipt side effects', async () => {
+  const { deps, calls } = makeHarness({
+    head: H1,
+    flowBranch: 'foreign-branch',
+    events: [
+      passReceipt(H0),
+      link({ fromHead: H0, toHead: H1, suiteOk: true, attempt: 1 }),
+    ],
+  })
+  const outcome = await resumeIntegration(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'refused') {
+    throw new Error(`expected refused, got ${outcome.kind}`)
+  }
+  assert.match(outcome.reason, /foreign-branch/)
+  assert.match(outcome.reason, new RegExp(`expected.*${BRANCH}`))
+  assert.match(outcome.reason, /git switch/)
+  assert.match(outcome.reason, /re-bind/)
+  assert.equal(calls.suites, 0)
+  assert.equal(calls.receipts.length, 0)
+  assert.deepEqual(calls.suiteReceipts, [])
+})
+
+test('resume: detached HEAD at a green terminal refuses with recorded-branch recovery', async () => {
+  const { deps, calls } = makeHarness({
+    head: H1,
+    flowBranch: 'HEAD',
+    events: [
+      passReceipt(H0),
+      link({ fromHead: H0, toHead: H1, suiteOk: true, attempt: 1 }),
+    ],
+  })
+  const outcome = await resumeIntegration(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'refused') {
+    throw new Error(`expected refused, got ${outcome.kind}`)
+  }
+  assert.match(outcome.reason, /detached HEAD/)
+  assert.match(outcome.reason, new RegExp(`recorded flow branch '${BRANCH}'`))
+  assert.match(outcome.reason, /git switch/)
+  assert.match(outcome.reason, /re-bind/)
+  assert.equal(calls.suites, 0)
+  assert.equal(calls.receipts.length, 0)
+})
+
+test('resume: a branch probe failure at a green terminal refuses fail-closed', async () => {
+  const { deps, calls } = makeHarness({
+    head: H1,
+    flowBranch: null,
+    events: [
+      passReceipt(H0),
+      link({ fromHead: H0, toHead: H1, suiteOk: true, attempt: 1 }),
+    ],
+  })
+  const outcome = await resumeIntegration(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'refused') {
+    throw new Error(`expected refused, got ${outcome.kind}`)
+  }
+  assert.match(outcome.reason, /git rev-parse failed/)
+  assert.match(outcome.reason, new RegExp(`recorded flow branch '${BRANCH}'`))
+  assert.match(outcome.reason, /fail-closed/)
+  assert.equal(calls.suites, 0)
+  assert.equal(calls.receipts.length, 0)
+})
+
 test('resume: no open integration (state none) refuses (PMR-5NZB 3.2)', async () => {
   const { deps } = makeHarness({ head: H0 })
   const outcome = await resumeIntegration(deps, REF, MAIN_REPO, BASE, WT)
@@ -1066,6 +1136,21 @@ test('runIntegrationCycle: a mid-rebase entry pauses WITHOUT declaring or execin
   assert.equal(calls.receipts.length, 0)
 })
 
+test('runIntegrationCycle: mid-rebase conflict-pause precedes foreign-branch validation', async () => {
+  const { deps, calls } = makeHarness({
+    midRebase: true,
+    flowBranch: 'foreign-branch',
+  })
+  const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'conflict-pause') {
+    throw new Error(`expected conflict-pause, got ${outcome.kind}`)
+  }
+  assert.match(outcome.reason, /git rebase --continue/)
+  assert.equal(calls.declarations.length, 0)
+  assert.equal(calls.rebase, 0)
+  assert.equal(calls.suites, 0)
+})
+
 test('runIntegrationCycle: a failed mid-rebase probe refuses fail-closed (P2)', async () => {
   const { deps, calls } = makeHarness({ probeFails: true })
   const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT)
@@ -1085,6 +1170,38 @@ test('runIntegrationCycle: a failed directory probe refuses fail-closed', async 
   assert.match(outcome.reason, /cannot probe the rebase state/)
   assert.equal(calls.declarations.length, 0)
   assert.equal(calls.rebase, 0)
+})
+
+test('runIntegrationCycle: a foreign checkout refuses before declaring or running the suite', async () => {
+  const { deps, calls } = makeHarness({ flowBranch: 'foreign-branch' })
+  const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'refused') {
+    throw new Error(`expected refused, got ${outcome.kind}`)
+  }
+  assert.match(outcome.reason, /foreign-branch/)
+  assert.match(outcome.reason, new RegExp(`expected.*${BRANCH}`))
+  assert.match(outcome.reason, /git switch/)
+  assert.match(outcome.reason, /re-bind/)
+  assert.equal(calls.declarations.length, 0)
+  assert.equal(calls.rebase, 0)
+  assert.equal(calls.suites, 0)
+  assert.equal(calls.receipts.length, 0)
+  assert.deepEqual(calls.suiteReceipts, [])
+})
+
+test('runIntegrationCycle: a branch probe failure refuses before declaration fail-closed', async () => {
+  const { deps, calls } = makeHarness({ flowBranch: null })
+  const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'refused') {
+    throw new Error(`expected refused, got ${outcome.kind}`)
+  }
+  assert.match(outcome.reason, /git rev-parse failed/)
+  assert.match(outcome.reason, new RegExp(`recorded flow branch '${BRANCH}'`))
+  assert.match(outcome.reason, /fail-closed/)
+  assert.equal(calls.declarations.length, 0)
+  assert.equal(calls.rebase, 0)
+  assert.equal(calls.suites, 0)
+  assert.equal(calls.receipts.length, 0)
 })
 
 test('runIntegrationCycle: a baseBranch that is not the main checkout branch refuses before declaring (P2)', async () => {
