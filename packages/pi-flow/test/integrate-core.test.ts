@@ -528,6 +528,25 @@ test('a cycle continues an existing green chain: the root rides the predecessor 
   })
 })
 
+test('a fresh cycle continues the cumulative integration-link ordinal', async () => {
+  // AIDEV-NOTE: Receipt attempts are cumulative across cycles, unlike the
+  // per-call `attempts` outcome used by the integration retry budget.
+  const { deps, calls } = makeHarness({
+    head: H2,
+    events: [
+      passReceipt(H0),
+      link({ fromHead: H0, toHead: H1, suiteOk: true, attempt: 1 }),
+      link({ fromHead: H1, toHead: H2, suiteOk: true, attempt: 2 }),
+    ],
+    rebasePlan: [{ code: 0, advancesTo: H3 }],
+    advancementPlan: [{ ok: true }],
+  })
+  const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT)
+  assert.deepEqual(outcome, { kind: 'integrated', head: H3, attempts: 1 })
+  assert.equal(calls.receipts.length, 1)
+  assert.equal(calls.receipts[0].attempt, 3)
+})
+
 test('a budget below 1 is refused, not an unbounded or empty loop', async () => {
   const { deps, calls } = makeHarness({})
   const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT, 0)

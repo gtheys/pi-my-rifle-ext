@@ -121,7 +121,8 @@ const INTEGRATION_LINKS: readonly IntegrationLink[] = ['rebase', 'continuation']
  * (flow/approval-lineage.ts) — the projection never models it. All SHAs are
  * full 40-hex (isFullSha); every link on one chain carries the SAME
  * reviewedHead (the code_review-passed root); `attempt` is the 1-based
- * integration-cycle counter. Written ONLY through the strict
+ * cumulative integration-link ordinal across all integration cycles for the
+ * ref. Written ONLY through the strict
  * recordIntegrationReceipt below — never through the best-effort
  * ReceiptJournal.
  */
