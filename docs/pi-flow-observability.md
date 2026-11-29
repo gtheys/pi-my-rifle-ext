@@ -616,11 +616,19 @@ cost/token/tool-call label sets are unchanged). Span attribute `agent.type` carr
 
 ## 10. The Grafana boards (rebuilt on v2) + backups
 
-Five boards live in Grafana folder `ag3jjknk85xc0b` on chicken (DB-only, **not** provisioned from git). Every one was
-rebuilt on the v2 vocabulary in PMR-ZV9Y phase 6. Each board's **committed backup is the rebuilt live state**; Grafana
-version history is the rollback path. Restore: `gcx dashboards get <uid> -o json` (for the current
-`metadata.resourceVersion`) → edit → `gcx dashboards update <uid> -f …`; pushing a stale resourceVersion is rejected
-silently, so always `get` immediately before `update`.
+Five boards live in Grafana folder `ag3jjknk85xc0b` on chicken, **file-provisioned from the homelab repo since
+`b0d0434`** (Grafana provider `pi-flow`, `updateIntervalSeconds: 30`, `allowUiUpdates: false`; sources
+`quadlets/grafana/provisioning/dashboards-piflow/<uid>.json`). Every one was rebuilt on the v2 vocabulary in PMR-ZV9Y
+phase 6; PMR-GY01 reconciled the 2026-11-25→28 dashboard edits back into those sources. The provisioning files are **v2
+resource envelopes** (`apiVersion: dashboard.grafana.app/v2`, `kind: Dashboard`, `metadata.name` = the board uid,
+`spec` = the v2 schema) — **homelab git is canonical**. The `docs/pi-flow-*.dashboard.json` files here are **read-only
+backups**: refreshed snapshots taken with `gcx dashboards get <uid> -o json`.
+
+**Edit path:** edit the homelab JSON → commit + push → on the server `cd /opt/homelab && sudo git pull` (the
+provisioner re-applies within 30 s; no restart or daemon-reload needed) → refresh the backup here with
+`gcx dashboards get <uid> -o json`. **Never `gcx dashboards update` a provisioned board** — edits made only in
+Grafana's DB are reverted on the next file change or restart. Rollback: `git revert` in homelab (+ the server pull)
+or Grafana version history.
 
 | Board | uid | Backup | What it answers |
 | --- | --- | --- | --- |
@@ -808,7 +816,7 @@ gcx traces query '{ .flow.ref = "TP-XXXX" }' -d tempo --since 2h                
 gcx traces get <traceId> -d tempo                                                  # full trace (large -> spills to /tmp/gcx-results-*.json)
 gcx metrics query 'pi_flow_run_cost_usd' -d PBFA97CFB590B2093 --since 7d -o json  # cost side (unchanged)
 gcx dashboards get piflow-runs -o json                                             # board definition
-gcx dashboards update piflow-runs -f edited.json                                   # edit: get -> modify -> update (resourceVersion!)
+# board edit: homelab quadlets/grafana/provisioning/dashboards-piflow/<uid>.json -> commit+push -> server `sudo git pull` (see §10)
 gcx dashboards snapshot piflow-runs --since 7d --output-dir /tmp/x                 # render PNG
 gcx alert groups list | jq '.[] | select(.name=="pi-flow-runs") | .rules[].query'  # the four rules' live expressions
 journalctl -u tempo -u caddy -u grafana-image-renderer --no-pager -n 50
@@ -841,7 +849,6 @@ Tempo's 14 d retention removes the traces.
 - A `label_replace`-substituted Expected-action column on the Waiting-on-me board (today it renders the literal `{ref}`
   template; see §10).
 - Backfill v2 events into pre-cutover journals (the ISC-6 derivation fallback covers them; not worth backfilling).
-- Provision the boards from git (homelab `provisioning/dashboards/`) so they are reviewable; today they are DB-only.
 - Redaction for content capture (none today).
 - Backfill main-session cost for runs before the `main-session` journal event (would need the main session file per
   run; not recorded then).
@@ -965,8 +972,11 @@ retry / blocker / worktree-sweep / run-start / `pi_flow_run_role_info` and the w
    gate wait → `pi_flow_wait_seconds{reason="<gate reason>"}`; per-step waits → Loki `step-start`/`step-stop` events + the
    Tempo step spans.
 3. The five committed board backups (`docs/pi-flow-*.dashboard.json`) and the four alert backups (`docs/pi-flow-alerts/`)
-   are already on v2 (the 6.2–6.5 rebuild + 7.1 grep guard proved zero retired-name hits in them). If a live board has
-   drifted, re-`get` it and diff against the backup; the backup is the durable v2 state.
+   are already on v2 (the 6.2–6.5 rebuild + 7.1 grep guard proved zero retired-name hits in them). For the boards the
+   durable v2 state is the homelab provisioning file (`quadlets/grafana/provisioning/dashboards-piflow/<uid>.json`,
+   §10); this repo's backups are refreshed read-only snapshots. If a board has drifted, re-`get` it and diff the live
+   state against both the backup and the homelab source. The alert backups stay `gcx resources`-managed (alerts are
+   never file-provisioned).
 4. A pre-cutover stored Pushgateway group carries only v1 lines and has **no** v2 series to alert on. Reconcile's
    tombstone reads such a body as "already clean" and never re-posts it (§4) — re-push the run's group (a terminal
    `/flow-cost <aven-ref> --push`, or let the next run re-render) so it carries `pi_flow_state*`.
