@@ -290,11 +290,27 @@ export class FlowSettleEngine {
     // absent / false / throw) halts with label_reset_failed instead of
     // re-injecting implement. On restart the label is still present, so
     // nextPhase re-derives validate and the route-back is retried naturally.
+    // AIDEV-NOTE: PMR-5THZ — the reset is widened to BOTH completion
+    // labels: a stale 'review-passed' must not survive the route-back
+    // either, because the next implement settle's nextPhase would then
+    // skip a fresh validation and jump straight to feedback on the old
+    // pass. removeAvenLabel is idempotent for absent labels
+    // (aven/client.ts), so both removals run unconditionally; EITHER one
+    // failing (dep absent / false / throw) halts fail-closed with
+    // label_reset_failed and consumes no retry.
     const removeLabel = this.deps.removeAvenLabel
     let reset = false
     if (removeLabel !== undefined) {
       try {
-        reset = await removeLabel(state.ref, PHASE_LABEL.implement)
+        const removedImplement = await removeLabel(
+          state.ref,
+          PHASE_LABEL.implement,
+        )
+        const removedValidate = await removeLabel(
+          state.ref,
+          PHASE_LABEL.validate,
+        )
+        reset = removedImplement && removedValidate
       } catch {
         reset = false
       }
@@ -302,7 +318,7 @@ export class FlowSettleEngine {
     if (!reset) {
       await this.host.halt(
         'validate',
-        `could not remove the stale "${PHASE_LABEL.implement}" label on ${state.ref} — the implement fix round would auto-advance on it; check aven and rerun /flow ${state.ref}`,
+        `could not reset the stale "${PHASE_LABEL.implement}" and "${PHASE_LABEL.validate}" labels on ${state.ref} — the implement fix round would auto-advance on them; check aven and rerun /flow ${state.ref}`,
         'label_reset_failed',
       )
       return true

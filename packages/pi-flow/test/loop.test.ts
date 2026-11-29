@@ -25,6 +25,11 @@ interface Harness {
   // matrix — an absent load-bearing dep must halt, never skip).
   removedLabels: { ref: string; label: string }[]
   removeLabelResult?: boolean | 'throw' | 'absent'
+  // AIDEV-NOTE: PMR-5THZ — per-label failure for the two-label reset matrix:
+  // when set, ONLY this label's removal fails (false or throw), so the tests
+  // can pin that a failed SECOND removal (review-passed) also halts
+  // fail-closed. Overrides removeLabelResult for the matching label.
+  removeLabelFailFor?: { label: string; mode: 'false' | 'throw' }
 }
 
 function makeHarness(labels: string[] | null = []): Harness {
@@ -65,11 +70,20 @@ function makeHarness(labels: string[] | null = []): Harness {
     // AIDEV-NOTE: PMR-B033 — mirrors real ticket state: a successful removal
     // strips the label from h.labels, so the next readLabels sees the reset.
     removeAvenLabel: async (ref, label) => {
-      if (h.removeLabelResult === 'throw') {
+      let result = h.removeLabelResult
+      const targeted = h.removeLabelFailFor
+      if (targeted !== undefined && targeted.label === label) {
+        if (targeted.mode === 'throw') {
+          result = 'throw'
+        } else {
+          result = false
+        }
+      }
+      if (result === 'throw') {
         throw new Error('label removal exploded')
       }
       let ok = true
-      if (h.removeLabelResult === false) {
+      if (result === false) {
         ok = false
       }
       if (ok) {
@@ -722,7 +736,14 @@ test('blocker route-back resets the gate: fix round never auto-completes on the 
   assert.equal(h.sent.length, 2)
   assert.match(h.sent[1], /Implement phase/)
   // ISC-1: the route-back removed the stale implement label first.
-  assert.deepEqual(h.removedLabels, [{ ref: 'TP-1', label: 'active' }])
+  // AIDEV-NOTE: PMR-5THZ — the reset is two-label now: 'active' AND
+  // 'review-passed' are both removed (unconditionally — removal is
+  // idempotent for absent labels) so a stale pass cannot skip the fresh
+  // validation after the fix round.
+  assert.deepEqual(h.removedLabels, [
+    { ref: 'TP-1', label: 'active' },
+    { ref: 'TP-1', label: 'review-passed' },
+  ])
   assert.deepEqual(h.labels, ['planned'])
   // ISC-2: the fix round settles WITHOUT re-completion -> no premature
   // phase-complete(implement); the loop halts instead of advancing.
@@ -839,6 +860,8 @@ test('PMR-B033 ISC-3: re-completed fix round lands phase-complete(implement) and
 // Fail-closed matrix: dep returns false, dep throws, dep absent — each must
 // halt with the stale-label note, send no implement prompt, and leave the
 // blocker budget untouched (no retry note, no increment).
+// AIDEV-NOTE: PMR-5THZ — the halt note now names BOTH stale labels (the
+// reset removes 'active' AND 'review-passed').
 const RESET_FAILURES: (boolean | 'throw' | 'absent')[] = [
   false,
   'throw',
@@ -858,7 +881,7 @@ for (const mode of RESET_FAILURES) {
     assert.equal(h.sent.length, 1, 'implement prompt must NOT be re-injected')
     assert.equal(loop.isActive(), false)
     assert.equal(h.removedLabels.length, 0)
-    assert.match(h.notes[0].text, /stale "active" label/)
+    assert.match(h.notes[0].text, /stale "active" and "review-passed" labels/)
     assert.match(h.notes[0].text, /rerun \/flow TP-1/)
     const retryNotes = h.events.filter(
       (e) => e.kind === 'note' && /re-running implement/.test(e.text),
@@ -866,6 +889,60 @@ for (const mode of RESET_FAILURES) {
     assert.equal(retryNotes.length, 0, 'a failed reset consumes no retry')
   })
 }
+
+// AIDEV-NOTE: PMR-5THZ — second-label matrix: the FIRST removal ('active')
+// succeeds but the SECOND ('review-passed') fails — the route-back must
+// still halt fail-closed (label_reset_failed names both labels), send no
+// implement prompt, and consume no retry. The successful first removal is
+// recorded (removedLabels has exactly the 'active' entry).
+const SECOND_LABEL_FAILURES: ('false' | 'throw')[] = ['false', 'throw']
+for (const mode of SECOND_LABEL_FAILURES) {
+  test(`PMR-5THZ: failed SECOND label reset (review-passed ${mode}) halts fail-closed and consumes no retry`, async () => {
+    const h = blockersHarness([true])
+    h.removeLabelFailFor = { label: 'review-passed', mode }
+    const loop = createFlowLoop(h.deps)
+    await loop.start({ ...startInput(), phase: 'validate' })
+    await loop.onSettled() // route-back attempt -> second removal fails -> halt
+    assert.equal(h.sent.length, 1, 'implement prompt must NOT be re-injected')
+    assert.equal(loop.isActive(), false)
+    assert.deepEqual(h.removedLabels, [{ ref: 'TP-1', label: 'active' }])
+    assert.match(h.notes[0].text, /stale "active" and "review-passed" labels/)
+    assert.match(h.notes[0].text, /rerun \/flow TP-1/)
+    const retryNotes = h.events.filter(
+      (e) => e.kind === 'note' && /re-running implement/.test(e.text),
+    )
+    assert.equal(retryNotes.length, 0, 'a failed reset consumes no retry')
+  })
+}
+
+// AIDEV-NOTE: PMR-5THZ — after the two-label reset a restarted run must
+// re-derive validate from the MISSING 'review-passed' label: a validate
+// settle with only 'planned' present routes through the label-missing
+// branch (halt label_miss), never advances to feedback on the stale pass.
+test('PMR-5THZ: restarted run after the reset re-derives validate from the missing review-passed label', async () => {
+  const h = blockersHarness([true])
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled() // route-back: both gates reset, implement re-sent
+  assert.deepEqual(h.labels, ['planned'])
+  assert.equal(h.sent.length, 2)
+  // Restart: a fresh run re-entering validate against the post-reset ticket
+  // state (only 'planned') must not advance — the label-missing branch
+  // halts the run instead.
+  const restarted = createFlowLoop(h.deps)
+  await restarted.start({ ...startInput(), phase: 'validate' })
+  await restarted.onSettled()
+  assert.equal(restarted.isActive(), false)
+  assert.equal(
+    h.sent.length,
+    3,
+    'only the restarted validate prompt — no feedback prompt',
+  )
+  assert.match(
+    h.notes[h.notes.length - 1].text,
+    /flow halted at validate: phase completed without landing the "review-passed" label/,
+  )
+})
 
 test('PMR-B033 ISC-8: fix-round suffix tells the agent to re-call flow_phase_complete', async () => {
   const h = blockersHarness([true])
