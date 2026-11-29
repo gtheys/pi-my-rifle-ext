@@ -119,9 +119,20 @@ function formatElapsed(started: number): string {
   return `${Math.round(seconds / 60)}m`
 }
 
-function formatResult(result: SubagentResult): {
+// AIDEV-NOTE: Zero tests executed is never test evidence. Launch failures must
+// throw so the harness marks run_tests as an error instead of success-shaped text.
+export function buildZeroTestsErrorMessage(reason: string): string {
+  return `run_tests FAILED: 0 tests executed — ${reason}. Do not treat this as a test result. Run the suite directly: cd packages/<pkg> && bun run test`
+}
+
+function buildZeroTestsSteerMessage(reason: string): string {
+  return `ZERO tests executed — ${reason}. Do not treat this as a test result. Run the suite directly: cd packages/<pkg> && bun run test`
+}
+
+export function formatResult(result: SubagentResult): {
   text: string
   parsed: unknown
+  zeroTestsExecuted: boolean
 } {
   let parsed: unknown
   if (result.summary) {
@@ -136,15 +147,19 @@ function formatResult(result: SubagentResult): {
   }
 
   let text: string
+  let zeroTestsExecuted = false
   if (result.errorMessage) {
-    text = `Test run failed (provider/agent error): ${result.errorMessage}`
+    text = buildZeroTestsSteerMessage(
+      `Test run failed (provider/agent error): ${result.errorMessage}`,
+    )
+    zeroTestsExecuted = true
   } else if (result.exitCode !== 0) {
     text = `Tests failed (exit ${result.exitCode}).\n\n${result.summary}`
   } else {
     text = `Tests completed.\n\n${result.summary}`
   }
 
-  return { text, parsed }
+  return { text, parsed, zeroTestsExecuted }
 }
 
 export default function (pi: ExtensionAPI) {
@@ -178,21 +193,25 @@ export default function (pi: ExtensionAPI) {
     }
     run.summary = result
 
-    const { text, parsed } = formatResult(result)
+    const { text, parsed, zeroTestsExecuted } = formatResult(result)
+    const details: Record<string, unknown> = {
+      runId: run.runId,
+      script: run.script,
+      command: run.command,
+      cwd: run.cwd,
+      ...result,
+      parsed,
+    }
+    if (zeroTestsExecuted) {
+      details.zeroTestsExecuted = true
+    }
 
     pi.sendMessage(
       {
         customType: 'test_runner_result',
         content: text,
         display: true,
-        details: {
-          runId: run.runId,
-          script: run.script,
-          command: run.command,
-          cwd: run.cwd,
-          ...result,
-          parsed,
-        },
+        details,
       },
       { triggerTurn: true, deliverAs: 'steer' },
     )
@@ -204,7 +223,7 @@ export default function (pi: ExtensionAPI) {
     pi.sendMessage(
       {
         customType: 'test_runner_result',
-        content: `Test run error: ${message}`,
+        content: buildZeroTestsSteerMessage(`Test run error: ${message}`),
         display: true,
         details: {
           runId: run.runId,
@@ -212,6 +231,7 @@ export default function (pi: ExtensionAPI) {
           command: run.command,
           cwd: run.cwd,
           error: message,
+          zeroTestsExecuted: true,
         },
       },
       { triggerTurn: true, deliverAs: 'steer' },
@@ -396,8 +416,9 @@ export default function (pi: ExtensionAPI) {
 
       const command = buildRunCommand(selected.key, runDir)
 
+      let run: TestRun | undefined
       try {
-        const run = await startRun(
+        run = await startRun(
           selected.key,
           command,
           runDir,
@@ -405,44 +426,34 @@ export default function (pi: ExtensionAPI) {
           signal,
           ctx,
         )
-        if (!run) {
-          return {
-            content: [{ type: 'text', text: 'Failed to start test run.' }],
-            details: { started: false },
-          }
-        }
-
-        return {
-          content: [
-            {
-              type: 'text',
-              text: [
-                `Tests started: \`${command}\``,
-                `Session: ${run.sessionFile}`,
-                `Use /test-runner switch to watch the live transcript, /test-runner back to return.`,
-              ].join('\n'),
-            },
-          ],
-          details: {
-            running: true,
-            script: selected.key,
-            command,
-            cwd: runDir,
-            sessionFile: run.sessionFile,
-            runId: run.runId,
-          },
-        }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Failed to start tests: ${message}`,
-            },
-          ],
-          details: { error: message },
-        }
+        throw new Error(buildZeroTestsErrorMessage(message))
+      }
+
+      if (!run) {
+        throw new Error(buildZeroTestsErrorMessage('Failed to start test run'))
+      }
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: [
+              `Tests started: \`${command}\``,
+              `Session: ${run.sessionFile}`,
+              `Use /test-runner switch to watch the live transcript, /test-runner back to return.`,
+            ].join('\n'),
+          },
+        ],
+        details: {
+          running: true,
+          script: selected.key,
+          command,
+          cwd: runDir,
+          sessionFile: run.sessionFile,
+          runId: run.runId,
+        },
       }
     },
 

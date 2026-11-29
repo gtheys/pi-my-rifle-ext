@@ -385,6 +385,8 @@ export interface ValidatePromptInput {
 // There is NO H1/validate.code-review anchor here: the yolo route skips the
 // human code_review gate ENTIRELY, so no step-stop{validate.code-review} is
 // ever emitted for it. Rename in flow/steps.ts must be reflected here.
+// AIDEV-NOTE: PMR-E1ZN — a run_tests error means zero tests ran. Yolo must
+// rerun the suite directly and can never record that wrapper failure as a pass.
 function yoloPersonalValidatePrompt(ref: string, oneshot: boolean): string {
   const specSource = oneshot
     ? `This is a personal-mode oneshot with no plan: the spec is the
@@ -414,7 +416,9 @@ no acli). There is NO human code-review gate in a yolo run.
    missing; never invent generic filler steps.
 3. Run the tests YOURSELF via the run_tests tool (pi-test-runner) in the
    flow worktree — this is a yolo run: there is no human test gate and no
-   human pass/fail question. On failure: record the failing output as
+   human pass/fail question. A run_tests error ⇒ zero evidence ⇒ run
+   \`cd packages/<pkg> && bun run test\` directly; never record a pass.
+   On failure: record the failing output as
    an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and
    STOP — the flow loop re-runs implement automatically. On pass: record an
    aven note on ${ref} reading "validated by agent (yolo), <today's date>"

@@ -311,7 +311,8 @@ present but not `approved` → plan still in draft/review → route back to
         NOT touch aven".
      5. **Workers sequential — never two in the same repo.** End turn, wait
         for `subagent_result`.
-     6. Review diff, `run_tests({})`.
+     6. Review diff, `run_tests({})`. A `run_tests` error ⇒ zero evidence ⇒
+        run `cd packages/<pkg> && bun run test` directly; never record a pass.
      7. Tick plan.md `- [ ]` → `- [x]`.
      8. `aven edit <SUBTASK_REF> --status done`
 

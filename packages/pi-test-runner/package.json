@@ -15,6 +15,9 @@
   "publishConfig": {
     "access": "public"
   },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
   "files": [
     "index.ts",
     "discover.ts",

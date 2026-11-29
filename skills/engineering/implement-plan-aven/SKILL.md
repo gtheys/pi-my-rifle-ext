@@ -354,14 +354,18 @@ inline; same steps otherwise. When in doubt, spawn the worker.
 5. On result: resolve missing context with the user (never let the worker
    guess); review the diff (`git -C <WORKTREE_PATH> diff` / read files);
    run `run_tests({})` (worktree mode: with cwd = worktree) and wait.
+   A `run_tests` error ⇒ zero evidence ⇒ run `cd packages/<pkg> && bun run test`
+   directly; never record a pass.
 6. Tick the matching item in plan.md (`- [ ]` → `- [x]`).
 7. `aven edit <SUBTASK_REF> --status done`
 
 ### Phase close — the test/commit cycle
 
-1. Run the project's full check once more (`run_tests({})` / repo runner). For a
-   single package use `cd packages/<pkg> && bun run test`; `bun run test -w <pkg>`
-   is not a thing that works here — see the repo `AGENTS.md` (#verification).
+1. Run the project's full check once more (`run_tests({})` / repo runner).
+   A `run_tests` error ⇒ zero evidence ⇒ run `cd packages/<pkg> && bun run test`
+   directly; never record a pass. For a single package use
+   `cd packages/<pkg> && bun run test`; `bun run test -w <pkg>` is not a thing
+   that works here — see the repo `AGENTS.md` (#verification).
 2. Post the verification gate and **wait for human confirmation**:
 
    ```

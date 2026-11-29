@@ -618,6 +618,9 @@ test('yolo validate: agent runs tests itself, no human gates (yolo 4.2)', async 
   if (result.kind !== 'send') return
   const p = result.prompt
   assert.match(p, /run_tests/)
+  assert.match(p, /run_tests error ⇒ zero evidence/)
+  assert.match(p, /cd packages\/<pkg> && bun run test/)
+  assert.match(p, /never record a pass/)
   assert.doesNotMatch(p, /ask_user_question/)
   assert.doesNotMatch(p, /code_review/)
   assert.doesNotMatch(p, /tuicr/)
