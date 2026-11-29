@@ -51,6 +51,7 @@
     "flow/cost.ts",
     "flow/cost-rows.ts",
     "flow/cost-rows-journal.ts",
+    "flow/cost-rows-push.ts",
     "flow/cost-rows-rows.ts",
     "flow/push.ts",
     "flow/reconcile.ts",
