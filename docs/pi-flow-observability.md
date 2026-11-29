@@ -510,10 +510,14 @@ Body shape: `{"streams":[{"stream":{...labels},"values":[[<ns>, line]]}]}`.
 - **Closed label set only:** `job="pi-flow"` + identity (`flow_ref`, `mode`) + the v2 enums (`phase`, `state`,
   `reason`, `wait_kind`, `kind`). `buildLokiStream`/`buildEventLokiLabels` is a fixed builder so a caller structurally
   cannot inject an arbitrary label, and it drops empty/absent values (a reasonless state never emits `reason=""`).
-  The step name and all free text live in the **JSON line**, never a label (ISC-A-1). This is a statement about the
-  **client** (what this pusher sends); the live stream was observed carrying an extra `service_name="pi-flow"` label
-  whose source is unproven — see the [§13 candidate defect](#13-backlog--ideas-not-done) before assuming the stream
-  label set is closed end-to-end.
+  The step name and all free text live in the **JSON line**, never a label (ISC-A-1). The wire-body regression in
+  `test/loki-pusher.test.ts` serializes a full closed-set event through `buildLokiPushBody` and asserts the exact
+  `stream` map: only `job` plus the allowed keys, never `service_name`. This proves what the repository's **JSON
+  client** sends, not what labels may appear after ingestion. A read-only live query observed an extra
+  `service_name="pi-flow"` label on all six returned streams, but that observation does not identify its producer.
+  The configured receiver pipeline's software version and configuration are unknown because this repository contains
+  no Loki, Alloy, or other receiver configuration; receiver-side promotion or relabeling remains a hypothesis only —
+  see the [§13 external-receiver unknown](#13-backlog--ideas-not-done).
 - **Session-side only.** The live-session fan-out pushes each event as it is recorded; the daemon never pushes Loki
   (single strict config reader in `config.ts`, no tolerant daemon mirror — unlike `reconcile`/`liveness`).
 - **Fail-silent.** Fire-and-forget with `AbortSignal.timeout(2500)`; an unreachable/unconfigured endpoint writes **at
@@ -880,9 +884,12 @@ Tempo's 14 d retention removes the traces.
   plus run-start/title were observed over explicit 15 s range history; the daemon liveness re-push fired at the
   actual 300 s interval (no PMR-C9QG lag anomaly); Loki delivered the state/step events. Terminal autopush is NOT
   yet observable and stays post-run runbook scope.
-- Candidate defect (record-only, from the PMR-MSFG verification): the Loki stream carries an extra
-  `service_name="pi-flow"` label, so the observed stream label set is not perfectly closed — revisit when Loki labelling is
-  next touched.
+- External-receiver unknown (record-only, from the PMR-MSFG verification): all six returned Loki streams carried an
+  extra `service_name="pi-flow"` label. The repository-side JSON client cannot emit that label through
+  `buildLokiPushBody`, as pinned by the wire-body regression (§6), but the external producer remains unidentified.
+  This repository contains no Loki, Alloy, or other receiver configuration, and the configured receiver pipeline's
+  software version and configuration are unknown. Receiver-side label promotion or relabeling is a hypothesis, not an
+  established mechanism; inspect the actual external pipeline before attributing the label to a producer.
 - ~~Desktop-notification negative leg FAILED on PMR-MSFG (2026-11-29).~~ **Resolved by PMR-5N7T:** the accepted ntfy
   evidence shows no pi-flow page for the flipped ask; the visible page is consistent with the pre-restart session's
   earlier halt. See §7 for the timeline and the independent pi-desktop-notify switches. Per-event config reloading

@@ -108,6 +108,36 @@ test('buildLokiPushBody: single stream, one [[ns, line]] value tuple', () => {
   assert.deepEqual(parsed.streams[0].values, [[ISO_NS, EVENT_LINE]])
 })
 
+test('buildLokiPushBody: full wire event never emits service_name', () => {
+  const body = buildLokiPushBody(
+    {
+      flow_ref: 'PMR-A',
+      mode: 'personal',
+      phase: 'plan',
+      state: 'waiting_human',
+      reason: 'spec_approval_pending',
+      wait_kind: 'human',
+      kind: 'state-change',
+    },
+    EVENT_LINE,
+    ISO_NS,
+  )
+  const parsed = JSON.parse(body) as {
+    streams: Array<{ stream: Record<string, string> }>
+  }
+  assert.deepEqual(parsed.streams[0].stream, {
+    job: LOKI_JOB,
+    flow_ref: 'PMR-A',
+    mode: 'personal',
+    phase: 'plan',
+    state: 'waiting_human',
+    reason: 'spec_approval_pending',
+    wait_kind: 'human',
+    kind: 'state-change',
+  })
+  assert.equal('service_name' in parsed.streams[0].stream, false)
+})
+
 test('lokiTimestampNs: ISO at → exact epoch-nanos; absent/bad → now fallback', () => {
   assert.equal(lokiTimestampNs(ISO, NOW_MS), ISO_NS)
   assert.equal(lokiTimestampNs(undefined, NOW_MS), NOW_NS)
