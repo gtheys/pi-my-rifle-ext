@@ -154,7 +154,10 @@ type CodeReviewExecute = (
   content: Array<{ type: string; text: string }>
 }>
 
-function codeReviewExecute(exec: MockExec): { execute: CodeReviewExecute } {
+function codeReviewExecute(
+  exec: MockExec,
+  resolveHead?: (cwd: string) => Promise<string | null>,
+): { execute: CodeReviewExecute } {
   let execute: CodeReviewExecute | undefined
   const mockPi = {
     registerTool: (options: { execute: CodeReviewExecute }) => {
@@ -166,6 +169,8 @@ function codeReviewExecute(exec: MockExec): { execute: CodeReviewExecute } {
   registerCodeReviewTool(
     mockPi as unknown as Parameters<typeof registerCodeReviewTool>[0],
     landingState,
+    undefined,
+    resolveHead,
   )
   if (!execute) throw new Error('code_review tool not registered')
   return { execute }
@@ -193,8 +198,11 @@ test('code_review: lost module binding is healed via herdr fixture and tool succ
     assert.equal(getFlowWorktree(), null)
     // AIDEV-NOTE: PMR-902B — the herdr fixture carries the ref-prefixed
     // branch the resolver now expects for a flow ref (feat/<REF>-<slug>).
+    // AIDEV-NOTE: PMR-5NZB 2.2 — a resolvable HEAD keeps the pass recordable
+    // (an unresolvable HEAD now fails closed instead of setting the marker).
     const { execute } = codeReviewExecute(
       herdrFixtureExec('feat/PMR-HEAL1-heal-gate'),
+      async () => 'healHeadSha',
     )
     const result = await execute(
       't1',

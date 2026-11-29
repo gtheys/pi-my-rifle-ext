@@ -709,10 +709,9 @@ test('openTuicrReview: unresolvable merge-base fails closed', async () => {
 
 // --- ask routing ---
 
-test('routeReviewPass: marker + dated note + landing instructions', () => {
+test('routeReviewPass: dated note + landing instructions', () => {
   const routing = routeReviewPass('PMR-ABC1', '2026-11-05')
   assert.equal(routing.avenNote, 'human code review passed, 2026-11-05')
-  assert.equal(routing.marker, 'PMR-ABC1')
   assert.match(routing.message, /flow_phase_complete/)
   assert.match(routing.message, /flow_land/)
 })
@@ -804,7 +803,10 @@ function codeReviewExecute(
   },
 ): {
   execute: CodeReviewExecute
-  landingState: { authorized: string | null; humanReviewPassed: string | null }
+  landingState: {
+    authorized: string | null
+    humanReviewPassed: { ref: string; headSha: string } | null
+  }
 } {
   let execute: CodeReviewExecute | undefined
   const mockPi = {
@@ -1013,10 +1015,12 @@ function gateExec(tuicr: { listStdout: string; commentsStdout: string }): {
   return { exec, calls }
 }
 
-test('execute: pass via blocking ask records marker and note', async () => {
+test('execute: pass via blocking ask records the head-shaped marker and note', async () => {
   await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
-    const { execute, landingState } = codeReviewExecute(exec)
+    const { execute, landingState } = codeReviewExecute(exec, {
+      resolveHead: async () => 'head789',
+    })
     const result = await execute(
       't3',
       { ref: 'PMR-ABC1' },
@@ -1027,14 +1031,18 @@ test('execute: pass via blocking ask records marker and note', async () => {
       ),
     )
     assert.notEqual(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, 'PMR-ABC1')
+    assert.deepEqual(landingState.humanReviewPassed, {
+      ref: 'PMR-ABC1',
+      headSha: 'head789',
+    })
     assert.match(result.content.map((c) => c.text).join('\n'), /human PASS/)
   })
 })
 
 // AIDEV-NOTE: PMR-XTQQ 5.1 — the durable humanReviewPassed twin: a pass
-// records a headSha-pinned code_review receipt; resolveHead failure degrades
-// to the in-memory marker only.
+// records a headSha-pinned code_review receipt. AIDEV-NOTE: PMR-5NZB 2.2 —
+// the in-memory marker is now head-shaped too and shares the receipt's ONE
+// resolveHead result; an unresolvable HEAD records NEITHER (fail-closed).
 test('execute: pass via blocking ask records code_review receipt with headSha', async () => {
   await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
@@ -1053,7 +1061,10 @@ test('execute: pass via blocking ask records code_review receipt with headSha', 
       ),
     )
     assert.notEqual(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, 'PMR-ABC1')
+    assert.deepEqual(landingState.humanReviewPassed, {
+      ref: 'PMR-ABC1',
+      headSha: 'head0123',
+    })
     assert.deepEqual(recorded, [
       {
         ref: 'PMR-ABC1',
@@ -1092,7 +1103,10 @@ test('execute: pass pins receipt headSha to the resolved review worktree HEAD', 
       ),
     )
     assert.notEqual(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, 'PMR-ABC1')
+    assert.deepEqual(landingState.humanReviewPassed, {
+      ref: 'PMR-ABC1',
+      headSha: 'worktreeHeadSha',
+    })
     assert.deepEqual(seenCwds, [CR_WT_DIR])
     assert.deepEqual(recorded, [
       {
@@ -1105,7 +1119,11 @@ test('execute: pass pins receipt headSha to the resolved review worktree HEAD', 
   })
 })
 
-test('execute: pass still records in-memory marker when resolveHead returns null', async () => {
+// AIDEV-NOTE: PMR-5NZB 2.2 — fail-closed pass recording: an unresolvable
+// HEAD records NOTHING (no marker, no receipt) and the result says so
+// honestly — the human's pane verdict survives as the aven note, only the
+// landing-usable record is missing; re-call after the git state is fixed.
+test('execute: pass with unresolvable HEAD records nothing and says so honestly', async () => {
   await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { journal, recorded } = fakeReceipts()
@@ -1122,16 +1140,22 @@ test('execute: pass still records in-memory marker when resolveHead returns null
         askAnswer('User selected: pass (Recommended)'),
       ),
     )
-    assert.notEqual(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, 'PMR-ABC1')
+    assert.equal(result.isError, true)
+    assert.equal(landingState.humanReviewPassed, null)
     assert.deepEqual(recorded, [])
+    const text = result.content.map((c) => c.text).join('\n')
+    assert.match(text, /could NOT be recorded/)
+    assert.match(text, /not lost/)
+    assert.match(text, /re-call code_review/)
   })
 })
 
-test('execute: pass still records in-memory marker when resolveHead throws', async () => {
+test('execute: pass with a throwing resolveHead records nothing and says so honestly', async () => {
   await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
+    const { journal, recorded } = fakeReceipts()
     const { execute, landingState } = codeReviewExecute(exec, {
+      receipts: journal,
       resolveHead: async () => {
         throw new Error('git exploded')
       },
@@ -1145,8 +1169,12 @@ test('execute: pass still records in-memory marker when resolveHead throws', asy
         askAnswer('User selected: pass (Recommended)'),
       ),
     )
-    assert.notEqual(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, 'PMR-ABC1')
+    assert.equal(result.isError, true)
+    assert.equal(landingState.humanReviewPassed, null)
+    assert.deepEqual(recorded, [])
+    const text = result.content.map((c) => c.text).join('\n')
+    assert.match(text, /could NOT be recorded/)
+    assert.match(text, /re-call code_review/)
   })
 })
 

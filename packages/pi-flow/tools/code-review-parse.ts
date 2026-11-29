@@ -149,15 +149,16 @@ export function pickLatestSessionSlug(listStdout: string): string | null {
 }
 
 export interface ReviewRouting {
-  marker: string
   avenNote: string
   message: string
 }
 
-/** Pure pass routing: the marker, the dated aven note, the landing instructions. */
+// AIDEV-NOTE: PMR-5NZB 2.2 — the routing no longer carries a `marker` field:
+// the in-memory marker is head-shaped ({ref, headSha}) and is set at the
+// pass site in tools/code-review.ts, which alone knows the resolved HEAD.
+/** Pure pass routing: the dated aven note and the landing instructions. */
 export function routeReviewPass(ref: string, date: string): ReviewRouting {
   return {
-    marker: ref,
     avenNote: `human code review passed, ${date}`,
     message:
       `code_review: human PASS recorded for ${ref} (aven note: "${`human code review passed, ${date}`}").\n` +

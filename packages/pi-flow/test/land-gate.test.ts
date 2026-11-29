@@ -171,7 +171,7 @@ describe('landingState clear-after-use (interceptor sequence)', () => {
   it('clears after the first allowed push and re-blocks the second', () => {
     const state = createLandingState()
     state.authorized = 'PMR-ABC1'
-    state.humanReviewPassed = 'PMR-ABC1'
+    state.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const first = landingIntercept(
       'git push origin main',
       'PMR-ABC1',

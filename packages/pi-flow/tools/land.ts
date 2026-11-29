@@ -178,6 +178,12 @@ function mergeOkNote(command: string): string {
 // AIDEV-NOTE: PMR-T8ZG — humanReviewPassed records the human code-review
 // gate pass for the ref (set ONLY by the code_review tool). The flow_land
 // CHECK that reads it lives below (PMR-C6AK) and gates route=merge-main.
+// AIDEV-NOTE: PMR-5NZB 2.2 — the marker is head-shaped ({ref, headSha}):
+// code_review pins the RESOLVED review worktree HEAD it saw at pass time
+// (the same resolveHead result its durable receipt pins), and an
+// unresolvable HEAD sets NO marker at all (fail-closed). The flow_land
+// CHECK below still adopts on ref match only — the head-checked
+// three-route gate is PMR-5NZB 2.4.
 // AIDEV-NOTE: PMR-R5VB — the marker now has a durable aven-backed
 // alternative: flow_land also accepts a durable 'pass' gate answer for the
 // ref (human-only, via /flow answer <ref> pass), read through the injected
@@ -188,7 +194,7 @@ function mergeOkNote(command: string): string {
 // authorizes git push / gh pr create.
 export interface LandingState {
   authorized: string | null
-  humanReviewPassed: string | null
+  humanReviewPassed: { ref: string; headSha: string } | null
   // AIDEV-NOTE: PMR-HYZA — deliberately separate from `authorized`: a
   // merge-main ok sets ONLY mergeAuthorized (the pinned exact merge command);
   // it must never unblock `git push`, which stays gated by `authorized`.
@@ -795,10 +801,14 @@ export function registerLandTool(
       // HEAD is work the gate's human pass never saw), or the human-only
       // /flow answer <ref> pass record (readReviewAnswer dep, fail-closed).
       // In-memory match short-circuits.
+      // AIDEV-NOTE: PMR-5NZB 2.2 — the marker is head-shaped, but the match
+      // here is deliberately still ref-only; checking marker.headSha against
+      // the CURRENT HEAD (route 1 of the three-route gate) is PMR-5NZB 2.4.
       let humanGateAdopted: 'receipt' | 'answer' | false = false
+      const humanMarker = state.humanReviewPassed
       if (
         params.route === 'merge-main' &&
-        state.humanReviewPassed !== params.ref
+        (humanMarker === null || humanMarker.ref !== params.ref)
       ) {
         const head = await resolveHead()
         if (head !== null) {

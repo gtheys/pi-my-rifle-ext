@@ -4,8 +4,11 @@
 // ref's worktree (binding -> aven note -> herdr list, every hit verified —
 // never open tuicr on the wrong tree), open tuicr in a focused herdr tab,
 // then ask the human pass/fail via the ask_user_question EXTENSION tool.
-// Pass records LandingState.humanReviewPassed (the flow_land CHECK for it is
-// sibling ticket PMR-C6AK — deliberately NOT here). Fail records the tuicr
+// Pass records LandingState.humanReviewPassed — head-shaped {ref, headSha}
+// since PMR-5NZB 2.2, pinned to the SAME resolveHead result the durable
+// receipt uses; an unresolvable HEAD records NEITHER (fail-closed). The
+// flow_land CHECK for it is sibling ticket PMR-C6AK — deliberately NOT
+// here. Fail records the tuicr
 // findings as an aven note and routes back to /implement. The tool's I/O
 // seams (ReviewDeps) are injected so tests assert the exact exec sequences.
 // AIDEV-NOTE: PMR-R5VB phase 4 — the agent-attested fallback (PMR-3ZY1
@@ -47,7 +50,10 @@ export { buildCodeReviewGatePrompt } from './code-review-parse.ts'
 
 export function registerCodeReviewTool(
   pi: ExtensionAPI,
-  landingState: { authorized: string | null; humanReviewPassed: string | null },
+  landingState: {
+    authorized: string | null
+    humanReviewPassed: { ref: string; headSha: string } | null
+  },
   receipts: ReceiptJournal = createReceiptJournal(getAgentDir()),
   // AIDEV-NOTE: PMR-XTQQ 5.1 — injected HEAD resolution for the durable pass
   // receipt; same worktree-scoped shape as flow_land's adoption pin.
@@ -73,28 +79,25 @@ export function registerCodeReviewTool(
   }
   // AIDEV-NOTE: PMR-XTQQ 5.1 — durable twin of humanReviewPassed: after a
   // HUMAN pass, best-effort record a headSha-pinned code_review receipt
-  // (target=ref). In-memory marker is still set first — resolveHead failure
-  // or a journal error degrades to today's session-scoped behavior, never
-  // blocks the pass. flow_land adoption of this receipt is PMR-XTQQ 5.2.
-  // AIDEV-NOTE: PMR-1TCN — resolveHead is called with the resolved review
-  // worktree path, NOT landingSuiteCwd(): the receipt must pin the exact
-  // worktree HEAD the reviewed tuicr run saw.
+  // (target=ref); a journal error degrades to the session-scoped marker,
+  // never blocks the pass. flow_land adoption of this receipt is PMR-XTQQ
+  // 5.2.
+  // AIDEV-NOTE: PMR-5NZB 2.2 — the headSha is resolved ONCE at the pass
+  // site below (the RESOLVED REVIEW WORKTREE path, PMR-1TCN — NOT
+  // landingSuiteCwd(), whose no-binding fallback is process.cwd(), a tree
+  // the tuicr run may never have seen) and shared by the in-memory marker
+  // and this receipt, so the two can never pin different heads. An
+  // unresolvable HEAD reaches neither: the pass site records nothing
+  // (fail-closed).
   const recordPassReceipt = async (
     ref: string,
-    worktreePath: string,
+    headSha: string,
   ): Promise<void> => {
-    let head: string | null
-    try {
-      head = await resolveHead(worktreePath)
-    } catch {
-      return
-    }
-    if (head === null) return
     await effectiveReceipts.record({
       ref,
       command: 'code_review',
       target: ref,
-      headSha: head,
+      headSha,
     })
   }
   // AIDEV-NOTE: PMR-ZV9Y 2.2 — v2 state-machine emissions for the human
@@ -280,8 +283,34 @@ export function registerCodeReviewTool(
       }
       if (answer === 'pass') {
         const routing = routeReviewPass(params.ref, new Date().toISOString())
-        landingState.humanReviewPassed = routing.marker
-        await recordPassReceipt(params.ref, worktree.path)
+        // AIDEV-NOTE: PMR-5NZB 2.2 — resolve the review worktree HEAD ONCE
+        // and share it between the head-shaped in-memory marker and the
+        // durable receipt. Fail-closed: an unresolvable (null or throwing)
+        // HEAD records NEITHER — the result says so honestly, the wait
+        // still closes (the human DID answer), and the verdict survives as
+        // the aven note; only the landing-usable record is missing.
+        let head: string | null = null
+        try {
+          head = await resolveHead(worktree.path)
+        } catch {
+          head = null
+        }
+        if (head === null) {
+          await closeReviewGate(params.ref)
+          const noted = await writeAvenNote(params.ref, routing.avenNote)
+          let noteWarning = ''
+          if (!noted) {
+            noteWarning =
+              '\n(warning: the aven note write failed — record it manually)'
+          }
+          return toolResult(
+            `code_review: human PASS for ${params.ref}, but the pass could NOT be recorded — the review worktree HEAD (${worktree.path}) is unresolvable, and an unpinned pass is never recorded (fail-closed, PMR-5NZB). The human's pane verdict is not lost — it is preserved as the aven note — only the landing-usable record is missing. Fix the worktree's git state, then re-call code_review (ref="${params.ref}") to record the pass.${noteWarning}`,
+            { ok: false, reason: 'HEAD unresolvable — pass not recorded' },
+            { isError: true },
+          )
+        }
+        landingState.humanReviewPassed = { ref: params.ref, headSha: head }
+        await recordPassReceipt(params.ref, head)
         // AIDEV-NOTE: PMR-ZV9Y 2.2 — the answer-side pair rides beside the
         // durable pass receipt: the receipt is what makes this pass survive a
         // session restart, and the step-stop/state-change{running} is what

@@ -1,6 +1,8 @@
 // Tests for the flow_land tool (PMR-C6AK): route=merge-main requires the
-// human code-review marker (LandingState.humanReviewPassed === ref) recorded
-// by the code_review tool; route=pr is unchanged. Uses a fake `aven` on PATH
+// human code-review marker (LandingState.humanReviewPassed naming the ref —
+// head-shaped {ref, headSha} since PMR-5NZB 2.2; the land-side check stays
+// ref-only until the three-route gate of PMR-5NZB 2.4) recorded by the
+// code_review tool; route=pr is unchanged. Uses a fake `aven` on PATH
 // (same pattern as aven-workspace-cwd.test.ts) to satisfy the review-passed
 // label gate.
 import assert from 'node:assert/strict'
@@ -106,7 +108,7 @@ test('merge-main succeeds on the durable aven answer pass even with no marker (P
 })
 
 test('merge-main succeeds on the in-session marker even when the durable read returns null (PMR-R5VB)', async () => {
-  landingState.humanReviewPassed = 'PMR-ABC1'
+  landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   let durableReads = 0
   const execute = landExecute(greenSuite, async () => {
     durableReads += 1
@@ -153,7 +155,7 @@ test('merge-main is refused when the durable aven answer is fail (PMR-R5VB)', as
 
 test('merge-main is refused when the marker names a different ref', async () => {
   const execute = landExecute()
-  landingState.humanReviewPassed = 'PMR-OTHER'
+  landingState.humanReviewPassed = { ref: 'PMR-OTHER', headSha: 'aaa111' }
   await withFakeAven(async () => {
     const result = await execute('t2', { ref: 'PMR-ABC1', route: 'merge-main' })
     assert.equal(result.isError, true)
@@ -163,7 +165,7 @@ test('merge-main is refused when the marker names a different ref', async () => 
 
 test('merge-main succeeds when the marker matches the ref', async () => {
   const execute = landExecute()
-  landingState.humanReviewPassed = 'PMR-ABC1'
+  landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   await withFakeAven(async () => {
     const result = await execute('t3', { ref: 'PMR-ABC1', route: 'merge-main' })
     assert.equal(result.isError, undefined)
@@ -174,7 +176,7 @@ test('merge-main succeeds when the marker matches the ref', async () => {
 
 test('merge-main does NOT authorize a git push (PMR-HYZA)', async () => {
   const execute = landExecute()
-  landingState.humanReviewPassed = 'PMR-ABC1'
+  landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   await withFakeAven(async () => {
     await execute('t6', { ref: 'PMR-ABC1', route: 'merge-main' })
     assert.equal(landingState.authorized, null)
@@ -218,7 +220,7 @@ test('route=pr is unchanged — no human-review marker required', async () => {
 
 test('label gate still runs before authorization (fail-closed, PMR-06RH)', async () => {
   const execute = landExecute()
-  landingState.humanReviewPassed = 'PMR-ABC1'
+  landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   const previousPath = process.env.PATH ?? ''
   process.env.PATH = previousPath // no fake aven -> labels unreadable
   const result = await execute('t5', { ref: 'PMR-ABC1', route: 'merge-main' })
@@ -337,7 +339,7 @@ test('merge-main refused when the suite the gate ran is red', async () => {
     summary: '2 tests failed',
   }))
   await withFakeAven(async () => {
-    landingState.humanReviewPassed = 'PMR-ABC1'
+    landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const result = await execute('t7', { ref: 'PMR-ABC1', route: 'merge-main' })
     assert.equal(result.isError, true)
     assert.match(result.content[0]?.text ?? '', /test suite FAILED/)
@@ -366,7 +368,7 @@ test('suite runs in the flow worktree when one is bound', async () => {
     return { ok: true, summary: 'ok' }
   })
   await withFakeAven(async () => {
-    landingState.humanReviewPassed = 'PMR-ABC1'
+    landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const result = await execute('t9', {
       ref: 'PMR-ABC1',
       route: 'merge-main',
@@ -599,7 +601,7 @@ test('receipt adoption: merge-main without the human marker is refused despite a
 
 test('receipt adoption: merge-main with the marker adopts without re-running the suite', async () => {
   const landing = createLandingState()
-  landing.humanReviewPassed = 'PMR-ABC1'
+  landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   const harness = landHarness({ landing })
   await withFakeAven(async () => {
     const first = await harness.execute('r10', {
@@ -772,7 +774,7 @@ test('human gate: unresolvable HEAD means no adoption — merge-main refused (5.
 test('human gate: in-memory marker short-circuits — no receipt consulted (5.2)', async () => {
   const receipts = memReceipts()
   const landing = createLandingState()
-  landing.humanReviewPassed = 'PMR-ABC1'
+  landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   const harness = landHarness({ receipts, landing })
   await withFakeAven(async () => {
     const result = await harness.execute('h4', {
@@ -859,7 +861,7 @@ test('merge-main ok (adoption path) pins the exact command and sets mergeAuthori
 test('merge-main ok (adoption path, human marker) pins the exact command, declares, authorizes', async () => {
   const effects = memEffects()
   const landing = createLandingState()
-  landing.humanReviewPassed = 'PMR-ABC1'
+  landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   const harness = landHarness({ landing, effects })
   await withFakeAven(async () => {
     const result = await harness.execute('m2', {
@@ -893,7 +895,7 @@ test('merge-main ok (fresh suite path) pins the exact command and sets mergeAuth
     resolveHead: async () => null, // no head -> no receipt adoption
   })
   await withFakeAven(async () => {
-    landing.humanReviewPassed = 'PMR-ABC1'
+    landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const result = await harness.execute('m3', {
       ref: 'PMR-ABC1',
       route: 'merge-main',
@@ -919,7 +921,7 @@ test('merge-main with unresolvable main repo is refused; mergeAuthorized stays n
     resolveMainRepo: async () => null,
   })
   await withFakeAven(async () => {
-    landing.humanReviewPassed = 'PMR-ABC1'
+    landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const result = await harness.execute('m4', {
       ref: 'PMR-ABC1',
       route: 'merge-main',
@@ -937,7 +939,7 @@ test('merge-main with unresolvable landing branch is refused; mergeAuthorized st
     resolveLandingBranch: async () => null,
   })
   await withFakeAven(async () => {
-    landing.humanReviewPassed = 'PMR-ABC1'
+    landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const result = await harness.execute('m5', {
       ref: 'PMR-ABC1',
       route: 'merge-main',
@@ -953,7 +955,7 @@ test('merge-main with a failing declaration is refused; mergeAuthorized stays nu
   const landing = createLandingState()
   const harness = landHarness({ landing, effects })
   await withFakeAven(async () => {
-    landing.humanReviewPassed = 'PMR-ABC1'
+    landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const result = await harness.execute('m6', {
       ref: 'PMR-ABC1',
       route: 'merge-main',
@@ -969,7 +971,7 @@ test('adoption path re-declares idempotently — no duplicate journal line', asy
   const landing = createLandingState()
   const harness = landHarness({ landing, effects })
   await withFakeAven(async () => {
-    landing.humanReviewPassed = 'PMR-ABC1'
+    landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const first = await harness.execute('m7', {
       ref: 'PMR-ABC1',
       route: 'merge-main',
@@ -995,7 +997,7 @@ test('PMR-HYZA regression: after a merge-main ok, landingIntercept still blocks 
   const landing = createLandingState()
   const harness = landHarness({ landing })
   await withFakeAven(async () => {
-    landing.humanReviewPassed = 'PMR-ABC1'
+    landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const result = await harness.execute('m9', {
       ref: 'PMR-ABC1',
       route: 'merge-main',

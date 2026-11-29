@@ -214,9 +214,11 @@ const CLOSE = [
 
 test('pass: pending pair before the ask, close pair on the answer', async () => {
   await withFakeAvenPath(async () => {
+    // AIDEV-NOTE: PMR-5NZB 2.2 — a resolvable HEAD keeps this a successful
+    // pass (an unresolvable HEAD now fails closed; covered below).
     const h = harness({
       answers: ['User selected: pass (Recommended)'],
-      resolveHead: async () => null,
+      resolveHead: async () => 'headV2',
     })
     const result = await h.execute(
       't1',
@@ -255,7 +257,7 @@ test('unclear answer then a re-call: one step-start pair for the whole wait', as
     // keeps the SECOND call from re-journaling step-start/state-change.
     const h = harness({
       answers: ['User selected: Other', 'User selected: pass (Recommended)'],
-      resolveHead: async () => null,
+      resolveHead: async () => 'headV2',
     })
     const first = await h.execute(
       't3a',
@@ -307,11 +309,41 @@ test('the close pair lands beside the durable pass receipt on one seam', async (
   })
 })
 
-test('a throwing v2 write never fails the gate (ISC-A-5)', async () => {
+// AIDEV-NOTE: PMR-5NZB 2.2 — fail-closed pass: the human's answer still
+// closes the wait (the v2 pair is unchanged), but an unresolvable HEAD
+// records NO command-receipt and the result is an honest isError.
+test('pass with unresolvable HEAD: close pair lands, no receipt, honest isError', async () => {
   await withFakeAvenPath(async () => {
     const h = harness({
       answers: ['User selected: pass (Recommended)'],
       resolveHead: async () => null,
+    })
+    const result = await h.execute(
+      't4b',
+      { ref: REF },
+      new AbortController().signal,
+      undefined,
+      {},
+    )
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content.map((c) => c.text).join('\n'),
+      /could NOT be recorded/,
+    )
+    assert.deepEqual(v2View(h.events), [...OPEN, ...CLOSE])
+    assert.equal(
+      h.events.some((event) => event.kind === 'command-receipt'),
+      false,
+      'an unpinned pass never records a code_review receipt',
+    )
+  })
+})
+
+test('a throwing v2 write never fails the gate (ISC-A-5)', async () => {
+  await withFakeAvenPath(async () => {
+    const h = harness({
+      answers: ['User selected: pass (Recommended)'],
+      resolveHead: async () => 'headV2',
       throwOnKind: 'state-change',
     })
     const result = await h.execute(

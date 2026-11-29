@@ -232,7 +232,10 @@ describe('PMR-VZEV: push and merge one-shots are independent', () => {
   it('a push allow clears authorized + humanReviewPassed but keeps mergeAuthorized', () => {
     const state = {
       authorized: ref as string | null,
-      humanReviewPassed: ref as string | null,
+      humanReviewPassed: { ref, headSha: 'aaa111' } as {
+        ref: string
+        headSha: string
+      } | null,
       mergeAuthorized: { ref, command: mergeCommand } as {
         ref: string
         command: string
@@ -259,7 +262,10 @@ describe('PMR-VZEV: push and merge one-shots are independent', () => {
   it('a merge allow clears only mergeAuthorized — authorized stays as-is', () => {
     const state = {
       authorized: ref as string | null,
-      humanReviewPassed: ref as string | null,
+      humanReviewPassed: { ref, headSha: 'aaa111' } as {
+        ref: string
+        headSha: string
+      } | null,
       mergeAuthorized: { ref, command: mergeCommand } as {
         ref: string
         command: string
@@ -272,7 +278,7 @@ describe('PMR-VZEV: push and merge one-shots are independent', () => {
     }
     assert.equal(state.mergeAuthorized, null)
     assert.equal(state.authorized, ref)
-    assert.equal(state.humanReviewPassed, ref)
+    assert.deepEqual(state.humanReviewPassed, { ref, headSha: 'aaa111' })
     // One-shot: the second identical merge re-blocks.
     const second = mergeIntercept(mergeCommand, ref, state.mergeAuthorized)
     assert.equal(second.action, 'block')
