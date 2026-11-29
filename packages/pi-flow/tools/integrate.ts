@@ -196,6 +196,33 @@ function latestRebaseDeclaration(
   return latest
 }
 
+// AIDEV-NOTE: PMR-5NZB 3.4 — the ONE unconsumed-declaration derivation,
+// shared by deriveIntegration (the open-rebase state) and the flow_land
+// human gate's continuation-eligibility (tools/land.ts) so the gate and the
+// continuity finisher agree by construction: the LATEST valid rebase-flow
+// declaration whose headSha is not the current HEAD and has no completed
+// green link. Anything else (headless/short-SHA declarations, consumed
+// declarations, a declaration sitting AT the current HEAD) is not an open
+// rebase. Exporting this is the 3.1/3.2 continuation-seam completion: the
+// gate may yield ONLY the typed provisional continuation from it — the
+// resume arms below still prove onto-base ancestry and full lineage before
+// any receipt.
+export function openRebaseDeclaration(
+  events: readonly FlowRunEvent[],
+  ref: string,
+  currentHead: string,
+): { headSha: string } | null {
+  const declaration = latestRebaseDeclaration(events, ref)
+  if (declaration === null) return null
+  if (declaration.headSha === currentHead) return null
+  for (const link of integrationLinks(events, ref)) {
+    if (link.fromHead === declaration.headSha && link.suiteOk) {
+      return null
+    }
+  }
+  return declaration
+}
+
 // AIDEV-NOTE: PMR-5NZB 3.2 — the chain root for a head integration starts
 // (or resumes) from. Fresh chain (no link lands on the head): the head must
 // BE a passed head. Existing chain: the FULL approvalLineage walk must
@@ -373,23 +400,15 @@ async function deriveIntegration(
   // open-rebase BEFORE green-terminal: a declaration whose rebase ran past
   // the last green link (conflict resolved on a later call) must resume,
   // not read as "green terminal with extra commits".
-  const declaration = latestRebaseDeclaration(events, ref)
-  if (declaration !== null && declaration.headSha !== head) {
-    let completed = false
-    for (const link of links) {
-      if (link.fromHead === declaration.headSha && link.suiteOk) {
-        completed = true
-      }
-    }
-    if (!completed) {
-      return {
-        ok: true,
-        value: {
-          head,
-          events,
-          state: { kind: 'open-rebase', fromHead: declaration.headSha },
-        },
-      }
+  const declaration = openRebaseDeclaration(events, ref, head)
+  if (declaration !== null) {
+    return {
+      ok: true,
+      value: {
+        head,
+        events,
+        state: { kind: 'open-rebase', fromHead: declaration.headSha },
+      },
     }
   }
   if (latest?.suiteOk === true) {

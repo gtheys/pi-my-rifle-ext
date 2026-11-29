@@ -970,7 +970,12 @@ test('a missing run journal fails closed — never a silent pass (ISC-A-5)', asy
   })
 })
 
-test('continuation-eligible head (red link, ancestor of HEAD) yields the provisional state — refused at the Phase-3 seam, NEVER authorized', async () => {
+// PMR-5NZB 3.4 — the continuity finisher is WIRED: a continuation-eligible
+// head now enters resumeIntegration. These harnesses bind no flow worktree,
+// so the finisher refuses LOUDLY (integration never runs in the main
+// checkout) — the provisional state still never reaches authorization. The
+// bound-worktree finish paths live in land-integration-exec.test.ts.
+test('continuation-eligible head (red link, ancestor of HEAD) enters the continuity finisher — an unbound flow worktree refuses loudly, NEVER authorized (PMR-5NZB 3.4)', async () => {
   const events: FlowRunEvent[] = [
     passReceiptEvent(ROOT_HEAD),
     integrationEvent({
@@ -994,7 +999,9 @@ test('continuation-eligible head (red link, ancestor of HEAD) yields the provisi
       route: 'merge-main',
     })
     assert.equal(result.isError, true)
-    assert.match(result.content[0].text, /continuation/)
+    assert.match(result.content[0].text, /open integration/)
+    assert.match(result.content[0].text, /no flow worktree is bound/)
+    assert.match(result.content[0].text, /NOT authorized/)
     assert.equal(
       landing.mergeAuthorized,
       null,
@@ -1004,7 +1011,7 @@ test('continuation-eligible head (red link, ancestor of HEAD) yields the provisi
   })
 })
 
-test('a red terminal AT the current HEAD is continuation-eligible too (provisional, refused at the seam)', async () => {
+test('a red terminal AT the current HEAD is continuation-eligible too (provisional; unbound worktree refuses loudly)', async () => {
   const events: FlowRunEvent[] = [
     passReceiptEvent(ROOT_HEAD),
     integrationEvent({
@@ -1026,7 +1033,8 @@ test('a red terminal AT the current HEAD is continuation-eligible too (provision
       route: 'merge-main',
     })
     assert.equal(result.isError, true)
-    assert.match(result.content[0].text, /continuation/)
+    assert.match(result.content[0].text, /open integration/)
+    assert.match(result.content[0].text, /no flow worktree is bound/)
   })
 })
 

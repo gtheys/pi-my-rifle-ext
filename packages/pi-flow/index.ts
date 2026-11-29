@@ -1539,7 +1539,9 @@ export default function (
   // <ref> pass lands exclusively through the head-pinned code_review
   // receipt the dispatcher stamps at answer time (stampReviewPass above).
   // The lineage-route seams (readEvents/isAncestor) stay at their
-  // fail-closed production defaults.
+  // fail-closed production defaults, and so do the 3.4 integration seams
+  // (integrationExec = the narrow execAsFlowBase, recordIntegrationStrict =
+  // the strict run-state recordIntegrationReceipt).
   registerLandTool(
     pi,
     landingState,

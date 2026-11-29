@@ -276,13 +276,14 @@ test('real git, unbound fresh session: landing branch resolves to the base and t
         0,
         'a refusal must not journal a merge-main effect',
       )
-      // PMR-1W5M: pin the suite-run cost — the gate runs the suite BEFORE
-      // the merge-main resolution check, so even this refusal burns exactly
-      // one suite run (the countingSuite run is the only one).
+      // PMR-1W5M / PMR-5NZB 3.4: pin the suite-run cost — the advancement
+      // PRECHECK (the integration trigger) now runs BEFORE the suite, so
+      // this resolution refusal burns NO suite run at all (pre-3.4 the
+      // refusal came from authorizeMergeMain after one suite run).
       assert.equal(
         h.suiteRuns(),
-        1,
-        'the unbound refusal must burn exactly one suite run — the gate runs the suite before the resolution refusal',
+        0,
+        'the unbound refusal must burn no suite run — the advancement precheck refuses before the suite',
       )
     }),
   )
