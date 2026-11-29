@@ -162,50 +162,53 @@ export class FlowSettleEngine {
       return
     }
     const label = PHASE_LABEL[phase]
-    if (!labels.includes(label)) {
+    // AIDEV-NOTE: PMR-5THZ — hoisted validate guards: the in-flight wait and
+    // the fresh-blocker route-back run BEFORE the label-present/missing
+    // split, so a stale 'review-passed' can no longer skip them (the
+    // reproduced PMR-PB3Z/PMR-5NZB race: the label landed before a refused
+    // landing + rebase, the post-rebase reviewer is still live, the branch
+    // is unmerged — the label-present branch used to advance straight into
+    // feedback). Both guards stay mode-agnostic, symmetric with the
+    // label-missing behavior they replace. The re-arm and the
+    // waiting_machine/waiting_human v2 emission are shared with the generic
+    // wait via armInFlightWait (identical by construction) — only the note
+    // wording differs: it must never claim the label is missing, because
+    // here it may well be present.
+    if (phase === 'validate') {
       if (this.deps.hasInFlightSubagent()) {
-        const state = this.runState
-        if (state !== null) {
-          state.awaitingOutcome = true
-          // AIDEV-NOTE (worker-ask-wait fix): an in-flight child is NOT always a
-          // machine wait — if it parked on ask_owner, nothing moves until the
-          // OPERATOR answers, so the run belongs on the "Waiting on me — act
-          // now" board (state="waiting_human"), not in the machine-wait rows.
-          // The probe is optional and fail-closed: absent or false keeps the
-          // original waiting_machine{subagent_in_flight} label. Only the v2
-          // label and the note wording change — the v1 journal shape, the
-          // arming (awaitingOutcome=true) and the running return on the next
-          // settle are untouched.
-          const askPending = this.deps.hasPendingSubagentAsk?.() === true
-          let noteText = `settled at ${phase} without the "${label}" label but a subagent is in flight — flow stays armed`
-          if (askPending) {
-            noteText = `settled at ${phase} without the "${label}" label — a subagent is in flight and waiting on the human (ask_owner) — flow stays armed`
-          }
-          this.deps.journal({
-            kind: 'note',
-            at: now(),
-            ref: state.ref,
-            text: noteText,
-          })
-          // AIDEV-NOTE: PMR-ZV9Y 2.1 (ISC-7) — this branch has NO loop-state
-          // snapshot, so the waiting state would be invisible to v2 without an
-          // explicit emission (true for both labels here). The next settle that
-          // advances runs snapshot('running') (via sendPhasePrompt), which is a
-          // different state than either wait so it emits the return transition.
-          if (askPending) {
-            this.v2.emitStateChange(
-              state.ref,
-              'waiting_human',
-              'subagent_ask_pending',
-            )
-          } else {
-            this.v2.emitStateChange(
-              state.ref,
-              'waiting_machine',
-              'subagent_in_flight',
-            )
-          }
-        }
+        this.armInFlightWait({
+          machine:
+            'settled at validate while a subagent is still in flight — flow stays armed',
+          ask: 'settled at validate — a subagent is in flight and waiting on the human (ask_owner) — flow stays armed',
+        })
+        return
+      }
+      // AIDEV-NOTE: PMR-69V8 — route-back is extension sequencing, not a
+      // prompt instruction: validate settled and the agent left a fresh
+      // review-blockers note -> re-inject the implement prompt, bounded by
+      // the same 3-attempt budget as implement/retry.ts (2 retries).
+      // PMR-5THZ: hoisted above the label check, so the route-back also runs
+      // when a stale 'review-passed' is present — the two-label reset
+      // (retryAfterBlockers) consumes it instead of letting it advance.
+      if (this.deps.hasFreshBlockers !== undefined) {
+        const retried = await this.retryAfterBlockers(
+          await this.deps.hasFreshBlockers(
+            this.runState.ref,
+            this.runState.validateStartedAt,
+          ),
+        )
+        if (retried) return
+      }
+    }
+    if (!labels.includes(label)) {
+      // AIDEV-NOTE: PMR-5THZ — validate never reaches this generic wait: the
+      // hoisted guard above handles validate in-flight settles in both label
+      // states, so this branch now serves plan/implement/feedback only.
+      if (this.deps.hasInFlightSubagent()) {
+        this.armInFlightWait({
+          machine: `settled at ${phase} without the "${label}" label but a subagent is in flight — flow stays armed`,
+          ask: `settled at ${phase} without the "${label}" label — a subagent is in flight and waiting on the human (ask_owner) — flow stays armed`,
+        })
         return
       }
       // AIDEV-NOTE: PMR-W60H — a plan settle without "planned" while the
@@ -248,19 +251,6 @@ export class FlowSettleEngine {
           return
         }
       }
-      // AIDEV-NOTE: PMR-69V8 — route-back is extension sequencing, not a
-      // prompt instruction: validate settled unlabelled and the agent left a
-      // fresh review-blockers note -> re-inject the implement prompt, bounded
-      // by the same 3-attempt budget as implement/retry.ts (2 retries).
-      if (phase === 'validate' && this.deps.hasFreshBlockers !== undefined) {
-        const retried = await this.retryAfterBlockers(
-          await this.deps.hasFreshBlockers(
-            this.runState.ref,
-            this.runState.validateStartedAt,
-          ),
-        )
-        if (retried) return
-      }
       await this.host.halt(
         phase,
         `phase completed without landing the "${label}" label`,
@@ -269,6 +259,54 @@ export class FlowSettleEngine {
       return
     }
     await this.host.advanceAfter(phase, labels)
+  }
+
+  // AIDEV-NOTE (worker-ask-wait fix): an in-flight child is NOT always a
+  // machine wait — if it parked on ask_owner, nothing moves until the
+  // OPERATOR answers, so the run belongs on the "Waiting on me — act
+  // now" board (state="waiting_human"), not in the machine-wait rows.
+  // The probe is optional and fail-closed: absent or false keeps the
+  // original waiting_machine{subagent_in_flight} label. Only the v2
+  // label and the note wording change — the v1 journal shape, the
+  // arming (awaitingOutcome=true) and the running return on the next
+  // settle are untouched.
+  // AIDEV-NOTE: PMR-5THZ — shared by the hoisted validate guard and the
+  // generic label-missing wait so the re-arm and the v2 emission stay
+  // identical across both call sites; only the note wording differs (the
+  // caller picks wording accurate for its label state).
+  private armInFlightWait(notes: { machine: string; ask: string }): void {
+    const state = this.runState
+    if (state === null) return
+    state.awaitingOutcome = true
+    const askPending = this.deps.hasPendingSubagentAsk?.() === true
+    let noteText = notes.machine
+    if (askPending) {
+      noteText = notes.ask
+    }
+    this.deps.journal({
+      kind: 'note',
+      at: now(),
+      ref: state.ref,
+      text: noteText,
+    })
+    // AIDEV-NOTE: PMR-ZV9Y 2.1 (ISC-7) — this branch has NO loop-state
+    // snapshot, so the waiting state would be invisible to v2 without an
+    // explicit emission (true for both labels here). The next settle that
+    // advances runs snapshot('running') (via sendPhasePrompt), which is a
+    // different state than either wait so it emits the return transition.
+    if (askPending) {
+      this.v2.emitStateChange(
+        state.ref,
+        'waiting_human',
+        'subagent_ask_pending',
+      )
+    } else {
+      this.v2.emitStateChange(
+        state.ref,
+        'waiting_machine',
+        'subagent_in_flight',
+      )
+    }
   }
 
   private async retryAfterBlockers(hasBlockers: boolean): Promise<boolean> {

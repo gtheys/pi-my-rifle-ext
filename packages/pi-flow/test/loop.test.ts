@@ -523,6 +523,50 @@ test('personal: review-passed after validate advances into the feedback wrap-up 
   assert.equal(loop.isActive(), false)
 })
 
+// AIDEV-NOTE: PMR-5THZ — reproduce-first. The reproduced PMR-PB3Z/PMR-5NZB
+// race: a stale review-passed label (landed before a refused landing and
+// rebase) plus a live post-rebase reviewer and an unmerged branch must NOT
+// advance into feedback. The validate in-flight wait has to run even when
+// the label is present; the label-present branch may not skip it.
+test('personal: stale review-passed with a live reviewer must not enter feedback (PMR-5THZ)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.inFlight = true // post-rebase reviewer still running, branch still unmerged
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  // Stays armed in validate: no feedback prompt, no validate phase-complete.
+  assert.equal(h.sent.length, 1)
+  assert.equal(loop.isActive(), true)
+  const phaseComplete = h.events.find((e) => e.kind === 'phase-complete')
+  assert.equal(phaseComplete, undefined)
+  // The wait is visible: the settle ends on the in-flight note, not an advance.
+  assert.equal(h.events.at(-1)?.kind, 'note')
+})
+
+// AIDEV-NOTE: PMR-5THZ — ISC-3 companion to the reproduce test above: with
+// the stale label PRESENT, fresh blockers must still route back (the hoisted
+// check runs before the label-present branch) and the two-label reset
+// consumes the stale 'review-passed' instead of letting it advance.
+test('personal: stale review-passed with fresh blockers routes back instead of advancing (PMR-5THZ)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.deps.hasFreshBlockers = async () => true
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  // No feedback prompt, no validate phase-complete: the route-back re-sent
+  // the implement prompt after resetting BOTH completion labels.
+  assert.equal(h.sent.length, 2)
+  assert.match(h.sent[1], /Implement phase/)
+  const phaseComplete = h.events.find((e) => e.kind === 'phase-complete')
+  assert.equal(phaseComplete, undefined)
+  assert.deepEqual(h.removedLabels, [
+    { ref: 'TP-1', label: 'active' },
+    { ref: 'TP-1', label: 'review-passed' },
+  ])
+  assert.deepEqual(h.labels, ['planned'])
+  assert.equal(loop.isActive(), true)
+})
+
 const DONE_LABELS = ['planned', 'active', 'review-passed', 'done']
 
 function startDone(mode: 'work' | 'personal' = 'work') {
