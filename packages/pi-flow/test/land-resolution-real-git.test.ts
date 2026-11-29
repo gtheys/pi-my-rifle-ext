@@ -192,7 +192,7 @@ async function withFakeAven(fn: () => Promise<void>): Promise<void> {
 // Registers the tool with EVERY resolver left at its default — the seam
 // under test IS the default resolution wiring (PMR-5PQH). Only the edges
 // tests must own (suite, receipts, HEAD anchor, human answer) are injected.
-function resolutionHarness(options: { repo: string }): {
+function resolutionHarness(options: { repo: string; headCwd?: string }): {
   execute: LandExecute
   suiteRuns: () => number
   landing: ReturnType<typeof createLandingState>
@@ -206,9 +206,12 @@ function resolutionHarness(options: { repo: string }): {
   const landing = createLandingState()
   // PMR-5NZB 2.4: merge-main needs a human pass — the in-session marker
   // route, head-pinned to the same real HEAD the resolveHead fake returns.
+  // AIDEV-NOTE: the bound-flow case injects flowWt as headCwd so the tested
+  // HEAD is the flow commit; reading repo here would authorize a main no-op.
+  const headCwd = options.headCwd ?? options.repo
   landing.humanReviewPassed = {
     ref: REF,
-    headSha: git(options.repo, 'rev-parse', 'HEAD'),
+    headSha: git(headCwd, 'rev-parse', 'HEAD'),
   }
   const effects = memEffects()
   let execute: LandExecute | undefined
@@ -223,7 +226,7 @@ function resolutionHarness(options: { repo: string }): {
     () => REF,
     countingSuite,
     memReceipts(),
-    async () => git(options.repo, 'rev-parse', 'HEAD'),
+    async () => git(headCwd, 'rev-parse', 'HEAD'),
     undefined,
     effects,
     // resolveMainRepo / resolveLandingBranch / checkMainAdvancement are
@@ -296,7 +299,7 @@ test('real git, bound flow worktree: landing branch resolves to the flow branch 
   assert.equal(bound, true, 'the fixture must bind the flow worktree')
   await withFakeAven(() =>
     withCwd(repo, async () => {
-      const h = resolutionHarness({ repo })
+      const h = resolutionHarness({ repo, headCwd: flowWt })
       const result = await h.execute('a2', { ref: REF, route: 'merge-main' })
       assert.equal(
         result.isError,
@@ -307,14 +310,15 @@ test('real git, bound flow worktree: landing branch resolves to the flow branch 
       if (pin === null) {
         throw new Error('an authorized merge-main must pin the exact command')
       }
+      const sanctionedHead = git(repo, 'rev-parse', 'flow-branch')
       assert.equal(
         pin.command,
-        `git -C '${repo}' merge --ff-only flow-branch`,
-        'the pin must name the FLOW branch resolved through the binding, never the base branch',
+        `git -C '${repo}' merge --ff-only ${sanctionedHead}`,
+        'the pin must name the tested flow head, never a movable branch',
       )
       // The done-when: the pinned command must be able to MOVE main to the
-      // flow branch head. Execute the pinned operation as the human would.
-      git(repo, 'merge', '--ff-only', 'flow-branch')
+      // sanctioned flow head. Execute the pinned operation as the human would.
+      git(repo, 'merge', '--ff-only', sanctionedHead)
       assert.equal(
         git(repo, 'rev-parse', 'main'),
         git(repo, 'rev-parse', 'flow-branch'),

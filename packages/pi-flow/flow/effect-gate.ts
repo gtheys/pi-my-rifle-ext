@@ -22,7 +22,7 @@ import {
 // the agent when the effect is declared (ISC-4) so recovery is always at hand.
 export const DEFAULT_RECIPES: Record<EffectKind, string[]> = {
   'merge-main': [
-    'git -C <main repo> reset --hard ORIG_HEAD — restores main to the commit before the fast-forward (safe: a ff-only merge creates no new commits)',
+    'git -C <main repo> reset --hard ORIG_HEAD — restores main to the commit before the fast-forward to the sanctioned SHA (safe: a ff-only merge creates no new commits)',
     'verify: git -C <main repo> log --oneline -3',
   ],
   'git-push': [
@@ -80,8 +80,9 @@ export function mergeBashBlock(
 // index.ts tool_call interceptor. `clear` is true only when the command
 // matches the pinned authorized command exactly AND the authorization was
 // issued for the active ref: one authorization = one merge command, so the
-// caller clears mergeAuthorized. Any other merge form (different branch,
-// path, whitespace) blocks.
+// caller clears mergeAuthorized. The command names the sanctioned tested
+// SHA, so later branch-tip commits cannot ride along; any other merge form
+// (different SHA, path, whitespace) blocks.
 export function mergeIntercept(
   command: string,
   activeRef: string | null,

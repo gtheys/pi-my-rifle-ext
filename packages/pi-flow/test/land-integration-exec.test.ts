@@ -60,7 +60,6 @@ const MAIN_REPO = '/repo'
 const WT = '/wt/flow'
 const BASE = 'main'
 const BRANCH = 'flow-branch'
-const PINNED_COMMAND = `git -C '${MAIN_REPO}' merge --ff-only ${BRANCH}`
 
 // Full 40-hex SHAs — the strict integration-receipt guard (isFullSha)
 // rejects anything shorter.
@@ -72,6 +71,9 @@ const WIP = 'f'.repeat(40)
 const N1 = '1'.repeat(40)
 const N2 = '2'.repeat(40)
 const N3 = '3'.repeat(40)
+
+const PINNED_COMMAND = `git -C '${MAIN_REPO}' merge --ff-only ${NEW}`
+const FIXED_PINNED_COMMAND = `git -C '${MAIN_REPO}' merge --ff-only ${FIX}`
 
 const STALE: MainAdvancementResult = {
   ok: false,
@@ -834,7 +836,7 @@ test('red-terminal continuation: the fix commit on top of a red integration land
     })
     assert.equal(result.isError, undefined)
     assert.match(result.content[0].text, /Integration finished at/)
-    assert.ok(result.content[0].text.includes(PINNED_COMMAND))
+    assert.ok(result.content[0].text.includes(FIXED_PINNED_COMMAND))
     assert.equal(harness.suiteRuns(), 1)
     assert.equal(harness.strictReceipts.length, 1)
     const link = harness.strictReceipts[0]
@@ -845,7 +847,7 @@ test('red-terminal continuation: the fix commit on top of a red integration land
     assert.equal(link.suiteOk, true)
     assert.deepEqual(harness.landing.mergeAuthorized, {
       ref: REF,
-      command: PINNED_COMMAND,
+      command: FIXED_PINNED_COMMAND,
     })
   })
 })

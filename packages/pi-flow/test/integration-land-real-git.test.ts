@@ -578,7 +578,10 @@ test('(1) clean rebase: main advances after the pass -> flow_land integrates, te
   const merges = effectDeclarations(events, h.ref, 'merge-main')
   assert.equal(merges.length, 1)
   assert.equal(merges[0].command, pinnedCommand(h))
-  assert.match(pinnedCommand(h), /^git -C '.+' merge --ff-only flow-branch$/)
+  assert.equal(
+    pinnedCommand(h),
+    `git -C '${h.mainRepo}' merge --ff-only ${integratedHead}`,
+  )
 
   // The pinned ff-only merge actually moves main when run.
   runPinnedMerge(h)
@@ -1063,4 +1066,37 @@ test('(9) red-suite continuation: integration suite red -> refusal -> fix commit
   runPinnedMerge(h)
   assert.equal(headOf(h.mainRepo), fixedHead)
   assert.equal(h.landCalls(), 2, 'bounded: red refusal + continuation')
+})
+
+// ---------------------------------------------------------------------------
+// (10) late-writer regression (SHA-pinned merge)
+// ---------------------------------------------------------------------------
+
+test('(10) late writer: a branch commit after authorization is excluded from the SHA-pinned landing', async () => {
+  const h = await setupFlow({ ref: 'PMR-INT10' })
+
+  const result = await h.land({ ref: h.ref, route: 'merge-main' })
+  assertOk(result)
+  const sanctionedHead = headOf(h.worktree)
+  assert.equal(sanctionedHead, h.reviewedHead)
+
+  commitFile(
+    h.worktree,
+    'late-writer.txt',
+    'must not land\n',
+    'late commit after authorization',
+  )
+  const lateHead = headOf(h.worktree)
+  assert.notEqual(lateHead, sanctionedHead)
+
+  runPinnedMerge(h)
+
+  assert.equal(headOf(h.mainRepo), sanctionedHead)
+  assert.notEqual(headOf(h.mainRepo), lateHead)
+  assert.equal(existsSync(path.join(h.mainRepo, 'late-writer.txt')), false)
+  assert.equal(
+    pinnedCommand(h),
+    `git -C '${h.mainRepo}' merge --ff-only ${sanctionedHead}`,
+  )
+  assert.equal(h.landCalls(), 1)
 })

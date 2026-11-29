@@ -120,11 +120,14 @@ async function declarePushEffects(
 
 // AIDEV-NOTE: PMR-VDVJ phase 4 — the merge-main exact-command contract.
 // Resolve main checkout + landing branch (either null -> fail-closed
-// refusal), pin command = git -C '<mainRepo>' merge --ff-only <branch>
+// refusal), pin command = git -C '<mainRepo>' merge --ff-only <testedHeadSha>
 // (single-quoted path so the agent copies it verbatim), declare the
 // merge-main effect with that exact command, and only then set
 // mergeAuthorized. Shared by BOTH success paths (receipt adoption and fresh
 // suite) so neither can authorize an unpinned or undeclared merge.
+// AIDEV-NOTE: PMR-C26T — the SHA pin excludes commits written to the branch
+// after authorization; a missing tested head refuses instead of falling back
+// to the movable branch name.
 async function authorizeMergeMain(
   state: LandingState,
   effects: EffectJournal,
@@ -140,6 +143,13 @@ async function authorizeMergeMain(
   // attempt ever leaves an earlier (possibly no longer executable) merge
   // command authorized. Only a fresh ok at the bottom sets a new pin.
   state.mergeAuthorized = null
+  if (head === null) {
+    return {
+      ok: false,
+      reason:
+        'cannot resolve the tested HEAD — the merge command cannot be pinned to its SHA, landing refused',
+    }
+  }
   const mainRepo = await resolveMainRepo()
   if (mainRepo === null) {
     return {
@@ -168,13 +178,13 @@ async function authorizeMergeMain(
   if (!advancement.ok) {
     return { ok: false, reason: advancement.reason }
   }
-  const command = `git -C '${mainRepo}' merge --ff-only ${branch}`
+  const command = `git -C '${mainRepo}' merge --ff-only ${head}`
   const declared = await effects.declare({
     ref,
     effect: 'merge-main',
     command,
     recipe: DEFAULT_RECIPES['merge-main'],
-    headSha: head ?? undefined,
+    headSha: head,
   })
   if (!declared.ok) {
     return { ok: false, reason: declared.reason }
@@ -188,7 +198,7 @@ async function authorizeMergeMain(
 // merge form is blocked while the flow is active.
 function mergeOkNote(command: string): string {
   const recovery = DEFAULT_RECIPES['merge-main'].join('; ')
-  return ` Run EXACTLY this command in the main checkout: ${command} — run it ALONE, nothing appended (the interceptor compares the full command string byte-for-byte, so a compound command like "${command} && git log" is refused). Any other merge form is blocked while the flow is active. Recovery if the merge goes wrong: ${recovery}. Do not push.`
+  return ` Run EXACTLY this command in the main checkout: ${command} — run it ALONE, nothing appended (the interceptor compares the full command string byte-for-byte, so a compound command like "${command} && git log" is refused). The ff-only pin is the tested SHA, not the movable branch name, so later branch commits are excluded. Any other merge form is blocked while the flow is active. Recovery if the merge goes wrong: ${recovery}. Do not push.`
 }
 
 // AIDEV-NOTE: shared with the bash tool_call interceptor in index.ts — the
@@ -1229,7 +1239,7 @@ export function registerLandTool(
     name: 'flow_land',
     label: 'flow land',
     description:
-      "Gate a flow landing: verifies the review-passed label (and an optional review artifact verdict) for the ref. route=pr (work) then authorizes git push / gh pr create for it; route=merge-main (personal) does NOT authorize a push — merge the branch into main locally instead. Direct git push / gh pr create are blocked while the flow is active, and stay blocked for route=merge-main. It runs the land test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. A red suite refuses the landing with the failing output. route=merge-main also integrates automatically after the human pass: when main advanced, flow_land rebases the flow branch in its bound flow worktree onto the main checkout's branch (a declared rebase-flow effect — never rebase by hand), runs the suite on the integrated HEAD, and records a gate-blocking lineage receipt — no fresh review. A conflicted rebase pauses with resolution steps (resolve, git add, git rebase --continue, re-call flow_land). Integration is bounded at 3 cycles per call; on exhaustion flow_land refuses naming the tested head and the recovery (re-call for a fresh budget).",
+      "Gate a flow landing: verifies the review-passed label (and an optional review artifact verdict) for the ref. route=pr (work) then authorizes git push / gh pr create for it; route=merge-main (personal) does NOT authorize a push — merge the sanctioned tested SHA into main locally instead. Direct git push / gh pr create are blocked while the flow is active, and stay blocked for route=merge-main. It runs the land test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. A red suite refuses the landing with the failing output. route=merge-main also integrates automatically after the human pass: when main advanced, flow_land rebases the flow branch in its bound flow worktree onto the main checkout's branch (a declared rebase-flow effect — never rebase by hand), runs the suite on the integrated HEAD, and records a gate-blocking lineage receipt — no fresh review. A conflicted rebase pauses with resolution steps (resolve, git add, git rebase --continue, re-call flow_land). Integration is bounded at 3 cycles per call; on exhaustion flow_land refuses naming the tested head and the recovery (re-call for a fresh budget).",
     promptSnippet:
       'Gated landing for PIV flow runs — call before pushing the branch or creating the PR.',
     promptGuidelines: [
@@ -1239,7 +1249,7 @@ export function registerLandTool(
       // the defaultSuiteRunner doc comment. Agents read this string to
       // predict which command the gate runs.
       'Call flow_land AFTER flow_phase_complete(phase="validate") and BEFORE git push / gh pr create — direct landing commands are blocked until it returns ok.',
-      'For route=merge-main (personal), collect the human pass first — via the code_review tool (in-session, head-pinned at pass time) or the human-only /flow answer <ref> pass while the flow worktree is bound (durable, head-pinned at answer time) — flow_land refuses until a pass tied to the exact current HEAD exists for the ref (or a suite-green integration lineage from a passed HEAD). After ok, flow_land resolves the main checkout and landing branch itself and returns the EXACT pinned merge command — run that command verbatim. NEVER push.',
+      'For route=merge-main (personal), collect the human pass first — via the code_review tool (in-session, head-pinned at pass time) or the human-only /flow answer <ref> pass while the flow worktree is bound (durable, head-pinned at answer time) — flow_land refuses until a pass tied to the exact current HEAD exists for the ref (or a suite-green integration lineage from a passed HEAD). After ok, flow_land resolves the main checkout and landing branch for its advancement check and returns the EXACT merge command pinned to the tested HEAD SHA — run that command verbatim. NEVER push.',
       // AIDEV-NOTE: PMR-5NZB 3.4 — automatic integration guidance. Keep in
       // sync with runMergeMainIntegration + tools/integrate.ts (conflict
       // pause procedure, 3-cycle budget, exhaustion recovery).
@@ -1251,7 +1261,7 @@ export function registerLandTool(
       ref: Type.String({ description: 'Aven ticket ref, e.g. PMR-ABC1' }),
       route: Type.Union([Type.Literal('pr'), Type.Literal('merge-main')], {
         description:
-          'pr: create a PR via gh (work mode). merge-main: flow_land resolves and pins the exact git -C <main repo> merge --ff-only <branch> command — run the pinned command verbatim; never a push (personal mode).',
+          'pr: create a PR via gh (work mode). merge-main: flow_land resolves and pins the exact git -C <main repo> merge --ff-only <tested HEAD SHA> command — run the pinned command verbatim; never a push (personal mode).',
       }),
       artifact: Type.Optional(
         Type.String({

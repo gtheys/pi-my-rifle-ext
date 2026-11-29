@@ -1238,11 +1238,11 @@ test('a valid status-ok full-SHA pass receipt still roots the lineage (positive 
 // ---------------------------------------------------------------------------
 // PMR-VDVJ phase 4 — merge-main exact-command contract: both success paths
 // (receipt adoption + fresh suite) resolve the main checkout / landing
-// branch, pin command = git -C '<mainRepo>' merge --ff-only <branch>,
+// branch, pin command = git -C '<mainRepo>' merge --ff-only <testedHeadSha>,
 // declare the merge-main effect, and only then set mergeAuthorized.
 // ---------------------------------------------------------------------------
 
-const MERGE_MAIN_COMMAND = "git -C '/repo' merge --ff-only flow-branch"
+const MERGE_MAIN_COMMAND = "git -C '/repo' merge --ff-only aaa111"
 
 test('merge-main ok (adoption path) pins the exact command and sets mergeAuthorized', async () => {
   const effects = memEffects()
@@ -1271,7 +1271,7 @@ test('merge-main ok (adoption path) pins the exact command and sets mergeAuthori
     assert.equal(result.isError, undefined)
     assert.match(
       result.content[0].text,
-      /git -C '\/repo' merge --ff-only flow-branch/,
+      /git -C '\/repo' merge --ff-only aaa111/,
     )
     assert.match(result.content[0].text, /reset --hard ORIG_HEAD/)
     assert.match(result.content[0].text, /blocked while the flow is active/)

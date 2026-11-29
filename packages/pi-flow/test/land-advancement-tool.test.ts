@@ -127,6 +127,7 @@ function landHarness(options?: {
   receipts?: ReceiptJournal & { entries: ReceiptQuery[] }
   checker?: Checker
   resolveMainRepo?: () => Promise<string | null>
+  resolveHead?: () => Promise<string | null>
 }): Harness {
   let suiteRunCount = 0
   const countingSuite: SuiteRunner = async () => {
@@ -150,7 +151,7 @@ function landHarness(options?: {
     () => null,
     countingSuite,
     options?.receipts ?? memReceipts(),
-    async () => 'aaa111',
+    options?.resolveHead ?? (async () => 'aaa111'),
     undefined,
     effects,
     options?.resolveMainRepo ?? (async () => '/repo'),
@@ -233,7 +234,7 @@ test('fresh main authorizes merge-main and pins the exact command (PMR-1KAE)', a
       route: 'merge-main',
     })
     assert.equal(result.isError, undefined)
-    const expected = `git -C '/repo' merge --ff-only flow-branch`
+    const expected = `git -C '/repo' merge --ff-only aaa111`
     assert.match(
       result.content[0].text,
       new RegExp(expected.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')),
@@ -302,8 +303,8 @@ test('after the guided rebase, re-authorization passes and re-pins the command f
     }
     assert.equal(
       landing.mergeAuthorized.command,
-      `git -C '/repo' merge --ff-only flow-branch`,
-      'command is re-derived from the current resolution, not a stored no-op',
+      `git -C '/repo' merge --ff-only aaa111`,
+      'command is re-derived from the current tested head, not a stored no-op',
     )
   })
 })
@@ -334,6 +335,30 @@ test('every authorization attempt invalidates a previous pin — even resolver f
       landing.mergeAuthorized,
       null,
       'a refused attempt must not leave the earlier pin authorized',
+    )
+  })
+})
+
+test('unresolvable tested head refuses merge-main without a branch-name fallback', async () => {
+  const landing = createLandingState()
+  const resolvedHeads: (string | null)[] = ['aaa111', null]
+  const harness = landHarness({
+    landing,
+    resolveHead: async () => resolvedHeads.shift() ?? null,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('a9', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /cannot resolve the tested HEAD/)
+    assert.match(result.content[0].text, /NOT authorized/)
+    assert.equal(landing.mergeAuthorized, null)
+    assert.equal(
+      harness.effects.declared.filter((entry) => entry.effect === 'merge-main')
+        .length,
+      0,
     )
   })
 })
