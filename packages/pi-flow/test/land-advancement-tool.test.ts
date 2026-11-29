@@ -53,6 +53,11 @@ type Checker = (
 
 const okChecker: Checker = async () => ({ ok: true })
 
+// AIDEV-NOTE: PMR-5NZB — deliberately NOT the production wording (unlike
+// originAheadReason below): this is arbitrary fake-checker data proving the
+// tool echoes the injected reason without parsing it. The real stale text
+// (automatic-integration guidance, no rebase-then-reland) is pinned by
+// test/land-advancement-exec.test.ts and test/land-advancement-real-git.test.ts.
 const staleReason =
   "main advancement detected: merge-base of flow branch 'flow-branch' and 'main' is oldbase but 'main' tip is newtip — rebase-then-reland required"
 
