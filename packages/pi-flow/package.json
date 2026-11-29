@@ -75,6 +75,7 @@
     "flow/land-gate.ts",
     "flow/loop.ts",
     "flow/loop-deps.ts",
+    "flow/loop-settle.ts",
     "flow/frame.ts",
     "flow/gates.ts",
     "flow/orchestrate.ts",

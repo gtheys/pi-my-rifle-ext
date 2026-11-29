@@ -229,3 +229,14 @@ function feedbackPrompt(input: PhasePromptInput): PhasePrompt {
     }),
   }
 }
+
+// AIDEV-NOTE: PMR-H1GA — prompt text belongs with prompt building, so this
+// moved from flow/loop.ts to here (PMR-H1GA split). Its only caller is the
+// settle engine's retryAfterBlockers (flow/loop-settle.ts): the suffix
+// points the retried agent at the blockers note the validate round left on
+// the ref.
+export function fixRoundSuffix(ref: string): string {
+  return `
+
+FIX ROUND (automatic retry after validate): read the MOST RECENT aven note on ${ref} containing "reviewed-at:" (aven show ${ref} --full). It lists the review blockers or deviation report. Fix EVERY item in it first, then run tests and commit. The fix round RESETS the phase-completion gate (the stale completion label was removed) — after fixing, testing, and committing, call the flow_phase_complete tool with ref=${ref} and phase="implement" again; this round does not complete without a fresh call.`
+}

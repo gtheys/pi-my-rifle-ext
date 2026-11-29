@@ -14,20 +14,34 @@
 // loop-state snapshot (flow/resume.ts reads them back), and /flow re-entry
 // seeds `resume` from the journal so a restart restores the blocker-retry
 // budget and the validate blockers-note cutoff exactly.
-import { MAX_ATTEMPTS } from '../implement/retry.ts'
-import type { LoopRunStatus } from '../run-state.ts'
-import {
-  clearFlowEnv,
-  type FlowEnv,
-  stampFlowPhase,
-  stampFlowStart,
-} from './attribution.ts'
+// AIDEV-NOTE: PMR-H1GA — split decision (module map). loop.ts is the
+// run-LIFECYCLE driver and the public surface: FlowLoop + FlowLoopImpl
+// (start/halt/advanceAfter), createFlowLoop, and re-exports of everything
+// that moved. The moved machinery lives in:
+//   - flow/v2-emission.ts  — V2EmissionGuard: the guarded v2 emission +
+//     live-wait state machine (dedup, recency watermark, reason-aware
+//     lease-bound hold) and the two-dimension master rationale's single
+//     authoritative home.
+//   - flow/v2-resume.ts    — the pure journal-tail v2 resume/seed helpers
+//     (resumeV2StateFromEvents, resumePlanApprovalOpenFromEvents,
+//     v2StateForStatus).
+//   - flow/loop-deps.ts    — the DI contract (FlowLoopDeps, FlowStartInput).
+//   - flow/loop-settle.ts  — FlowSettleEngine: settle evaluation + prompt
+//     injection; owns the mutable run state and calls back into the loop
+//     through the narrow SettleHost adapter (halt/advanceAfter closures, so
+//     advanceAfter stays private — see the SettleHost note there).
+// Rationale: aislop's file-too-large rule counts TOTAL lines and flags above
+// 441, so each module stays ≤441. packages/pi-flow/index.ts is deliberately
+// NOT split: its wiring contracts span separate seams (telemetry fan-out,
+// ask-emitter, deviation tool) and would broaden risk without sharing loop
+// hold-state machinery.
+import { clearFlowEnv, type FlowEnv, stampFlowStart } from './attribution.ts'
 import type { FlowLoopDeps, FlowStartInput } from './loop-deps.ts'
+import { type FlowLoopState, FlowSettleEngine } from './loop-settle.ts'
 import { nextPhase, PHASE_LABEL, type Phase } from './orchestrate.ts'
-import { buildPhasePrompt, type PhasePromptInput } from './phase-prompts.ts'
 import { V2EmissionGuard } from './v2-emission.ts'
-import { v2StateForStatus } from './v2-resume.ts'
 import type { FlowReason, FlowState } from './vocabulary.ts'
+import { getFlowWorktree } from './worktree-context.ts'
 
 // AIDEV-NOTE: PMR-H1GA — the loop's DI contract (FlowLoopDeps +
 // FlowStartInput) lives in flow/loop-deps.ts (PMR-H1GA split); re-exported
@@ -41,19 +55,6 @@ export {
   resumePlanApprovalOpenFromEvents,
   resumeV2StateFromEvents,
 } from './v2-resume.ts'
-
-import { getFlowWorktree } from './worktree-context.ts'
-
-interface FlowLoopState {
-  ref: string
-  currentPhase: Phase
-  awaitingOutcome: boolean
-  /** PMR-69V8: implement re-injections used this run (budget = MAX_ATTEMPTS - 1). */
-  blockerRetries: number
-  /** ISO time the current validate prompt was sent (blockers-note cutoff). */
-  validateStartedAt: string
-  promptInput: Omit<PhasePromptInput, 'labels'>
-}
 
 export interface FlowLoop {
   /** Start (or restart) the run at the given phase. Sends the phase prompt. */
@@ -151,10 +152,6 @@ export interface FlowLoop {
 class FlowLoopImpl implements FlowLoop {
   private readonly deps: FlowLoopDeps
   private readonly env: FlowEnv
-  private state: FlowLoopState | null = null
-  // one-shot: the first sendPhasePrompt after a resumed start must not
-  // overwrite the seeded validateStartedAt (blockers-note cutoff)
-  private pendingResume = false
   // AIDEV-NOTE: PMR-H1GA — the guarded v2 emission/live-wait state machine
   // (lastEmittedV2 dedup, lastV2At recency watermark, the reason-aware +
   // lease-bound live-wait flag/deadline) and the v2 emission trio
@@ -164,12 +161,13 @@ class FlowLoopImpl implements FlowLoop {
   // predicate's note there. The public methods below are thin stubs that
   // own the IDLE/REF run-lifecycle guards and delegate.
   private readonly v2: V2EmissionGuard
-  // AIDEV-NOTE: PMR-ZV9Y 2.1 — pairing guard for plan.spec-approval. The
-  // spec-approval pause journals step-start; the step-stop is emitted where
-  // the plan phase completes (advanceAfter). This flag keeps them paired so an
-  // orphan stop never appears when a run never paused for approval. Seeded on
-  // a cross-process resume from the journal tail (resumePlanApprovalOpen).
-  private specApprovalStepOpen = false
+  // AIDEV-NOTE: PMR-H1GA — the mutable run state and settle evaluation
+  // (onSettled, retryAfterBlockers, sendPhasePrompt, snapshot, the
+  // spec-approval pause and restart-close) live in flow/loop-settle.ts
+  // (FlowSettleEngine). The loop keeps run LIFECYCLE: start, halt,
+  // advanceAfter and the done path; the engine reaches them through the
+  // SettleHost adapter below.
+  private readonly settle: FlowSettleEngine
 
   constructor(deps: FlowLoopDeps) {
     this.deps = deps
@@ -190,15 +188,24 @@ class FlowLoopImpl implements FlowLoop {
         deps.journalV2?.(event)
       },
     )
+    // AIDEV-NOTE: PMR-H1GA — the SettleHost is an object literal with
+    // halt/advanceAfter CLOSURES, not `implements SettleHost`: advanceAfter
+    // is private lifecycle machinery, and a private method cannot satisfy a
+    // public interface member without widening the internal class surface.
+    // The arrows capture the private methods; see the SettleHost note in
+    // flow/loop-settle.ts.
+    this.settle = new FlowSettleEngine(deps, this.v2, this.env, {
+      halt: (phase, reason, v2reason) => this.halt(phase, reason, v2reason),
+      advanceAfter: (phase, labels) => this.advanceAfter(phase, labels),
+    })
   }
 
   isActive(): boolean {
-    return this.state !== null
+    return this.settle.state !== null
   }
 
   activeRef(): string | null {
-    if (this.state === null) return null
-    return this.state.ref
+    return this.settle.state?.ref ?? null
   }
 
   // AIDEV-NOTE: PMR-ZV9Y fix round (P1 blocker) + fix-round-2 (P2a) — see the
@@ -212,8 +219,8 @@ class FlowLoopImpl implements FlowLoop {
     at: string,
     reason?: FlowReason | '',
   ): void {
-    if (this.state === null) return
-    if (this.state.ref !== ref) return
+    if (this.settle.state === null) return
+    if (this.settle.state.ref !== ref) return
     this.v2.noteExternal(state, at, reason)
   }
 
@@ -223,8 +230,8 @@ class FlowLoopImpl implements FlowLoop {
   // IDLE/REF guards stay here; the ARMED guard + monotonic renewal live in
   // V2EmissionGuard.renewLease (flow/v2-emission.ts).
   renewLiveWaitLease(ref: string): void {
-    if (this.state === null) return
-    if (this.state.ref !== ref) return
+    if (this.settle.state === null) return
+    if (this.settle.state.ref !== ref) return
     this.v2.renewLease()
   }
 
@@ -243,9 +250,9 @@ class FlowLoopImpl implements FlowLoop {
       )
       return
     }
-    if (this.state !== null) {
+    if (this.settle.state !== null) {
       this.deps.notify(
-        `/flow: superseding active flow for ${this.state.ref} with ${input.ref}`,
+        `/flow: superseding active flow for ${this.settle.state.ref} with ${input.ref}`,
         'info',
       )
     }
@@ -271,7 +278,7 @@ class FlowLoopImpl implements FlowLoop {
         `/flow ${input.ref}: ${stamped.reason} — aborting.`,
         'warning',
       )
-      this.state = null
+      this.settle.clearRun()
       this.deps.setActiveRef?.(null)
       return
     }
@@ -282,253 +289,42 @@ class FlowLoopImpl implements FlowLoop {
     // reset); the seeding semantics and their notes live on
     // V2EmissionGuard.seed (flow/v2-emission.ts, PMR-H1GA).
     this.v2.seed(input.resumeState)
-    // AIDEV-NOTE: PMR-ZV9Y 2.1 — the plan.spec-approval pairing flag is
-    // seeded from the journal tail too (index.ts derives both via
-    // resumeV2StateFromEvents / resumePlanApprovalOpenFromEvents), but it is
-    // run state and stays on the loop. Only overridden when supplied, so a
-    // same-instance restart keeps the open start set by the earlier pause.
-    if (input.resumePlanApprovalOpen !== undefined) {
-      this.specApprovalStepOpen = input.resumePlanApprovalOpen
+    const state: FlowLoopState = {
+      ref: input.ref,
+      currentPhase: input.phase,
+      awaitingOutcome: false,
+      blockerRetries: 0,
+      validateStartedAt: now(),
+      promptInput: input.promptInput,
     }
     if (resumed) {
-      this.state = {
-        ref: input.ref,
-        currentPhase: input.phase,
-        awaitingOutcome: false,
-        blockerRetries: resume.blockerRetries,
-        validateStartedAt: resume.validateStartedAt,
-        promptInput: input.promptInput,
-      }
-    } else {
-      this.state = {
-        ref: input.ref,
-        currentPhase: input.phase,
-        awaitingOutcome: false,
-        blockerRetries: 0,
-        validateStartedAt: now(),
-        promptInput: input.promptInput,
-      }
+      state.blockerRetries = resume.blockerRetries
+      state.validateStartedAt = resume.validateStartedAt
     }
-    // AIDEV-NOTE: PMR-ZV9Y 2.1 — spec-approval step-stop at the EARLIEST
-    // faithful restart site. Spec Behaviour 3 (plan.md:68) requires the journal
-    // ORDER `step-stop{plan.spec-approval}` THEN `state-change{running}`: the
-    // approval wait ends when the loop is RE-ENTERED after /flow answer, and
-    // `specApprovalStepOpen` (seeded from the journal tail on a cross-process
-    // resume, or kept set by this same instance's earlier pause) is exactly
-    // "the step is still open". Closing it HERE — before the running snapshot
-    // below — (a) orders the journal as the spec says, (b) bounds
-    // pi_flow_step_seconds / the Tempo span to the approval wait instead of
-    // stretching it to the plan phase-complete, and (c) guarantees a stop even
-    // when the restarted run HALTS before plan completes. It is
-    // PHASE-INDEPENDENT on purpose: /flow answer approve moves plan-state to
-    // approved so the restart can re-enter at implement, where the old
-    // advanceAfter-only close (gated on `phase === 'plan'`) would never fire
-    // and the step would leak. /flow answer reject routes the spec back to
-    // draft (more plan work, no label) — the wait STILL ENDED, so step-stop is
-    // correct there too; both answers restart the loop and neither keeps the
-    // approval step open. PMR-F79K: this is the ONLY close. The advanceAfter
-    // "idempotent fallback" stop that used to sit here as a second safety net
-    // was provably unreachable — the pause below sets the flag AND nulls
-    // `this.state` in the same block, onSettled bails on a null state, and this
-    // method clears the flag on every re-entry — so it was removed; the pin is
-    // 'PMR-F79K: the restart in start() is the ONLY plan.spec-approval close'
-    // in test/loop-state-change.test.ts. Consequence, stated plainly: a run that
-    // pauses for approval and is never re-entered keeps its step open, which is
-    // honest — the human still owes an answer.
-    if (this.specApprovalStepOpen) {
-      this.v2.emitStep('step-stop', input.ref, 'plan', 'plan.spec-approval')
-      this.specApprovalStepOpen = false
-    }
+    // AIDEV-NOTE: PMR-ZV9Y 2.1 — beginRun seeds the plan.spec-approval
+    // pairing flag (overridden ONLY when supplied, so a same-instance
+    // restart keeps the earlier pause's open step) and pendingResume; the
+    // seeding notes live on beginRun in flow/loop-settle.ts (PMR-H1GA).
+    this.settle.beginRun(state, {
+      pendingResume: resumed,
+      specApprovalOpen: input.resumePlanApprovalOpen,
+    })
+    // AIDEV-NOTE: PMR-ZV9Y 2.1 — close a still-open plan.spec-approval step
+    // BEFORE the running snapshot (journal ORDER: step-stop THEN
+    // state-change{running}); the full rationale lives on
+    // closeSpecApprovalStepIfOpen in flow/loop-settle.ts (PMR-H1GA).
+    this.settle.closeSpecApprovalStepIfOpen()
     // AIDEV-NOTE: PMR-XTQQ — loop-state snapshot journaling: budget and
     // cutoff live on the journal so a restart restores them; cleared only
     // by terminal snapshots.
-    this.pendingResume = resumed
-    this.snapshot('running')
+    this.settle.snapshot('running')
     this.deps.setActiveRef?.(input.ref)
     this.deps.resetLandingState?.()
-    await this.sendPhasePrompt(input.phase)
+    await this.settle.sendPhasePrompt(input.phase)
   }
 
-  // AIDEV-NOTE: No abort flag needed — an aborted/escaped phase turn cannot
-  // have landed its label, so the label check below halts it. A post-label
-  // abort (Escape after completion) correctly still advances.
   async onSettled(): Promise<void> {
-    if (this.state === null || !this.state.awaitingOutcome) return
-    this.state.awaitingOutcome = false
-    const phase = this.state.currentPhase
-    const labels = await this.deps.readLabels(this.state.ref)
-    if (labels === null) {
-      await this.halt(
-        phase,
-        'cannot read aven labels (fail-closed)',
-        'aven_read_failed',
-      )
-      return
-    }
-    const label = PHASE_LABEL[phase]
-    if (!labels.includes(label)) {
-      if (this.deps.hasInFlightSubagent()) {
-        const state = this.state
-        if (state !== null) {
-          state.awaitingOutcome = true
-          // AIDEV-NOTE (worker-ask-wait fix): an in-flight child is NOT always a
-          // machine wait — if it parked on ask_owner, nothing moves until the
-          // OPERATOR answers, so the run belongs on the "Waiting on me — act
-          // now" board (state="waiting_human"), not in the machine-wait rows.
-          // The probe is optional and fail-closed: absent or false keeps the
-          // original waiting_machine{subagent_in_flight} label. Only the v2
-          // label and the note wording change — the v1 journal shape, the
-          // arming (awaitingOutcome=true) and the running return on the next
-          // settle are untouched.
-          const askPending = this.deps.hasPendingSubagentAsk?.() === true
-          let noteText = `settled at ${phase} without the "${label}" label but a subagent is in flight — flow stays armed`
-          if (askPending) {
-            noteText = `settled at ${phase} without the "${label}" label — a subagent is in flight and waiting on the human (ask_owner) — flow stays armed`
-          }
-          this.deps.journal({
-            kind: 'note',
-            at: now(),
-            ref: state.ref,
-            text: noteText,
-          })
-          // AIDEV-NOTE: PMR-ZV9Y 2.1 (ISC-7) — this branch has NO loop-state
-          // snapshot, so the waiting state would be invisible to v2 without an
-          // explicit emission (true for both labels here). The next settle that
-          // advances runs snapshot('running') (via sendPhasePrompt), which is a
-          // different state than either wait so it emits the return transition.
-          if (askPending) {
-            this.v2.emitStateChange(
-              state.ref,
-              'waiting_human',
-              'subagent_ask_pending',
-            )
-          } else {
-            this.v2.emitStateChange(
-              state.ref,
-              'waiting_machine',
-              'subagent_in_flight',
-            )
-          }
-        }
-        return
-      }
-      // AIDEV-NOTE: PMR-W60H — a plan settle without "planned" while the
-      // spec is at plan-state=review is the expected approval gate, not a
-      // failure: pause with clear wording (info, no "halted" note) so the
-      // failure-style halt stays reserved for real misses. aven failure or
-      // a missing field keeps the fail-closed halt. Resume: a later /flow
-      // re-enters plan; after spec approval the refreshed prompt completes
-      // the phase. PMR-DMHH: the note tells the human that recording the
-      // answer (/flow answer <ref> approve) resumes the run automatically,
-      // with the manual /flow <ref> rerun kept as the fallback.
-      if (phase === 'plan') {
-        const planState = await this.deps.readPlanState(this.state.ref)
-        if (planState === 'review') {
-          const ref = this.state.ref
-          const text = `flow paused at plan: awaiting spec approval (plan-state=review) — approve via /flow answer ${ref} approve (human-only; the run then resumes automatically — no rerun needed). If the auto-resume does not land, rerun /flow ${ref} manually (typing 'implement' as a plain message does NOT restart the flow — agent: tell the human to run /flow ${ref} before any implement/validate work)`
-          await this.deps.avenNote(ref, text)
-          this.deps.journal({ kind: 'note', at: now(), ref, text })
-          this.deps.notify(`/flow ${ref}: ${text}`, 'info')
-          // AIDEV-NOTE: PMR-ZV9Y 2.1 — spec-approval pause maps to v2
-          // waiting_human{spec_approval_pending} (paused) PLUS the
-          // plan.spec-approval step boundary. The matching step-stop is emitted
-          // at the EARLIEST restart site — start(), when the seeded
-          // specApprovalStepOpen flag says the step is still open (fix-round-3,
-          // deviation #1) — ordered BEFORE the running snapshot. PMR-F79K: that
-          // restart close is the ONLY close (the unreachable advanceAfter
-          // fallback is gone), and `this.state = null` two lines below is what
-          // makes it so: no settle can advance a paused instance, so a run that
-          // is never re-entered legitimately keeps the step open. The
-          // specApprovalStepOpen flag pairs start and stop so a run that never
-          // paused emits no orphan stop and at-most-one stop is journaled.
-          this.snapshot('paused', 'spec_approval_pending')
-          this.v2.emitStep('step-start', ref, 'plan', 'plan.spec-approval')
-          this.specApprovalStepOpen = true
-          this.state = null
-          clearFlowEnv(this.env)
-          this.deps.onFlowEnvChange?.()
-          this.deps.setActiveRef?.(null)
-          this.deps.onRunEnd?.(ref)
-          return
-        }
-      }
-      // AIDEV-NOTE: PMR-69V8 — route-back is extension sequencing, not a
-      // prompt instruction: validate settled unlabelled and the agent left a
-      // fresh review-blockers note -> re-inject the implement prompt, bounded
-      // by the same 3-attempt budget as implement/retry.ts (2 retries).
-      if (phase === 'validate' && this.deps.hasFreshBlockers !== undefined) {
-        const retried = await this.retryAfterBlockers(
-          await this.deps.hasFreshBlockers(
-            this.state.ref,
-            this.state.validateStartedAt,
-          ),
-        )
-        if (retried) return
-      }
-      await this.halt(
-        phase,
-        `phase completed without landing the "${label}" label`,
-        'label_miss',
-      )
-      return
-    }
-    await this.advanceAfter(phase, labels)
-  }
-
-  private async retryAfterBlockers(hasBlockers: boolean): Promise<boolean> {
-    const state = this.state
-    if (state === null || !hasBlockers) return false
-    if (state.blockerRetries >= MAX_ATTEMPTS - 1) {
-      await this.halt(
-        'validate',
-        `review blockers persist after ${state.blockerRetries} implement retries (budget exhausted)`,
-        'blocker_budget_exhausted',
-      )
-      return true
-    }
-    // AIDEV-NOTE: PMR-B033 — reset the implement completion gate BEFORE
-    // re-injecting: the label-presence check in onSettled would otherwise
-    // treat the stale implement label from the previous round as a completed
-    // fix round and advance within seconds. Removal happens BEFORE the
-    // increment so a failed reset consumes no retry; fail-closed (dep
-    // absent / false / throw) halts with label_reset_failed instead of
-    // re-injecting implement. On restart the label is still present, so
-    // nextPhase re-derives validate and the route-back is retried naturally.
-    const removeLabel = this.deps.removeAvenLabel
-    let reset = false
-    if (removeLabel !== undefined) {
-      try {
-        reset = await removeLabel(state.ref, PHASE_LABEL.implement)
-      } catch {
-        reset = false
-      }
-    }
-    if (!reset) {
-      await this.halt(
-        'validate',
-        `could not remove the stale "${PHASE_LABEL.implement}" label on ${state.ref} — the implement fix round would auto-advance on it; check aven and rerun /flow ${state.ref}`,
-        'label_reset_failed',
-      )
-      return true
-    }
-    state.blockerRetries += 1
-    this.deps.journal({
-      kind: 'note',
-      at: now(),
-      ref: state.ref,
-      text: `validate left review blockers — re-running implement (retry ${state.blockerRetries}/${MAX_ATTEMPTS - 1})`,
-    })
-    // AIDEV-NOTE: journal AFTER incrementing so a restart restores the
-    // incremented budget, not the pre-retry one.
-    this.snapshot('running')
-    this.deps.notify(
-      `/flow ${state.ref}: validate left review blockers — re-running implement (retry ${state.blockerRetries}/${MAX_ATTEMPTS - 1})`,
-      'info',
-    )
-    // AIDEV-NOTE: the blockers live in the aven note, not in loop state — the
-    // suffix points the retried agent at it so the retry fixes something.
-    await this.sendPhasePrompt('implement', fixRoundSuffix(state.ref))
-    return true
+    return this.settle.onSettled()
   }
 
   // AIDEV-NOTE: PMR-ZV9Y 2.1 — `v2reason` is the closed-enum halt reason
@@ -540,7 +336,7 @@ class FlowLoopImpl implements FlowLoop {
     reason: string,
     v2reason: FlowReason = 'label_miss',
   ): Promise<void> {
-    const ref = this.state?.ref ?? ''
+    const ref = this.settle.state?.ref ?? ''
     const text = `flow halted at ${phase}: ${reason}`
     await this.deps.avenNote(ref, text)
     // AIDEV-NOTE: yolo 5.1 — halted yolo runs get the `error` type label,
@@ -549,7 +345,7 @@ class FlowLoopImpl implements FlowLoop {
     // label, deliberately outside lifecycleLabelMutation, and only applied
     // for yolo runs. A failing/throwing label write never masks the halt:
     // it is journaled and the loop continues tearing down.
-    if (this.state?.promptInput.yolo === true && this.deps.avenLabel) {
+    if (this.settle.state?.promptInput.yolo === true && this.deps.avenLabel) {
       let labeled = false
       try {
         labeled = await this.deps.avenLabel(ref, 'error')
@@ -563,8 +359,8 @@ class FlowLoopImpl implements FlowLoop {
     }
     this.deps.journal({ kind: 'note', at: now(), ref, text })
     this.deps.notify(`/flow ${ref}: ${text}`, 'warning')
-    this.snapshot('halted', v2reason)
-    this.state = null
+    this.settle.snapshot('halted', v2reason)
+    this.settle.clearRun()
     // AIDEV-NOTE: PMR-HFK1 — terminal transition: no child spawned from now
     // on may attribute to this (dead) run.
     clearFlowEnv(this.env)
@@ -573,112 +369,12 @@ class FlowLoopImpl implements FlowLoop {
     if (ref.length > 0) this.deps.onRunEnd?.(ref)
   }
 
-  private async sendPhasePrompt(phase: Phase, suffix = ''): Promise<void> {
-    if (this.state === null) return
-    const labels = await this.deps.readLabels(this.state.ref)
-    if (labels === null) {
-      await this.halt(
-        phase,
-        'cannot read aven labels (fail-closed)',
-        'aven_read_failed',
-      )
-      return
-    }
-    const result = await buildPhasePrompt(phase, {
-      ...this.state.promptInput,
-      labels,
-      ...(phase === 'implement'
-        ? {
-            epicHasOpenChildren: await this.deps.epicHasOpenChildren(
-              this.state.ref,
-            ),
-          }
-        : {}),
-    })
-    if (result.kind === 'block') {
-      await this.halt(phase, result.reason, 'prompt_send_failed')
-      return
-    }
-    this.deps.journal({
-      kind: 'phase-start',
-      at: now(),
-      ref: this.state.ref,
-      phase,
-    })
-    const sessionFile = this.deps.getSessionFile?.() ?? null
-    if (sessionFile !== null && sessionFile.length > 0) {
-      this.deps.journal({
-        kind: 'main-session',
-        at: now(),
-        ref: this.state.ref,
-        sessionFile,
-      })
-    }
-    // AIDEV-NOTE: PMR-T9ZQ 1.2 — owner identity refresh on every phase
-    // prompt. PROJECTED event (deps.journal routes to the projecting
-    // writer.record), unlike the journal-only 'main-session' above: the
-    // parked-run resume picker reads state.owner from the projection.
-    // Journaled even when the session file is unknown — pid is the liveness
-    // carrier. Best-effort: the journal dep contract is "never throws" and
-    // production wires it to writer.record, which swallows io errors.
-    this.deps.journal({
-      kind: 'owner-session',
-      at: now(),
-      ref: this.state.ref,
-      sessionFile,
-      pid: process.pid,
-    })
-    this.state.currentPhase = phase
-    // AIDEV-NOTE: PMR-HFK1 — phase transitions re-stamp the env so children
-    // spawned in later phases attribute to the phase doing the work.
-    stampFlowPhase(this.env, phase)
-    this.deps.onFlowEnvChange?.()
-    if (phase === 'validate' && !this.pendingResume) {
-      this.state.validateStartedAt = now()
-    }
-    this.pendingResume = false
-    this.deps.sendPrompt(result.prompt + suffix)
-    this.state.awaitingOutcome = true
-    this.snapshot('running')
-  }
-
-  // AIDEV-NOTE: PMR-XTQQ — loop-state snapshot: journaled at start, every
-  // phase prompt (awaitingOutcome=true, running), the plan-approval pause
-  // (paused, awaitingOutcome=false — phase-3's pending protocol parks ONLY
-  // on awaitingOutcome=true + running), every retry increment, and on the
-  // terminal transitions (halted/done). Last-wins in the projection.
-  private snapshot(status: LoopRunStatus, v2reason?: FlowReason): void {
-    if (this.state === null) return
-    this.deps.journal({
-      kind: 'loop-state',
-      at: now(),
-      ref: this.state.ref,
-      loop: {
-        phase: this.state.currentPhase,
-        awaitingOutcome: this.state.awaitingOutcome,
-        blockerRetries: this.state.blockerRetries,
-        validateStartedAt: this.state.validateStartedAt,
-        status,
-      },
-    })
-    // AIDEV-NOTE: PMR-ZV9Y 2.1 — snapshot is the v1 choke point AND the v2
-    // one: every status transition maps to exactly one state-change. `v2reason`
-    // is passed per-site because the choke point cannot always know it (all
-    // halts map to v2 `halted` but carry different reasons — aven_read_failed,
-    // blocker_budget_exhausted, prompt_send_failed, label_miss; paused maps to
-    // waiting_human but only the spec-approval pause has a reason). running/done
-    // carry none. The emission is guarded (see emitStateChange in
-    // flow/v2-emission.ts — PMR-H1GA moved the guard + master rationale
-    // there).
-    this.v2.emitStateChange(this.state.ref, v2StateForStatus(status), v2reason)
-  }
-
   // AIDEV-NOTE: advanceAfter runs after a settled phase turn whose label
   // landed: journal completion, resolve the next phase from the SAME label
   // table /flow starts from (labels stay the run state), and inject the next
   // phase prompt. All labels present = flow done.
   private async advanceAfter(phase: Phase, labels: string[]): Promise<void> {
-    const ref = this.state?.ref ?? ''
+    const ref = this.settle.state?.ref ?? ''
     this.deps.journal({
       kind: 'phase-complete',
       at: now(),
@@ -688,12 +384,12 @@ class FlowLoopImpl implements FlowLoop {
     })
     // AIDEV-NOTE: PMR-ZV9Y 2.1 / PMR-F79K — there is deliberately NO
     // plan.spec-approval step-stop here. An earlier "idempotent fallback" close
-    // in this method was unreachable (the pause nulls this.state, onSettled
+    // in this method was unreachable (the pause nulls the run state, onSettled
     // bails on a null state, and start() clears the pairing flag on every
     // re-entry) and its comment described a pause→advance path that cannot
     // exist; keeping it invited a simplification that would re-break
     // fix-round-3 deviation #1. start() owns the close.
-    const next = nextPhase(labels, this.state?.promptInput.mode)
+    const next = nextPhase(labels, this.settle.state?.promptInput.mode)
     if (next.kind === 'done') {
       this.deps.journal({
         kind: 'note',
@@ -702,13 +398,13 @@ class FlowLoopImpl implements FlowLoop {
         text: 'flow complete — all phase labels present',
       })
       this.deps.notify(`/flow ${ref}: all phases complete.`, 'info')
-      const doneState = this.state
+      const doneState = this.settle.state
       if (doneState === null) return
       const doneRef = doneState.ref
       const doneMode = doneState.promptInput.mode
       const doneWorktree = getFlowWorktree() ?? undefined
-      this.snapshot('done')
-      this.state = null
+      this.settle.snapshot('done')
+      this.settle.clearRun()
       clearFlowEnv(this.env)
       this.deps.onFlowEnvChange?.()
       this.deps.setActiveRef?.(null)
@@ -723,18 +419,12 @@ class FlowLoopImpl implements FlowLoop {
       }
       return
     }
-    await this.sendPhasePrompt(next.phase)
+    await this.settle.sendPhasePrompt(next.phase)
   }
 }
 
 export function createFlowLoop(deps: FlowLoopDeps): FlowLoop {
   return new FlowLoopImpl(deps)
-}
-
-function fixRoundSuffix(ref: string): string {
-  return `
-
-FIX ROUND (automatic retry after validate): read the MOST RECENT aven note on ${ref} containing "reviewed-at:" (aven show ${ref} --full). It lists the review blockers or deviation report. Fix EVERY item in it first, then run tests and commit. The fix round RESETS the phase-completion gate (the stale completion label was removed) — after fixing, testing, and committing, call the flow_phase_complete tool with ref=${ref} and phase="implement" again; this round does not complete without a fresh call.`
 }
 
 function now(): string {
