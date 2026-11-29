@@ -12,6 +12,17 @@ import type { PhasePromptInput } from './phase-prompts.ts'
 import type { FlowState } from './vocabulary.ts'
 import type { FlowWorktree } from './worktree-context.ts'
 
+export interface FlowLoopState {
+  ref: string
+  currentPhase: Phase
+  awaitingOutcome: boolean
+  /** PMR-69V8: implement re-injections used this run (budget = MAX_ATTEMPTS - 1). */
+  blockerRetries: number
+  /** ISO time the current validate prompt was sent (blockers-note cutoff). */
+  validateStartedAt: string
+  promptInput: Omit<PhasePromptInput, 'labels'>
+}
+
 export interface FlowLoopDeps {
   notify(message: string, level: 'info' | 'warning'): void
   /** Best-effort journal write; must never throw. */
@@ -88,6 +99,13 @@ export interface FlowLoopDeps {
    * existing fixtures and consumers need no changes.
    */
   hasPendingSubagentAsk?(): boolean
+  /**
+   * AIDEV-NOTE: PMR-2H3R — session-monotonic count of `turn_start` events.
+   * The loop stamps this at prompt injection and ignores a settle until a
+   * later turn starts, so an already-open turn cannot become the new phase's
+   * outcome. Optional for existing standalone harnesses; production wires it.
+   */
+  getTurnGeneration?(): number
   sendPrompt(prompt: string): void
   // AIDEV-NOTE: PMR-1CCT — optional active-ref sink so the review tool can
   // resolve the flow worktree (flow/worktree-context.ts). Called with the

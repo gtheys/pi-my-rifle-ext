@@ -1118,7 +1118,12 @@ export default function (
     const exec: Exec = (cmd, args, options) => pi.exec(cmd, args, options)
     return refIsAncestor(exec, mainRepo, wt.branch, 'main')
   }
+  // AIDEV-NOTE: PMR-2H3R — unlike Pi's per-agent-run turnIndex, this counter
+  // never resets. It lets the loop distinguish a stale open-turn settle from
+  // the outcome of a turn started after a phase prompt was injected.
+  let turnGeneration = 0
   const loop = createFlowLoop({
+    getTurnGeneration: () => turnGeneration,
     getSessionFile: () => mainSessionFile,
     onRunEnd: (ref) => {
       if (autoPushCost !== null) void autoPushCost(ref)
@@ -1210,6 +1215,9 @@ export default function (
   // (run-attempt escalate, deviation rerun) invalidate the loop's guarded v2
   // emission. See the onV2StateChangeObserved wiring above.
   flowLoopForV2 = loop
+  pi.on('turn_start', () => {
+    turnGeneration += 1
+  })
 
   // AIDEV-NOTE: PMR-HFK1 — spawn attribution journaling (PMR-C998). The
   // subagents extension emits spawn/resume/reattach events; while a flow run

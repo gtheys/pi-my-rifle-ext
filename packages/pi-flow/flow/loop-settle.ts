@@ -11,7 +11,7 @@
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
 import type { LoopRunStatus } from '../run-state.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
-import type { FlowLoopDeps } from './loop-deps.ts'
+import type { FlowLoopDeps, FlowLoopState } from './loop-deps.ts'
 import { PHASE_LABEL, type Phase } from './orchestrate.ts'
 import {
   buildPhasePrompt,
@@ -19,20 +19,12 @@ import {
   landingContinuationSuffix,
   type PhasePromptInput,
 } from './phase-prompts.ts'
+import { isPrePromptSettle } from './turn-generation.ts'
 import type { V2EmissionGuard } from './v2-emission.ts'
 import { v2StateForStatus } from './v2-resume.ts'
 import type { FlowReason } from './vocabulary.ts'
 
-export interface FlowLoopState {
-  ref: string
-  currentPhase: Phase
-  awaitingOutcome: boolean
-  /** PMR-69V8: implement re-injections used this run (budget = MAX_ATTEMPTS - 1). */
-  blockerRetries: number
-  /** ISO time the current validate prompt was sent (blockers-note cutoff). */
-  validateStartedAt: string
-  promptInput: Omit<PhasePromptInput, 'labels'>
-}
+export type { FlowLoopState } from './loop-deps.ts'
 
 // AIDEV-NOTE: PMR-H1GA — the narrow host adapter. The §Architecture sketch
 // had `FlowLoopImpl implements SettleHost`, but advanceAfter is PRIVATE on
@@ -49,6 +41,7 @@ export interface SettleHost {
 
 export class FlowSettleEngine {
   private runState: FlowLoopState | null = null
+  private promptTurnGeneration: number | null = null
   // one-shot: the first sendPhasePrompt after a resumed start must not
   // overwrite the seeded validateStartedAt (blockers-note cutoff)
   private pendingResume = false
@@ -151,6 +144,7 @@ export class FlowSettleEngine {
   // abort (Escape after completion) correctly still advances.
   async onSettled(): Promise<void> {
     if (this.runState === null || !this.runState.awaitingOutcome) return
+    if (isPrePromptSettle(this.promptTurnGeneration, this.deps)) return
     this.runState.awaitingOutcome = false
     const phase = this.runState.currentPhase
     const labels = await this.deps.readLabels(this.runState.ref)
@@ -493,6 +487,7 @@ export class FlowSettleEngine {
       this.runState.validateStartedAt = now()
     }
     this.pendingResume = false
+    this.promptTurnGeneration = this.deps.getTurnGeneration?.() ?? null
     this.deps.sendPrompt(result.prompt + suffix)
     this.runState.awaitingOutcome = true
     this.snapshot('running')

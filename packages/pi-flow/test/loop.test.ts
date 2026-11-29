@@ -254,6 +254,39 @@ test('settled after an aborted turn (label never landed): halts', async () => {
   assert.match(h.notes[0].text, /without landing the "planned" label/)
 })
 
+// AIDEV-NOTE: PMR-2H3R — reproduce the open-turn race at the loop's public
+// seam. The implement prompt is injected while turn 1 is still open; turn 1's
+// settle is not implement's outcome. Turn 2 then proves the genuine label_miss
+// halt remains armed for the turn that actually received the implement prompt.
+test('mid-turn phase injection ignores the previous settle but evaluates the new phase turn (PMR-2H3R)', async () => {
+  const h = makeHarness(['planned'])
+  let turnGeneration = 1
+  h.deps.getTurnGeneration = () => turnGeneration
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'implement' })
+  assert.equal(h.sent.length, 1)
+  assert.match(h.sent[0], /Implement phase/)
+
+  await loop.onSettled() // the already-open plan turn settles
+  assert.equal(loop.isActive(), true)
+  assert.equal(h.notes.length, 0, 'stale settle must not halt label_miss')
+  const running = h.events.at(-1)
+  assert.equal(running?.kind, 'loop-state')
+  if (running?.kind === 'loop-state') {
+    assert.equal(running.loop.phase, 'implement')
+    assert.equal(running.loop.awaitingOutcome, true)
+    assert.equal(running.loop.status, 'running')
+  }
+
+  turnGeneration += 1 // the injected implement prompt starts its own turn
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.match(
+    h.notes[0].text,
+    /flow halted at implement: phase completed without landing the "active" label/,
+  )
+})
+
 test('settled without label but a subagent is in flight: stays armed, no halt, re-checks next settle', async () => {
   const h = makeHarness([])
   h.inFlight = true

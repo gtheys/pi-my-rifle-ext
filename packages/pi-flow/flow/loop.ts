@@ -36,15 +36,20 @@
 // ask-emitter, deviation tool) and would broaden risk without sharing loop
 // hold-state machinery.
 import { clearFlowEnv, type FlowEnv, stampFlowStart } from './attribution.ts'
-import type { FlowLoopDeps, FlowStartInput } from './loop-deps.ts'
-import { type FlowLoopState, FlowSettleEngine } from './loop-settle.ts'
+import type {
+  FlowLoopDeps,
+  FlowLoopState,
+  FlowStartInput,
+} from './loop-deps.ts'
+import { FlowSettleEngine } from './loop-settle.ts'
 import { nextPhase, PHASE_LABEL, type Phase } from './orchestrate.ts'
 import { V2EmissionGuard } from './v2-emission.ts'
 import type { FlowReason, FlowState } from './vocabulary.ts'
 import { getFlowWorktree } from './worktree-context.ts'
 
-// AIDEV-NOTE: PMR-H1GA — the loop's DI contract (FlowLoopDeps +
-// FlowStartInput) lives in flow/loop-deps.ts (PMR-H1GA split); re-exported
+// AIDEV-NOTE: PMR-H1GA — the loop's DI contracts (FlowLoopDeps,
+// FlowLoopState, FlowStartInput) live in flow/loop-deps.ts; the public two
+// are re-exported
 // here so index.ts and every loop test harness keep resolving the types from
 // flow/loop.ts unchanged.
 export type { FlowLoopDeps, FlowStartInput } from './loop-deps.ts'
