@@ -103,6 +103,37 @@ export interface EffectDeclarationRecord {
   at: string
 }
 
+// AIDEV-NOTE: PMR-5NZB — sanctioned integration steps between a
+// human-reviewed HEAD and the current HEAD: 'rebase' (flow_land's declared
+// rebase onto moved main) or 'continuation' (the green suite link recorded
+// after conflict resolution / a red-suite fix on the same chain).
+export type IntegrationLink = 'rebase' | 'continuation'
+
+const INTEGRATION_LINKS: readonly IntegrationLink[] = ['rebase', 'continuation']
+
+/**
+ * AIDEV-NOTE: PMR-5NZB — integration receipt: one per sanctioned integration
+ * step. JOURNAL-ONLY evidence for the gate-blocking approvalLineage walk
+ * (flow/approval-lineage.ts) — the projection never models it. All SHAs are
+ * full 40-hex (isFullSha); every link on one chain carries the SAME
+ * reviewedHead (the code_review-passed root); `attempt` is the 1-based
+ * integration-cycle counter. Written ONLY through the strict
+ * recordIntegrationReceipt below — never through the best-effort
+ * ReceiptJournal.
+ */
+export interface IntegrationReceiptEvent {
+  kind: 'integration-receipt'
+  at: string
+  ref: string
+  link: IntegrationLink
+  /** The human-reviewed HEAD this chain roots at — identical on every link. */
+  reviewedHead: string
+  fromHead: string
+  toHead: string
+  suiteOk: boolean
+  attempt: number
+}
+
 export type FlowRunEvent =
   | {
       kind: 'run-start'
@@ -389,6 +420,7 @@ export type FlowRunEvent =
       recipe: string[]
       headSha?: string
     }
+  | IntegrationReceiptEvent
 
 /**
  * AIDEV-NOTE: PMR-C998 — event kinds that are journaled but never projected.
@@ -400,7 +432,11 @@ export type FlowRunEvent =
  * append-only boundary evidence (phase 3 derives the step gauges by scanning
  * the journal windows, the projection never models in-flight steps). The
  * sibling v2 kind 'state-change' is deliberately NOT here: it is projected
- * last-wins into FlowRunState.currentState.
+ * last-wins into FlowRunState.currentState. PMR-5NZB:
+ * 'integration-receipt' joined for the same reason — the approvalLineage
+ * walk reads the raw journal, and without membership the
+ * unchanged-projection shortcut below would silently DROP the line (the
+ * shipped 'main-session' bug pattern).
  */
 type JournalOnlyKind =
   | 'main-session'
@@ -408,6 +444,7 @@ type JournalOnlyKind =
   | 'step-output'
   | 'step-start'
   | 'step-stop'
+  | 'integration-receipt'
 
 export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
   const kinds: JournalOnlyKind[] = [
@@ -416,6 +453,7 @@ export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
     'step-output',
     'step-start',
     'step-stop',
+    'integration-receipt',
   ]
   return kinds.some((k) => k === event.kind)
 }
@@ -1262,6 +1300,80 @@ export async function recordRunEvent(
   }
   await io.appendFile(journalPath, `${JSON.stringify(event)}\n`)
   await io.writeFile(statePath, `${JSON.stringify(next, null, 2)}\n`)
+}
+
+/**
+ * AIDEV-NOTE: PMR-5NZB — shape guard for integration receipts. The journal
+ * parses leniently everywhere (readRunEvents casts), but the approvalLineage
+ * walk is gate-blocking and fail-closed: an event that fails this guard is
+ * NOT a link — the chain simply cannot pass through it. Enforces the closed
+ * link vocabulary, full 40-hex SHAs (isFullSha — short SHAs make the echo
+ * compare ambiguous), boolean suiteOk, and a 1-based integer attempt.
+ */
+export function isIntegrationReceiptEvent(
+  value: unknown,
+): value is IntegrationReceiptEvent {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  if (v.kind !== 'integration-receipt') return false
+  if (typeof v.at !== 'string') return false
+  if (typeof v.ref !== 'string') return false
+  if (!INTEGRATION_LINKS.includes(v.link as IntegrationLink)) return false
+  if (typeof v.reviewedHead !== 'string' || !isFullSha(v.reviewedHead))
+    return false
+  if (typeof v.fromHead !== 'string' || !isFullSha(v.fromHead)) return false
+  if (typeof v.toHead !== 'string' || !isFullSha(v.toHead)) return false
+  if (typeof v.suiteOk !== 'boolean') return false
+  if (
+    typeof v.attempt !== 'number' ||
+    !Number.isInteger(v.attempt) ||
+    v.attempt < 1
+  )
+    return false
+  return true
+}
+
+/**
+ * AIDEV-NOTE: PMR-5NZB — STRICT integration-receipt recorder: the
+ * fail-closed twin of the best-effort ReceiptJournal.record (which swallows
+ * io errors so journal failures never block a gate transition). The
+ * deliberate split mirrors createEffectJournal's strictness: approval
+ * lineage is gate-BLOCKING evidence, so a silently dropped receipt would
+ * later read as an unexplainable refusal. Malformed events are rejected
+ * BEFORE journaling (never journal a line the guard would disown), an
+ * invalid ref refuses (the append would silently no-op — fail-open),
+ * journal-only O_APPEND (daemon-safe; readers use readRunEvents), and
+ * mkdir/append errors PROPAGATE to the caller.
+ */
+export async function recordIntegrationReceipt(
+  agentDir: string,
+  event: IntegrationReceiptEvent,
+  io: {
+    appendFile: (p: string, data: string) => Promise<void>
+    mkdir: (dir: string, recursive: true) => Promise<void>
+  } = {
+    appendFile: async (p, data) => {
+      await fs.appendFile(p, data, 'utf8')
+    },
+    mkdir: async (dir, recursive) => {
+      await fs.mkdir(dir, { recursive })
+    },
+  },
+): Promise<void> {
+  if (!isIntegrationReceiptEvent(event)) {
+    throw new Error(
+      'integration receipt refused (fail-closed): event failed the shape guard — SHAs must be full 40-hex, link must be rebase|continuation, attempt an integer >= 1',
+    )
+  }
+  const statePath = runStatePath(agentDir, event.ref)
+  if (statePath === null) {
+    throw new Error(
+      `integration receipt refused (fail-closed): invalid run ref "${event.ref}"`,
+    )
+  }
+  const journalPath = journalPathFor(statePath)
+  await io.mkdir(path.dirname(journalPath), true)
+  await io.appendFile(journalPath, `${JSON.stringify(event)}\n`)
 }
 
 /**

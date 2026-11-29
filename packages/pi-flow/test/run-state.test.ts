@@ -10,8 +10,12 @@ import {
   type EffectKind,
   effectDeclarationId,
   type FlowRunEvent,
+  type IntegrationReceiptEvent,
   isFlowRunState,
+  isIntegrationReceiptEvent,
   projectRunState,
+  readRunEvents,
+  recordIntegrationReceipt,
   recordRunEvent,
   runFileName,
   runStatePath,
@@ -1628,4 +1632,143 @@ test('recordRunEvent: owner-session reaches the projection (not journal-only)', 
   const journal = files.get('/agent/pi-flow/runs/PMR-OWNER.journal.jsonl')
   assert.ok(journal)
   assert.equal(journal.split('\n').filter(Boolean).length, 2)
+})
+
+// --- integration receipts (PMR-5NZB 2.1) ---
+
+const INTEGRATION_ROOT = 'a'.repeat(40)
+const INTEGRATION_HEAD = 'b'.repeat(40)
+
+function integrationReceipt(
+  overrides: Partial<IntegrationReceiptEvent> = {},
+): IntegrationReceiptEvent {
+  return {
+    kind: 'integration-receipt',
+    at: '2026-11-29T00:00:00Z',
+    ref: 'PMR-1',
+    link: 'rebase',
+    reviewedHead: INTEGRATION_ROOT,
+    fromHead: INTEGRATION_ROOT,
+    toHead: INTEGRATION_HEAD,
+    suiteOk: true,
+    attempt: 1,
+    ...overrides,
+  }
+}
+
+test('isIntegrationReceiptEvent: accepts a well-formed receipt', () => {
+  assert.equal(isIntegrationReceiptEvent(integrationReceipt()), true)
+  assert.equal(
+    isIntegrationReceiptEvent(integrationReceipt({ link: 'continuation' })),
+    true,
+  )
+})
+
+test('isIntegrationReceiptEvent: rejects malformed shapes', () => {
+  const invalid: unknown[] = [
+    null,
+    'integration-receipt',
+    integrationReceipt({ at: 42 as unknown as string }),
+    integrationReceipt({ link: 'merge' as IntegrationReceiptEvent['link'] }),
+    integrationReceipt({ reviewedHead: 'abc123' }),
+    integrationReceipt({ fromHead: 'B'.repeat(40) }),
+    integrationReceipt({ toHead: `${'b'.repeat(39)} ` }),
+    integrationReceipt({ suiteOk: 'yes' as unknown as boolean }),
+    integrationReceipt({ attempt: 0 }),
+    integrationReceipt({ attempt: 1.5 }),
+    { ...integrationReceipt(), kind: 'command-receipt' },
+  ]
+  for (const value of invalid) {
+    assert.equal(
+      isIntegrationReceiptEvent(value),
+      false,
+      `expected reject: ${JSON.stringify(value)}`,
+    )
+  }
+})
+
+test('recordIntegrationReceipt: appends a journal-only line readable via readRunEvents', async () => {
+  const files: MemFiles = new Map()
+  const io = fakeIo(files)
+  await recordIntegrationReceipt('/agent', integrationReceipt(), io)
+  const journal = files.get('/agent/pi-flow/runs/PMR-1.journal.jsonl')
+  assert.ok(journal)
+  const lines = journal.split('\n').filter(Boolean)
+  assert.equal(lines.length, 1)
+  const parsed = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>
+  assert.equal(parsed.kind, 'integration-receipt')
+  assert.equal(parsed.toHead, INTEGRATION_HEAD)
+  // journal-only: the projection file is never written by the strict recorder
+  assert.equal(files.has('/agent/pi-flow/runs/PMR-1.json'), false)
+  const events = await readRunEvents('/agent', 'PMR-1', io)
+  assert.ok(events)
+  assert.equal(events.length, 1)
+  assert.equal(events[0]?.kind, 'integration-receipt')
+})
+
+test('recordIntegrationReceipt: write errors PROPAGATE (strict — never a silent pass)', async () => {
+  const boomIo = {
+    appendFile: async () => {
+      throw new Error('boom')
+    },
+    mkdir: async () => {},
+  }
+  await assert.rejects(
+    recordIntegrationReceipt('/agent', integrationReceipt(), boomIo),
+    /boom/,
+  )
+  const mkdirBoomIo = {
+    appendFile: async () => {},
+    mkdir: async () => {
+      throw new Error('mkdir boom')
+    },
+  }
+  await assert.rejects(
+    recordIntegrationReceipt('/agent', integrationReceipt(), mkdirBoomIo),
+    /mkdir boom/,
+  )
+})
+
+test('recordIntegrationReceipt: a malformed event is refused before journaling', async () => {
+  const files: MemFiles = new Map()
+  await assert.rejects(
+    recordIntegrationReceipt(
+      '/agent',
+      integrationReceipt({ toHead: 'abc123' }),
+      fakeIo(files),
+    ),
+    /fail-closed/,
+  )
+  assert.equal(files.size, 0)
+})
+
+test('recordIntegrationReceipt: an invalid ref is refused (fail-closed)', async () => {
+  const files: MemFiles = new Map()
+  await assert.rejects(
+    recordIntegrationReceipt(
+      '/agent',
+      integrationReceipt({ ref: 'bad/ref' }),
+      fakeIo(files),
+    ),
+    /fail-closed/,
+  )
+  assert.equal(files.size, 0)
+})
+
+test('readRunEvents: a missing journal is null (ISC-A-5 — refuse, never a silent pass)', async () => {
+  const events = await readRunEvents('/agent', 'PMR-1', fakeIo(new Map()))
+  assert.equal(events, null)
+})
+
+test('readRunEvents: torn lines are skipped, valid integration receipts survive', async () => {
+  const files: MemFiles = new Map()
+  const line = JSON.stringify(integrationReceipt())
+  files.set(
+    '/agent/pi-flow/runs/PMR-1.journal.jsonl',
+    `{"kind":"integration-receipt","torn\n${line}\n`,
+  )
+  const events = await readRunEvents('/agent', 'PMR-1', fakeIo(files))
+  assert.ok(events)
+  assert.equal(events.length, 1)
+  assert.equal(events[0]?.kind, 'integration-receipt')
 })

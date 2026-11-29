@@ -45,6 +45,7 @@
     "flow/ask-emitter.ts",
     "flow/live-wait.ts",
     "flow/agent-role.ts",
+    "flow/approval-lineage.ts",
     "flow/attribution.ts",
     "flow/aven-resolve-exec.ts",
     "flow/aven-resolve.ts",
