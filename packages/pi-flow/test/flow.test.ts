@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
@@ -24,6 +25,11 @@ import {
   resumeSeedFromEvents,
   runInputRecord,
 } from '../flow/resume.ts'
+import {
+  getActiveFlowRef,
+  getFlowWorktree,
+  restoreFlowBinding,
+} from '../flow/worktree-context.ts'
 import { resolveRepoRoot } from '../herdr/sync.ts'
 import flowExtension, { setAvenSessionCwd } from '../index.ts'
 
@@ -1815,6 +1821,238 @@ test('flow handler: work-mode run-start timestamp predates the acli title lookup
         stampedAt <= lookup.enteredAt,
         `run-start.at must predate the acli call entirely (enteredAt=${lookup.enteredAt}, at=${String(runStart.at)})`,
       )
+    })
+  } finally {
+    writeFileSync(HANDLER_WORKTREE, '')
+    writeFileSync(HANDLER_LABELS, '')
+    rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+// --- /flow start/resume landing reconciliation (PMR-5THZ subtask 3.1) ---
+// The handler-level half of the landing guard: when the label-only nextPhase
+// mapping selects feedback in a personal non-yolo run, the handler reconciles
+// it through the SAME production isFlowBranchLanded closure the loop's
+// validate settle uses. That closure resolves the main checkout with REAL git
+// (defaultResolveMainRepo runs `git worktree list --porcelain` in the bound
+// worktree path) and probes ancestry through pi.exec — so these tests bind a
+// throwaway `git init` dir as the flow worktree and let the FlowExec override
+// answer the merge-base probe (exit 0 = merged, 1 = unmerged), mirroring
+// refIsAncestor's tri-state.
+
+/** FlowExec that answers the ancestry probe with the given exit code. */
+function landingExec(ancestryCode: number): FlowExec {
+  return async (command, args) => {
+    const argv = args.join(' ')
+    if (command === 'git' && argv.startsWith('merge-base --is-ancestor')) {
+      return { code: ancestryCode, stdout: '', stderr: '' }
+    }
+    return { code: 0, stdout: `${HANDLER_WS}\n`, stderr: '' }
+  }
+}
+
+// Binds a real (throwaway) git repo as the flow worktree for ref and returns
+// a restore function: defaultResolveMainRepo's real `git worktree list`
+// succeeds there, while the ancestry probe itself is routed by landingExec.
+function bindLandingWorktree(ref: string): () => void {
+  const previousRef = getActiveFlowRef()
+  const previousWorktree = getFlowWorktree()
+  const wtDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-landing-wt-'))
+  execFileSync('git', ['init', '-q', wtDir])
+  restoreFlowBinding({
+    ref,
+    worktree: { ref, path: wtDir, branch: 'feat/landing-guard' },
+  })
+  return () => {
+    restoreFlowBinding({ ref: previousRef, worktree: previousWorktree })
+    rmSync(wtDir, { recursive: true, force: true })
+  }
+}
+
+test('flow handler: PMR-5THZ resume with review-passed + unmerged branch re-enters at validate, never feedback (ISC-4)', async () => {
+  const ref = 'PMR-LANDUNM'
+  // planned+active+review-passed IS the projected feedback run: nextPhase
+  // maps it to feedback, and the guard must reconcile it back to validate.
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  const restore = bindLandingWorktree(ref)
+  try {
+    await withHandlerEnv(async () => {
+      const { handler, sent } = captureFlowCommand(landingExec(1))
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(ref, flowCtx(notifications))
+      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
+      assert.match(sent[0], /^Validate phase \(PIV flow\)\. Mode: personal\./)
+      assert.ok(
+        !sent.some((message) => message.startsWith('Feedback phase')),
+        'the feedback prompt must never be sent on an unmerged branch',
+      )
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.level === 'info' &&
+            n.message.includes(
+              'branch not yet merged into main — re-entering validation/landing continuation',
+            ),
+        ),
+        'expected the landing-continuation info notify',
+      )
+      assert.ok(
+        !notifications.some(
+          (n) => n.level === 'warning' && n.message.includes('landing'),
+        ),
+        'a healthy-but-unmerged probe is a continuation, never an abort',
+      )
+      // The run DID start (at validate): run-start is journaled and the
+      // loop's phase-start lands on validate.
+      assert.ok(journalEvents(ref).some((event) => event.kind === 'run-start'))
+      await drainUntil(() =>
+        journalEvents(ref).some(
+          (event) => event.kind === 'phase-start' && event.phase === 'validate',
+        ),
+      )
+    })
+  } finally {
+    restore()
+    writeFileSync(HANDLER_LABELS, '')
+  }
+})
+
+test('flow handler: PMR-5THZ resume with review-passed + merged branch starts at feedback (unchanged)', async () => {
+  const ref = 'PMR-LANDMRG'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  const restore = bindLandingWorktree(ref)
+  try {
+    await withHandlerEnv(async () => {
+      const { handler, sent } = captureFlowCommand(landingExec(0))
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(ref, flowCtx(notifications))
+      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
+      assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: personal\./)
+      assert.ok(
+        !notifications.some((n) => n.message.includes('landing')),
+        'a merged branch starts at feedback with no landing notify',
+      )
+      await drainUntil(() =>
+        journalEvents(ref).some(
+          (event) => event.kind === 'phase-start' && event.phase === 'feedback',
+        ),
+      )
+    })
+  } finally {
+    restore()
+    writeFileSync(HANDLER_LABELS, '')
+  }
+})
+
+test('flow handler: PMR-5THZ landing proof failure aborts with a warning BEFORE run-start is journaled (ISC-6)', async () => {
+  const ref = 'PMR-LANDERR'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  // No flow worktree bound: the production closure fails closed
+  // ({ok:false}) — the guard-error leg of the reconciliation.
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(ref, flowCtx(notifications))
+    assert.equal(sent.length, 0, 'no phase prompt may be sent on abort')
+    const abort = notifications.find(
+      (n) => n.level === 'warning' && n.message.includes('landing'),
+    )
+    assert.ok(abort, 'expected a landing abort warning')
+    assert.match(abort.message, /fail-closed/)
+    assert.match(abort.message, new RegExp(`rerun /flow ${ref}`))
+    assert.ok(
+      !existsSync(journalPath(HANDLER_AGENT_DIR, ref)),
+      'the abort must happen BEFORE the run-start event is journaled',
+    )
+  })
+  writeFileSync(HANDLER_LABELS, '')
+})
+
+test('flow handler: PMR-5THZ personal yolo resume skips the landing gate (starts at feedback, no probe)', async () => {
+  const ref = 'PMR-LANDYOL'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  // No worktree bound: if the gate wrongly applied, the run would abort.
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(`${ref} --yolo`, flowCtx(notifications))
+    assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
+    assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: personal\./)
+    assert.ok(
+      !notifications.some(
+        (n) => n.level === 'warning' && n.message.includes('landing'),
+      ),
+      'yolo must bypass the landing gate entirely',
+    )
+    assert.ok(journalEvents(ref).some((event) => event.kind === 'run-start'))
+  })
+  writeFileSync(HANDLER_LABELS, '')
+})
+
+test('flow handler: PMR-5THZ work-mode resume with review-passed skips the landing gate (starts at feedback)', async () => {
+  const ref = 'PMR-LANDWRK'
+  const ws = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-handler-work-'))
+  mkdirSync(path.join(ws, '.pi', 'pi-flow'), { recursive: true })
+  // workRoots = the session toplevel the git stub reports, so resolveMode
+  // returns 'work'; runServer stays off so no daemon is spawned by the run.
+  writeFileSync(
+    path.join(ws, '.pi', 'pi-flow', 'config.json'),
+    JSON.stringify({ workRoots: [ws], runServer: { enabled: false } }),
+  )
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  // No worktree bound: if the gate wrongly applied, the run would abort.
+  restoreFlowBinding({ ref: null, worktree: null })
+  const exec: FlowExec = async (command, args) => {
+    const argv = args.join(' ')
+    if (command === 'git' && argv === 'rev-parse --show-toplevel') {
+      return { code: 0, stdout: `${ws}\n`, stderr: '' }
+    }
+    if (command === 'acli') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          fields: {
+            summary: 'Landing gate work-mode skip',
+            issuetype: { name: 'Story' },
+          },
+        }),
+        stderr: '',
+      }
+    }
+    return { code: 0, stdout: '', stderr: '' }
+  }
+  try {
+    await withHandlerEnv(async () => {
+      setAvenSessionCwd(ws)
+      const { handler, sent } = captureFlowCommand(exec)
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(ref, {
+        cwd: ws,
+        hasUI: true,
+        ui: {
+          notify: (message: string, level: string) =>
+            notifications.push({ message, level }),
+        },
+      })
+      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
+      assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: work\./)
+      assert.ok(
+        !notifications.some(
+          (n) => n.level === 'warning' && n.message.includes('landing'),
+        ),
+        'work mode must bypass the landing gate entirely',
+      )
+      const runStart = journalEvents(ref).find(
+        (event) => event.kind === 'run-start',
+      )
+      assert.equal(runStart?.mode, 'work', 'the pin must exercise work mode')
     })
   } finally {
     writeFileSync(HANDLER_WORKTREE, '')

@@ -101,6 +101,11 @@ import {
 } from './flow/label-gate.ts'
 import { landingIntercept } from './flow/land-gate.ts'
 import {
+  type LandingProof,
+  landingGateApplies,
+  reconcileStartPhase,
+} from './flow/landing-guard.ts'
+import {
   createFlowLoop,
   type FlowLoop,
   resumePlanApprovalOpenFromEvents,
@@ -209,7 +214,7 @@ import {
   type EventWriter,
 } from './server/writer.ts'
 import type { Exec } from './shared/diff-base.ts'
-import { refIsAncestor } from './shared/flow-base.ts'
+import { type AncestryResult, refIsAncestor } from './shared/flow-base.ts'
 import sonarqubeExtension from './sonarqube/sonarqube.ts'
 import { registerSpecCommands } from './spec-review/commands.ts'
 import { registerOpenInPane } from './spec-review/open-in-pane.ts'
@@ -1068,6 +1073,45 @@ export default function (
       .then(() => journal(event))
       .catch(() => undefined)
   }
+  // AIDEV-NOTE: PMR-5THZ — production landing proof for the personal
+  // merge-main validate→feedback gate, shared by BOTH guarded call sites:
+  // the loop's validate settle (flow/loop-settle.ts, via the dep below) and
+  // the /flow start/resume reconciliation (the registerCommand('flow')
+  // handler). The branch comes STRICTLY from the ref-matched bound flow
+  // worktree — no silent rev-parse fallback, which could feed the gate a
+  // possibly-wrong branch. The main checkout is resolved with the land.ts
+  // porcelain parsing (defaultResolveMainRepo — no third parser) and the
+  // probe is the shared refIsAncestor tri-state (shared/flow-base.ts)
+  // against the literal 'main' descendant (the worktree/index.ts cleanup
+  // precedent). Every failure leg returns {ok:false} so both call sites
+  // fail closed (landing_check_failed halt in the loop, pre-run-start
+  // abort in the handler) instead of advancing on a guess.
+  const isFlowBranchLanded = async (ref: string): Promise<AncestryResult> => {
+    const wt = getFlowWorktree()
+    if (wt === null) {
+      return {
+        ok: false,
+        reason:
+          'no flow worktree is bound — cannot tell which branch to prove merged',
+      }
+    }
+    if (wt.ref !== ref) {
+      return {
+        ok: false,
+        reason: `the bound flow worktree belongs to ${wt.ref}, not ${ref} — refusing to prove ancestry for a foreign branch`,
+      }
+    }
+    const mainRepo = await defaultResolveMainRepo()
+    if (mainRepo === null) {
+      return {
+        ok: false,
+        reason:
+          'cannot resolve the main checkout (git worktree list --porcelain failed or returned no worktree)',
+      }
+    }
+    const exec: Exec = (cmd, args, options) => pi.exec(cmd, args, options)
+    return refIsAncestor(exec, mainRepo, wt.branch, 'main')
+  }
   const loop = createFlowLoop({
     getSessionFile: () => mainSessionFile,
     onRunEnd: (ref) => {
@@ -1099,43 +1143,10 @@ export default function (
     // completion gate through this dep (load-bearing: the loop halts
     // label_reset_failed when it is absent or fails).
     removeAvenLabel: (ref, label) => removeAvenLabel(ref, label),
-    // AIDEV-NOTE: PMR-5THZ — production landing proof for the personal
-    // merge-main validate→feedback gate (flow/loop-settle.ts; the /flow
-    // start/resume reconciliation reuses the same closure). The branch comes
-    // STRICTLY from the ref-matched bound flow worktree — no silent
-    // rev-parse fallback, which could feed the gate a possibly-wrong branch.
-    // The main checkout is resolved with the land.ts porcelain parsing
-    // (defaultResolveMainRepo — no third parser) and the probe is the
-    // shared refIsAncestor tri-state (shared/flow-base.ts) against the
-    // literal 'main' descendant (the worktree/index.ts cleanup precedent).
-    // Every failure leg returns {ok:false} so the loop halts fail-closed
-    // with landing_check_failed instead of advancing on a guess.
-    isFlowBranchLanded: async (ref) => {
-      const wt = getFlowWorktree()
-      if (wt === null) {
-        return {
-          ok: false,
-          reason:
-            'no flow worktree is bound — cannot tell which branch to prove merged',
-        }
-      }
-      if (wt.ref !== ref) {
-        return {
-          ok: false,
-          reason: `the bound flow worktree belongs to ${wt.ref}, not ${ref} — refusing to prove ancestry for a foreign branch`,
-        }
-      }
-      const mainRepo = await defaultResolveMainRepo()
-      if (mainRepo === null) {
-        return {
-          ok: false,
-          reason:
-            'cannot resolve the main checkout (git worktree list --porcelain failed or returned no worktree)',
-        }
-      }
-      const exec: Exec = (cmd, args, options) => pi.exec(cmd, args, options)
-      return refIsAncestor(exec, mainRepo, wt.branch, 'main')
-    },
+    // AIDEV-NOTE: PMR-5THZ — the shared production closure defined above
+    // createFlowLoop; the /flow start/resume reconciliation calls the SAME
+    // function so both call sites probe ancestry identically.
+    isFlowBranchLanded,
     readPlanState: (ref) => readPlanState(ref),
     hasFreshBlockers: (ref, since) => readFreshBlockers(ref, since),
     avenNote: (ref, text) => writeAvenNote(ref, text),
@@ -2570,6 +2581,91 @@ export default function (
         )
         return
       }
+      // AIDEV-NOTE: PMR-XTQQ phase 2 — resume seeding. The journal tail's
+      // latest loop-state restores the blocker-retry budget and the validate
+      // blockers-note cutoff exactly; the journaled run-input scalars win
+      // over a fresh rebuild ONLY while their gitRoot still exists (else the
+      // fresh commandPhaseInput result is used). Phase position is never
+      // seeded — aven labels re-derive it via nextPhase above.
+      // PMR-ZV9Y 2.1: the SAME tail seeds the guarded v2 emission state and
+      // the plan.spec-approval pairing flag, so a restart does not re-emit the
+      // last state-change the prior process journaled (no running→running
+      // spam across /flow re-entry) and a paused-for-approval restart still
+      // closes the step it opened.
+      // PMR-5THZ: this whole block (seed read + prompt-input/yolo resolution)
+      // is HOISTED from below the run-start journal so the landing
+      // reconciliation right after it knows yolo BEFORE anything is
+      // journaled — behavior-neutral (a pure journal read plus the same
+      // commandPhaseInput/mergeSeedInput pipeline); the run-input journal
+      // and the startInput seed usages below consume the hoisted values
+      // unchanged.
+      const seedEvents = await readRunEvents(getAgentDir(), ref)
+      const seed = resumeSeedFromEvents(seedEvents, (p) => existsSync(p))
+      const seedV2State = resumeV2StateFromEvents(seedEvents)
+      const seedPlanApprovalOpen = resumePlanApprovalOpenFromEvents(seedEvents)
+      // AIDEV-NOTE (yolo plan 2.1/2.2, 6.1): thread --yolo BEFORE
+      // mergeSeedInput — the journaled seed wins for yolo (flag-less resume of
+      // a yolo run stays yolo; --yolo cannot upgrade a running non-yolo seed).
+      // Config yolo only fills a FRESH start: absent flag (false) || config.
+      let promptInput = {
+        ...(await commandPhaseInput(pi, {
+          mode,
+          ref,
+          cwd: ctx.cwd,
+        })),
+        yolo: parsed.yolo || config.yolo,
+      }
+      promptInput = mergeSeedInput(promptInput, seed)
+      const yolo = promptInput.yolo === true
+      promptInput = { ...promptInput, yolo }
+      // AIDEV-NOTE: PMR-5THZ — resume reconciliation at the /flow start
+      // site: the label-only nextPhase mapping is only the INPUT for the
+      // personal validate→feedback transition — labels alone never authorize
+      // feedback entry. When the landing gate applies (personal, non-yolo,
+      // mapped phase = feedback), a fresh git ancestry probe through the
+      // SAME production isFlowBranchLanded closure the loop's validate
+      // settle uses decides (pure decision: flow/landing-guard.ts):
+      // merged → feedback unchanged; git healthy but unmerged → re-enter at
+      // validate (the landing continuation); probe failure / dep throw →
+      // abort fail-closed BEFORE the run-start event is journaled
+      // (mirroring the readAvenSnapshot abort above). The probe runs ONLY
+      // when the gate applies, so work mode, yolo, done, and non-feedback
+      // mappings stay byte-identical (no extra git).
+      let landingProof: LandingProof | null = null
+      if (landingGateApplies({ next, mode, yolo })) {
+        try {
+          landingProof = await isFlowBranchLanded(ref)
+        } catch (error) {
+          landingProof = {
+            ok: false,
+            reason: error instanceof Error ? error.message : String(error),
+          }
+        }
+      }
+      const startDecision = reconcileStartPhase({
+        next,
+        mode,
+        yolo,
+        proof: landingProof,
+      })
+      if (startDecision.kind === 'abort') {
+        ctx.ui.notify(
+          `/flow ${ref}: ${startDecision.reason} — fix git/the bound flow worktree and rerun /flow ${ref}`,
+          'warning',
+        )
+        return
+      }
+      let startPhase = next.phase
+      if (
+        startDecision.kind === 'phase' &&
+        startDecision.phase !== next.phase
+      ) {
+        startPhase = startDecision.phase
+        ctx.ui.notify(
+          `/flow ${ref}: branch not yet merged into main — re-entering validation/landing continuation`,
+          'info',
+        )
+      }
       // AIDEV-NOTE: work/personal separation — the run is TRACKED by its Jira
       // key in work mode (typed Jira ID, else the epic's jira-ref metadata),
       // by the aven ref in personal mode. `ref` (aven) still drives the
@@ -2643,36 +2739,11 @@ export default function (
         sessionFile: mainSessionFile,
         pid: process.pid,
       })
-      // AIDEV-NOTE: PMR-XTQQ phase 2 — resume seeding. The journal tail's
-      // latest loop-state restores the blocker-retry budget and the validate
-      // blockers-note cutoff exactly; the journaled run-input scalars win
-      // over a fresh rebuild ONLY while their gitRoot still exists (else the
-      // fresh commandPhaseInput result is used). Phase position is never
-      // seeded — aven labels re-derive it via nextPhase above.
-      // PMR-ZV9Y 2.1: the SAME tail seeds the guarded v2 emission state and
-      // the plan.spec-approval pairing flag, so a restart does not re-emit the
-      // last state-change the prior process journaled (no running→running
-      // spam across /flow re-entry) and a paused-for-approval restart still
-      // closes the step it opened.
-      const seedEvents = await readRunEvents(getAgentDir(), ref)
-      const seed = resumeSeedFromEvents(seedEvents, (p) => existsSync(p))
-      const seedV2State = resumeV2StateFromEvents(seedEvents)
-      const seedPlanApprovalOpen = resumePlanApprovalOpenFromEvents(seedEvents)
-      // AIDEV-NOTE (yolo plan 2.1/2.2, 6.1): thread --yolo BEFORE
-      // mergeSeedInput — the journaled seed wins for yolo (flag-less resume of
-      // a yolo run stays yolo; --yolo cannot upgrade a running non-yolo seed).
-      // Config yolo only fills a FRESH start: absent flag (false) || config.
-      let promptInput = {
-        ...(await commandPhaseInput(pi, {
-          mode,
-          ref,
-          cwd: ctx.cwd,
-        })),
-        yolo: parsed.yolo || config.yolo,
-      }
-      promptInput = mergeSeedInput(promptInput, seed)
-      const yolo = promptInput.yolo === true
-      promptInput = { ...promptInput, yolo }
+      // AIDEV-NOTE: PMR-5THZ — the resume seeding + prompt-input/yolo
+      // resolution that used to live here is HOISTED above the landing
+      // reconciliation (before the run-start journal); the run-input
+      // journal below and the startInput seed usages keep consuming the
+      // hoisted seed/promptInput/yolo unchanged.
       // AIDEV-NOTE: serializable prompt-input subset; closures
       // (findTicketRef, ...) are rebuilt per invocation, never journaled.
       // mergeSeedInput (override rule) and runInputRecord (journaled shape)
@@ -2687,7 +2758,9 @@ export default function (
       const startInput: Parameters<typeof loop.start>[0] = {
         ref,
         trackRef,
-        phase: next.phase,
+        // PMR-5THZ — the landing-reconciled phase (=== next.phase unless the
+        // guard re-entered validate on an unmerged branch).
+        phase: startPhase,
         promptInput,
         yolo,
       }

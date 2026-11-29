@@ -7,6 +7,12 @@
 // Lifecycle is PIV (PMR-Z2K7): plan -> implement -> validate -> feedback.
 // Research is no longer a lifecycle phase — the /brainstorm command
 // (renamed from /research, PMR-H7RW) still exists outside the gates.
+// AIDEV-NOTE: PMR-5THZ — labels remain the run state for phase ORDERING,
+// but the personal validate->feedback transition additionally requires the
+// landing guard at the call sites (the loop's validate settle in
+// flow/loop-settle.ts and the /flow start/resume reconciliation in
+// index.ts, both reconciling through flow/landing-guard.ts): labels alone
+// never authorize feedback entry — a fresh git ancestry proof does.
 
 import { MODE_PROFILE } from '../mode-profile.ts'
 import type { WorkMode } from '../work-mode.ts'
