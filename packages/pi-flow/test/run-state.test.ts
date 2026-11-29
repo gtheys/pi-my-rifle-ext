@@ -387,12 +387,24 @@ test('applyEvent: command-receipt appends to receipts', () => {
   })
 })
 
-test('applyEvent: command-receipt is idempotent by (command, target)', () => {
+test('applyEvent: command-receipt is idempotent by (command, target, headSha)', () => {
   let state = applyEvent(null, receiptRun)
-  state = applyEvent(state, receiptEvent('t1', 'pr'))
-  const same = applyEvent(state, receiptEvent('t2', 'pr'))
-  assert.equal(same, state)
-  const differentTarget = applyEvent(state, receiptEvent('t3', 'merge-main'))
+  state = applyEvent(state, receiptEvent('t1', 'pr', 'shaA'))
+  // same head → identical state object
+  assert.equal(applyEvent(state, receiptEvent('t2', 'pr', 'shaA')), state)
+  // both unpinned → identical state object (pre-TX2Y behavior)
+  const unpinned = applyEvent(
+    applyEvent(null, receiptRun),
+    receiptEvent('t1', 'pr'),
+  )
+  assert.equal(applyEvent(unpinned, receiptEvent('t2', 'pr')), unpinned)
+  // new head → appended
+  const rePassed = applyEvent(state, receiptEvent('t3', 'pr', 'shaB'))
+  assert.equal(rePassed.receipts?.length, 2)
+  const differentTarget = applyEvent(
+    state,
+    receiptEvent('t4', 'merge-main', 'shaA'),
+  )
   assert.equal(differentTarget.receipts?.length, 2)
 })
 
@@ -406,9 +418,48 @@ test('recordRunEvent: duplicate receipt appends no second journal line', async (
   assert.equal(journal.split('\n').filter(Boolean).length, 2)
 })
 
+test('recordRunEvent: re-pass at a new head appends the second journal line; a same-head re-pass does not', async () => {
+  const files: MemFiles = new Map()
+  await recordRunEvent('/agent', receiptRun, fakeIo(files))
+  await recordRunEvent(
+    '/agent',
+    receiptEvent('t1', 'pr', 'shaA'),
+    fakeIo(files),
+  )
+  await recordRunEvent(
+    '/agent',
+    receiptEvent('t2', 'pr', 'shaB'),
+    fakeIo(files),
+  )
+  await recordRunEvent(
+    '/agent',
+    receiptEvent('t3', 'pr', 'shaB'),
+    fakeIo(files),
+  )
+  const journal = files.get('/agent/pi-flow/runs/PMR-1.journal.jsonl')
+  assert.ok(journal)
+  const lines = journal.split('\n').filter(Boolean)
+  assert.equal(
+    lines.length,
+    3,
+    'run-start + two head-pinned receipts; the same-head re-pass appends nothing',
+  )
+  const state = JSON.parse(files.get('/agent/pi-flow/runs/PMR-1.json') ?? '{}')
+  assert.equal(state.receipts?.length, 2)
+})
+
 test('projectRunState: replays command-receipt journal into receipts', () => {
   const state = projectRunState([receiptRun, receiptEvent('t1', 'pr')])
   assert.equal(state?.receipts?.length, 1)
+})
+
+test('projectRunState: journal replay carries BOTH head-pinned receipts', () => {
+  const state = projectRunState([
+    receiptRun,
+    receiptEvent('t1', 'pr', 'shaA'),
+    receiptEvent('t2', 'pr', 'shaB'),
+  ])
+  assert.equal(state?.receipts?.length, 2)
 })
 
 test('isFlowRunState: absent receipts stays valid, malformed receipts rejected', () => {
@@ -459,6 +510,29 @@ test('createReceiptJournal: record appends journal line and mutates projection',
     files.get('/agent/pi-flow/runs/PMR-1.json') ?? '{}',
   )
   assert.equal(projection.receipts?.length, 1)
+})
+
+test('createReceiptJournal (no writer): two different-head records both reach the journal', async () => {
+  const files: MemFiles = new Map()
+  const receipts = createReceiptJournal('/agent', fakeIo(files))
+  await recordRunEvent('/agent', receiptRun, fakeIo(files))
+  await receipts.record({
+    ref: 'PMR-1',
+    command: 'flow_land',
+    target: 'pr',
+    headSha: 'shaA',
+  })
+  await receipts.record({
+    ref: 'PMR-1',
+    command: 'flow_land',
+    target: 'pr',
+    headSha: 'shaB',
+  })
+  const journal = files.get('/agent/pi-flow/runs/PMR-1.journal.jsonl') ?? ''
+  assert.equal(
+    journal.split('\n').filter((l) => l.includes('command-receipt')).length,
+    2,
+  )
 })
 
 test('createReceiptJournal: receipts for refs without run state never dedupe (PMR-FA3D degradation, fail-safe)', async () => {
