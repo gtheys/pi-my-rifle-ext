@@ -15,7 +15,8 @@
 //
 // "PARKED" DEFINITION: the latest journal `loop-state` snapshot has
 // awaitingOutcome=true AND status='running'. Paused snapshots carry
-// awaitingOutcome=false and are NOT parked (see flow/loop.ts journaling).
+// awaitingOutcome=false and are NOT parked (see flow/loop-settle.ts
+// journaling).
 // A stale leftover record (daemon died, run later paused/finished) fails
 // verify and is renamed away with dropped:true — it can never be injected.
 //

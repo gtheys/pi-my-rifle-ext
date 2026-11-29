@@ -49,7 +49,7 @@ timestamp) plus the writing process's `pid`, but it is a **projected** event, no
 last-wins into `state.owner` (`{sessionFile, pid, at}`) and deliberately does **not** bump `updatedAt` — an owner
 refresh is a liveness stamp, not run activity, and must not make a parked run look freshly updated to the sweep or the
 widget. Write sites: `/flow <ref>` start (right after `run-start`, `index.ts`) and a refresh on **every** phase prompt
-(`sendPhasePrompt`, `flow/loop.ts`, next to the `main-session` write). `sessionFile` is nullable — a headless or
+(`sendPhasePrompt`, `flow/loop-settle.ts`, next to the `main-session` write). `sessionFile` is nullable — a headless or
 server-driven run has no session file — so `pid` is the liveness carrier; the resume picker probes it with
 `process.kill(pid, 0)` (display hint only, never a gate). Consumers that read the journal tail must go through
 `readRunEvents` + `projectRunState` (the picker path), because journal-only kinds never reach the projection. A failed
@@ -112,7 +112,7 @@ in the board, NOT — see §6 gotcha):
 
 **Derived sub-set of the reason enum:** `SELF_CLOSING_HUMAN_WAITS` + `reasonOwnsExternalClose()` (PMR-422Q) —
 `code_review_pending` and `human_ask_pending`, the two reasons whose owning seam journals its own `running` close. It is
-not a label dimension and no dashboard or metric reads it (`flow/loop.ts` is the only consumer); it is the set that
+not a label dimension and no dashboard or metric reads it (`flow/v2-emission.ts` is the only consumer); it is the set that
 arms the loop's live-wait hold, and since PMR-422Q that hold is a **renewing lease** (`flow/live-wait.ts`: arming
 stamps a `LIVE_WAIT_LEASE_SECONDS` deadline, the owning seam heartbeats it through `loop.renewLiveWaitLease`, and a
 wait that stops beating releases itself within the window) — so "guaranteed release" means the owning seam's close OR
@@ -187,7 +187,7 @@ session has. See §8.
 
 | Site | Emits | Seam |
 | --- | --- | --- |
-| `flow/loop.ts` guarded `emitStateChange` (snapshot choke point, subagent-in-flight branch, every halt site, done, spec-approval pause) | `state-change`, plus `step-start`/`step-stop` for `plan.spec-approval` | `deps.journal`/`deps.journalV2` → `index.ts` `journalSerial` → `writer.record` (wrapped) |
+| `flow/v2-emission.ts` guarded `emitStateChange` (snapshot choke point, subagent-in-flight branch, every halt site, done, spec-approval pause — call sites in `flow/loop-settle.ts` and `flow/loop.ts`) | `state-change`, plus `step-start`/`step-stop` for `plan.spec-approval` | `deps.journal`/`deps.journalV2` → `index.ts` `journalSerial` → `writer.record` (wrapped) |
 | `tools/code-review.ts` open/close review gate (`openReviewSteps` idempotent pairing) | ask → `state-change{waiting_human, code_review_pending}` + `step-start{validate.code-review}`; answer (pass OR fail) → `step-stop` + `state-change{running}` | tool's mode-aware `writer.record` (wrapped) |
 | `tools/run-attempt.ts` escalation outcome | `state-change{waiting_human, escalation}` (escalate only) | `deps.journalV2` → writer (wrapped) |
 | `tools/deviation.ts` `journalGateEvent` | pin → `step-start{validate.deviation}`, verdict → `step-stop`, rerun → `state-change{waiting_machine, deviation_gate_rerun}` | `journalGateEvent(event, writer)` → `writer.record` (wrapped) |
@@ -197,11 +197,11 @@ Two **audited, deliberately unrouted** fallbacks: `run-attempt.ts`'s direct `rec
 writes `attempt-record` (not a v2 kind), and `flow-submit.ts`'s fallback writes `step-output` (not a v2 kind); both
 always receive the wrapped writer in production, so no v2 event is lost. Pinned by `test/telemetry-dispatch.test.ts`.
 
-**Subagent-in-flight wait** (loop.ts) is now visible as `state-change{waiting_machine, subagent_in_flight}` — the
+**Subagent-in-flight wait** (loop-settle.ts) is now visible as `state-change{waiting_machine, subagent_in_flight}` — the
 branch has no `snapshot()` call, so the loop emits it explicitly (it was invisible in v1). The next settle emits the
 return to `running`.
 
-**Subagent-blocked-on-a-human wait** (loop.ts, worker-ask-wait fix) splits that branch: when the in-flight child has an
+**Subagent-blocked-on-a-human wait** (loop-settle.ts, worker-ask-wait fix) splits that branch: when the in-flight child has an
 open `ask_owner` record (`hasPendingAskForParent` from `@gtheys/pi-interactive-subagents`), the loop emits
 `state-change{waiting_human, subagent_ask_pending}` instead — the bottleneck is the operator answering, so the run must
 land on the Waiting-on-me board rather than in the machine-wait rows. Same ISC-7 shape (no `snapshot()`, armed for the
@@ -259,7 +259,7 @@ always stops its heartbeat, so the live-wait lease lapses within `LIVE_WAIT_LEAS
 (the next three paragraphs). While the lease is still alive that same `running` is HELD — the recovery is the expiry,
 not an escape hatch in the predicate.
 
-**The loop's live-wait flag** (`flow/loop.ts externalHumanWaitOpen`, PMR-0NRH 3.1, reason-aware per PMR-422Q) stops a
+**The loop's live-wait flag** (`flow/v2-emission.ts externalHumanWaitOpen`, PMR-0NRH 3.1, reason-aware per PMR-422Q) stops a
 later settle from clobbering an open ask: `noteExternalV2State(ref, state, at, reason?)` arms it only on a
 newer-than-watermark external `waiting_human` **whose reason is in `SELF_CLOSING_HUMAN_WAITS`** (`human_ask_pending`,
 `code_review_pending` — the waits whose owning seam journals its own `running` close; after the existing
@@ -465,7 +465,7 @@ name is already journaled without a registry entry.
 
 | Anchor | Registry name | Where |
 | --- | --- | --- |
-| approval wait | `plan.spec-approval` | `plan/prompt.ts` `APPROVAL_SUFFIX` (loop pause → step-start; the restart after `/flow answer` — approve **or** reject — journals step-stop in `loop.ts::start()` **before** the `state-change{running}` snapshot, fix-round-3 deviation #1) |
+| approval wait | `plan.spec-approval` | `plan/prompt.ts` `APPROVAL_SUFFIX` (loop pause → step-start; the restart after `/flow answer` — approve **or** reject — journals step-stop in `loop-settle.ts::closeSpecApprovalStepIfOpen` (called from `loop.ts::start()`) **before** the `state-change{running}` snapshot, fix-round-3 deviation #1) |
 | D1 | `validate.spec-diff` | `validate/prompt.ts` deviation gate |
 | D2 | `validate.aven-notes` | `validate/prompt.ts` deviation gate |
 | D3 | `validate.deviation` | `validate/prompt.ts` deviation gate (the `deviation_review` tool boundary) |
@@ -765,7 +765,7 @@ the kept-metrics `piflow-retry-budget` rule proved it was still firing through t
 | `flow/run-health.ts` | Appends `renderStateMetricLines` output after the kept frozen block, then the additive `pi_flow_run_title_info` tail (PMR-9DZ0); header AIDEV notes the frozen set + the 7.1 retirement history and the 2.1 tail amendment. |
 | `flow/reconcile.ts` | `tombstoneBody` — v2 state-line `state="stale"` label-value surgery (§4); candidacy journal-keyed. |
 | `run-state.ts` | The v2 journal kinds (`state-change` projected → `FlowRunState.currentState`; `step-start`/`step-stop` journal-only) + the PMR-C998 `isJournalOnlyEvent` note. |
-| `flow/loop.ts` | Guarded `emitStateChange` + `emitStep` v2 seams, seeded from the journal tail on resume, wired into `snapshot()`, the subagent-in-flight branch, every halt site, done, spec-approval pause; `noteExternalV2State(ref, state, at, reason?)` arms/clears the reason-aware live-wait hold and stamps its lease (self-closing waits only), `renewLiveWaitLease(ref)` extends that lease monotonically, `emitStateChange` holds every non-terminal emission (`waiting_machine`/`waiting_human`/`running`) while the lease is alive and releases the terminal trio, and a `running` emission that proceeds after expiry clears flag + lease as the self-heal (§4). |
+| `flow/v2-emission.ts` | Guarded `emitStateChange` + `emitStep` v2 seams, seeded from the journal tail on resume, wired into `snapshot()`, the subagent-in-flight branch, every halt site, done, spec-approval pause (call sites in `flow/loop-settle.ts`/`flow/loop.ts`, which keep the public `noteExternalV2State`/`renewLiveWaitLease` stubs); `noteExternalV2State(ref, state, at, reason?)` arms/clears the reason-aware live-wait hold and stamps its lease (self-closing waits only), `renewLiveWaitLease(ref)` extends that lease monotonically, `emitStateChange` holds every non-terminal emission (`waiting_machine`/`waiting_human`/`running`) while the lease is alive and releases the terminal trio, and a `running` emission that proceeds after expiry clears flag + lease as the self-heal (§4). |
 | `flow/live-wait.ts` | **Live-wait lease tunables (pure, PMR-422Q):** `LIVE_WAIT_HEARTBEAT_MS` (60 s), `LIVE_WAIT_LEASE_SECONDS` (180 s), `addSecondsIso()`. The dead-man's-switch bounds for the loop's hold; header AIDEV-NOTE carries the window/beat invariant and the rule that beats are IN-PROCESS pings, never journaled (§4). |
 | `tools/{code-review,run-attempt,deviation}.ts` | v2 emissions at the gate boundaries through the writer seam (§4). |
 | `flow/ask-emitter.ts` | **Generic mid-turn ask emitter (PMR-0NRH; receives its writer, never constructs one):** `createAskEmitter(deps)` → `{onToolCall, onToolFinalized}`, wired in `index.ts` on the `tool_call` / `tool_result` / `tool_execution_end` hooks. Journals `state-change{waiting_human, human_ask_pending}` **before** a plain `ask_user_question` blocks and `state-change{running}` when the call finalizes — the one wait the settle-based loop emission cannot see (§4). Two-tier dedupe (`parentToolCallId` primary, journal-tail secondary) on the open; refcounted + reason-checked, Map-gated close (fail-open at open, fail-closed at close) — the secondary dedupe and the close read the tail through ONE module-local helper, `lastV2StateRecord`, so the close never demands more of the journal than the open did (finding P2-a). Heartbeat oracle for the loop's live-wait lease (PMR-422Q): while ANY tracked ask is in-flight — plain or nested — it pings `loop.renewLiveWaitLease(ref)` on an unref'd interval, in-process only, zero journal records (§4). |

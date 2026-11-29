@@ -79,7 +79,7 @@
 //    invisible ask, no page, under-counted seconds) and cannot be undone from
 //    here, whereas a stale `waiting_human` is recoverable — the loop's next
 //    emitStateChange('running') is NOT a competing wait under the narrow guard
-//    predicate (flow/loop.ts), so it still emits and additionally clears the
+//    predicate (flow/v2-emission.ts), so it still emits and additionally clears the
 //    loop's live-wait flag, unsticking the journal. AIDEV-NOTE: PMR-0NRH fix
 //    round 2 (review blocker 3) — this self-heal is TRUE AGAIN: bf1d592 briefly
 //    widened the loop hold to every non-terminal state, which suppressed the
@@ -87,7 +87,7 @@
 //    whole process. That widening is reverted to the narrow two-competing-wait
 //    hold (and reason-aware arming was what actually fixed the escalate latch),
 //    so the recovery this asymmetry relies on holds. See the skip-rule note in
-//    flow/loop.ts.
+//    flow/v2-emission.ts.
 //    AIDEV-NOTE: PMR-422Q 2.1 — the stale-`waiting_human` recovery now has a
 //    SECOND, stronger guarantee: the heartbeat stops at finalize. A skipped
 //    close still deletes the id from heartbeatAsks (first statement of closeAsk
@@ -121,7 +121,7 @@
 // guard in sync (single-writer seam).
 //
 // AIDEV-NOTE: PMR-422Q 2.1 — HEARTBEAT ORACLE. This emitter is the single
-// source of live-wait heartbeats for the renewing lease in flow/loop.ts. While
+// source of live-wait heartbeats for the renewing lease in flow/v2-emission.ts. While
 // ANY tracked ask_user_question is in-flight it calls deps.renewLease(ref) on a
 // fixed interval so the loop's externalHumanWait hold stays alive for as long
 // as a human is genuinely being asked; when the LAST tracked ask finalizes the

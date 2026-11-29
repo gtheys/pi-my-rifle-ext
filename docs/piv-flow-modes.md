@@ -63,7 +63,7 @@ Mode-keyed decisions that are **not** in the table (they are prose or branch cod
 
 | Site | Decision |
 | --- | --- |
-| `flow/loop.ts:180-186` | `--yolo` is refused in work mode |
+| `flow/loop.ts:246-252` | `--yolo` is refused in work mode |
 | `plan/prompt.ts:69,82-83` | work delegates the whole skill; personal adds the size check and the oneshot escape |
 | `implement/prompt.ts:45-53` | branch derivation + commit-subject ref rule |
 | `validate/prompt.ts:135,236,255,417` | landing text, review gate, personal code-review gate |
@@ -100,7 +100,7 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `workRoots` | `string[]` | `[]` | Prefixes that define work mode | **defines** mode |
 | `avenWorkspace` | `string` | unset | Forces the workspace on every aven call | personal + work |
-| `yolo` | `boolean` | unset | Runs without confirmation gates | **personal only** — `--yolo` in work mode refuses the run (`loop.ts:180`) |
+| `yolo` | `boolean` | unset | Runs without confirmation gates | **personal only** — `--yolo` in work mode refuses the run (`loop.ts:246`) |
 | `landTestCommand` | `string[]` | `["bun","run","test"]` | Command `flow_land` runs before it authorizes a landing | both modes |
 | `viewerPlacement` | enum | `right` | Pane placement for `/flow-view` | both |
 | `telemetry.*` | object | disabled | OTLP export; `jiraBaseUrl` adds ticket links to spans | `jiraBaseUrl` is work-only in effect (`telemetry/index.ts:362`) |
@@ -194,7 +194,7 @@ Rules that hold in both modes:
 - Direct edits of lifecycle labels are blocked in bash (`flow/label-gate.ts`). `flow_phase_complete` is the only writer.
 - Labels are created at session start, best effort (`index.ts:632`, `aven/client.ts:819-845`): `planned, active, review-passed, done` + types `bug, oneshot, plan` (`phase-state.ts:15-18`).
 - Kill the session at any point. Re-run `/flow <ref>`. It resumes at the first missing label. That is also why a completed phase is never re-run.
-- On any halt, the loop writes the aven note `flow halted at <phase>: <reason>` and leaves labels untouched (`flow/loop.ts:355`).
+- On any halt, the loop writes the aven note `flow halted at <phase>: <reason>` and leaves labels untouched (`flow/loop.ts:341`).
 - A validate fail path writes a note with `reviewed-at: <sha>` and stops. The loop sees that marker and re-runs implement (bounded). The route-back is **code**, not an agent decision (`PMR-69V8`, `validate/prompt.ts` AIDEV note).
 
 ---
@@ -435,7 +435,7 @@ The loop never answers a gate on your behalf. The model never sequences phases b
 ```mermaid
 flowchart TD
     A["/flow ref --yolo<br/>or config yolo true"] --> B{"mode"}
-    B -- work --> C["refuse to start<br/>loop.ts:180-186"]
+    B -- work --> C["refuse to start<br/>loop.ts:246-252"]
     B -- personal --> D["yolo journaled from your CLI call<br/>not agent-writable, run-state.ts:342-346"]
     D --> E["plan: no ask, verdict journaled,<br/>spec_approve without receipt, same turn"]
     E --> F["implement: normal, worktree"]

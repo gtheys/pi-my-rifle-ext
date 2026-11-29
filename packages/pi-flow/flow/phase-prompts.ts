@@ -1,9 +1,9 @@
 // AIDEV-NOTE: Single source of truth for phase handoff prompts, shared by
 // the phase commands (/brainstorm, /plan, ...) in index.ts and the /flow loop
-// in flow/loop.ts. Both entrypoints MUST produce identical prompts so gates
-// and phase logic can never drift between a human invocation and a
-// flow-driven one. The loop never "reimplements" a phase — it calls these
-// same builders the commands call.
+// (prompt injection lives in flow/loop-settle.ts). Both entrypoints MUST
+// produce identical prompts so gates and phase logic can never drift between
+// a human invocation and a flow-driven one. The loop never "reimplements" a
+// phase — it calls these same builders the commands call.
 import {
   brainstormArtifactPath,
   resolveBrainstormDir,

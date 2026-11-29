@@ -11,7 +11,7 @@
 // its single construction site (index.ts, session writer) and each event then
 // passes exactly ONE dispatcher. No double Loki push, no missed seam:
 //
-//   1. flow/loop.ts `emitV2` (state-change + step boundaries)
+//   1. flow/v2-emission.ts `emitV2` (state-change + step boundaries)
 //        -> deps.journal / deps.journalV2 -> index.ts journalSerial
 //        -> journal() -> writer.record                     [COVERED: wrapped]
 //   2. tools/code-review.ts openReviewGate/closeReviewGate

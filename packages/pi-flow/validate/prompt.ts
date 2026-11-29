@@ -554,7 +554,7 @@ ${buildDeviationGateSection('work', input.ref, false)}`
 }
 
 // AIDEV-NOTE: PMR-69V8 — route-backs are NOT agent actions. Every fail path
-// above writes a note carrying "reviewed-at:" and stops; flow/loop.ts sees the
-// fresh marker note on the unlabelled validate settle and re-injects the
-// implement prompt (bounded by MAX_ATTEMPTS). Keep the marker in any new
+// above writes a note carrying "reviewed-at:" and stops; flow/loop-settle.ts
+// sees the fresh marker note on the unlabelled validate settle and re-injects
+// the implement prompt (bounded by MAX_ATTEMPTS). Keep the marker in any new
 // fail path or the loop will plain-halt instead.

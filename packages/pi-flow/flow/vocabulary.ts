@@ -18,7 +18,7 @@
 // becomes visible on the Waiting-on-me board with no per-gate reason and no
 // prompt edit. `SELF_CLOSING_HUMAN_WAITS` was added in the same feature's
 // review round (PMR-422Q): the per-reason "its owning seam journals its own
-// `running` close" property that lets flow/loop.ts hold the board for a live
+// `running` close" property that lets flow/v2-emission.ts hold the board for a live
 // ask without latching on a wait nobody ever closes.
 //
 // v2 state is DERIVED, never a rename: LoopRunStatus ('running' | 'paused' |
@@ -39,8 +39,9 @@ export type FlowState =
  * list (no emission site produces it — dead vocabulary); `prompt_send_failed`
  * and `aven_read_failed` were added (real halt paths in flow/loop.ts the
  * brainstorm missed); `subagent_ask_pending` was added by the worker-ask-wait
- * fix (an in-flight child parked on ask_owner is a HUMAN wait — flow/loop.ts
- * emits it instead of `subagent_in_flight` when a pending ask exists);
+ * fix (an in-flight child parked on ask_owner is a HUMAN wait —
+ * flow/loop-settle.ts emits it instead of `subagent_in_flight` when a pending
+ * ask exists);
  * `human_ask_pending` was added by the mid-turn-ask fix PMR-0NRH (a mid-turn
  * plain ask in the MAIN session is a HUMAN wait — the generic ask emitter
  * journals it, so a prompt-instructed `ask_user_question` becomes visible on
@@ -161,13 +162,13 @@ export const NO_EXPECTED_ACTION = '—'
  * AIDEV-NOTE: PMR-422Q (PMR-0NRH review blocker 2) — the HUMAN waits whose
  * OWNING SEAM journals its own `running` close, i.e. the wait is guaranteed a
  * release by EITHER route: the owning seam's external `state-change{running}`
- * close, OR the flow/loop.ts live-wait LEASE expiring (flow/live-wait.ts —
+ * close, OR the flow/v2-emission.ts live-wait LEASE expiring (flow/live-wait.ts —
  * arming stamps it, the owning seam heartbeats it via
  * `loop.renewLiveWaitLease`, and a wait that stops beating releases itself
  * within `LIVE_WAIT_LEASE_SECONDS`). PMR-422Q made the second route real: the
  * hold went wide (non-terminal states INCLUDING `running`) precisely because
  * the lease bounds it, so "guaranteed release" no longer means "a close record
- * will arrive" alone. flow/loop.ts arms its live-wait hold ONLY for these
+ * will arrive" alone. flow/v2-emission.ts arms its live-wait hold ONLY for these
  * reasons: a hold that nothing can release is a latch, and a latched hold
  * silently drops every later loop-emitted wait for the rest of the process's
  * run.

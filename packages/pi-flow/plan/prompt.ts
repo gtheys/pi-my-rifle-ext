@@ -12,7 +12,7 @@
 // itself ("advancement is code, not model"), so the session's closing
 // message must say the implement phase starts automatically and needs no
 // action — never a halt claim or a manual next-phase instruction. The
-// unapproved plan route is a graceful pause (loop.ts pauses at plan), not a
+// unapproved plan route is a graceful pause (loop-settle.ts pauses at plan), not a
 // halt. Review P1 — the prompt ALSO reaches the standalone /plan command
 // (phase-command.ts), which arms no loop: there nothing advances after the
 // label lands. The advancement wording therefore covers BOTH delivery paths
@@ -40,22 +40,24 @@ export interface PlanPromptInput {
 // manual fallback when the wake misses is /flow <ref>.
 // PMR-C0YV — the suffix also carries the auto-advance/closing-message
 // contract below, and the unapproved route says "pauses" (not "halts"),
-// matching loop.ts's graceful-pause notify. Review P1 — the advancement
+// matching loop-settle.ts's graceful-pause notify. Review P1 — the advancement
 // paragraph covers both delivery paths: the /flow loop advances by itself;
 // a standalone /plan command arms no loop, so there the human must run
 // /flow <ref> to continue.
 // AIDEV-NOTE: PMR-ZV9Y 1.2 step registry — the spec-approval wait below is
 // the registered plan step, bound 1:1: approval wait = plan.spec-approval
 // (flow/steps.ts STEP_REGISTRY.plan). The loop's spec-approval pause journals
-// step-start{plan.spec-approval} (flow/loop.ts emitStep in the pause branch),
-// and the matching step-stop{plan.spec-approval} is journaled by the LOOP
-// RESTART path in flow/loop.ts — at the earliest faithful restart site in
-// start(), before the running snapshot, with an idempotent fallback in
-// advanceAfter (PMR-ZV9Y 2.1, fix round d4c8111). The /flow answer command
+// step-start{plan.spec-approval} (flow/loop-settle.ts emitStep in the pause
+// branch), and the matching step-stop{plan.spec-approval} is journaled by the
+// LOOP RESTART path — closeSpecApprovalStepIfOpen in flow/loop-settle.ts,
+// called from start() in flow/loop.ts at the earliest faithful restart site,
+// before the running snapshot (PMR-ZV9Y 2.1, fix round d4c8111; PMR-F79K
+// removed the old advanceAfter fallback — start() is the ONLY close). The
+// /flow answer command
 // itself does not journal it; it writes the approval receipt and restarts the
 // loop, and that restart emits the stop. So this prompt wait and those events
 // name the same step; rename in flow/steps.ts must be reflected here, and the
-// start()/advanceAfter emission sites must keep the pairing.
+// start() emission site must keep the pairing.
 // AIDEV-NOTE: PMR-S7FQ — the route gate in step 3 below is the OTHER
 // journalable plan boundary and it binds 1:1 to the evidence-only registry
 // name
@@ -177,7 +179,7 @@ ${APPROVAL_SUFFIX}`
 // the verdict + reasons go into an aven note, and on a 'plan' verdict the
 // agent writes the plan and calls spec_approve ITSELF (the yolo exemption in
 // tools/spec-approve.ts makes it receipt-free) before flow_phase_complete in
-// the SAME turn — so the loop pause at plan-state=review (flow/loop.ts) is
+// the SAME turn — so the loop pause at plan-state=review (flow/loop-settle.ts) is
 // never reached. Oneshot keeps today's flow_phase_complete(plan) behavior.
 function yoloPersonalPrompt(ref: string): string {
   return `Plan phase (PIV flow). Mode: personal. Ref: ${ref}. YOLO run: gates are skipped — act autonomously, no human confirmation steps.

@@ -1,5 +1,5 @@
 // AIDEV-NOTE: PMR-422Q — the live-wait lease tunables. The lease deadline in
-// flow/loop.ts is that guard's DEAD-MAN'S SWITCH: an armed live-wait hold may
+// flow/v2-emission.ts is that guard's DEAD-MAN'S SWITCH: an armed live-wait hold may
 // only suppress loop emissions while `now < leaseExpiresAt`, so a wait whose
 // owning seam died (process exit, lost tool_result, a settle that closed a
 // different wait) releases itself instead of latching the journal to
