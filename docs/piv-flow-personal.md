@@ -64,7 +64,7 @@ arbitrary.
 | **Every decomposition waits for your "Confirm"** (`brainstorm/prompt.ts`, `plan/split-gate.ts`) | A pure function returns a plan object only when `confirmed === true`. Creating a ticket or splitting a ticket into an epic tree without your explicit answer is impossible by construction. |
 | **The human is the test environment** (`validate/personal.ts`) | No cluster exists for personal repos. Test steps are composed from the plan and brainstorm artifacts (found via the ticket's `research-path` metadata when present; its absence is normal) — and if those sections are all empty, the agent must STOP rather than invent generic filler steps. |
 | **Fail closed everywhere** | Aven unreadable → abort, never "start from scratch by accident". Malformed `blockers_count` → error, never treated as 0. Unknown severity in feedback → new task, never a silent fix. |
-| **Land by local merge, never a push** (`mode-profile.ts:41-45`, `tools/land.ts:172,185-195`) | Own repos, standing no-PR rule. `flow_land(route=merge-main)` returns ONE pinned command — `git -C <main checkout> merge --ff-only <branch>` — and the agent runs it verbatim. `git push` stays blocked for the whole flow; a compound command is refused (PMR-HYZA). |
+| **Land by local merge, never a push** (`mode-profile.ts:52-59`, `tools/land.ts:169,187-190`) | Own repos, standing no-PR rule. `flow_land(route=merge-main)` returns ONE pinned command — `git -C <main checkout> merge --ff-only <branch>` — and the agent runs it verbatim. `git push` stays blocked for the whole flow; a compound command is refused (PMR-HYZA). |
 | **Notes are the durable evidence record** | Every gate answer, failure, halt, and outcome lands as an aven note on the ref, so any later session can reconstruct what happened. The journal (`~/.pi/agent/pi-flow/runs/`) additionally records the run projection for the Herdr viewer. |
 
 ---
@@ -116,7 +116,7 @@ flowchart TD
     crg -- fail --> bl2["tuicr findings note<br/>route back to /implement"]
     bl2 --> impl
     crg -- pass --> lblV["label: review-passed<br/>(flow_phase_complete)"]
-    lblV --> land["flow_land route=merge-main<br/>green suite + your pass record<br/>pins the exact merge command"]
+    lblV --> land["flow_land route=merge-main<br/>green suite + your head-pinned pass<br/>auto-integration when main advanced<br/>pins the exact merge command"]
     land --> mrg["local ff-only merge<br/>git -C main-repo<br/>merge --ff-only branch<br/>NEVER a push"]
     mrg --> summ["FEEDBACK phase wrap-up<br/>outcome summary note<br/>review-feedback tickets"]
     summ --> done["status: done<br/>label: done<br/>(flow_phase_complete)<br/>worktree removed<br/>AUTO: flow complete"]
@@ -384,14 +384,19 @@ a silent 0 would auto-land broken code.
   land.
 
 **Stage 3 — deviation gate** (`tools/deviation.ts`,
-`buildDeviationGateSection`, `validate/prompt.ts:221-313`). A fresh-context
+`buildDeviationGateSection`, `validate/prompt.ts:276`). A fresh-context
 reviewer compares the **spec** against the diff. In personal mode the spec is
 `plan.md` from the ticket's `plan-path` metadata (read from
 `aven show <ref> --full` heredoc blocks — `--json` omits metadata on aven
 0.1.39), or, for a `oneshot`, the ticket description itself. The tool
-resolves the diff itself: base = `git merge-base HEAD <flowbase>` — the
-**local** base, never the base's upstream ref, because personal never pushes
-and upstream lags local main (`validate/prompt.ts:23-60`).
+resolves the diff itself through the shared stable-range resolver
+(`shared/stable-range.ts`): base = the **recorded creation-time
+`flowbasesha`**, integrity-checked by `merge-base(HEAD, <flowbase>) ===
+flowbasesha` — main advancing alone never moves the range; an early rebase
+or base-merge, a missing or corrupt SHA all refuse fail-closed with
+recovery. Never the base's upstream ref, because personal never pushes and
+upstream lags local main (`validate/prompt.ts:52-73`,
+`tools/deviation.ts:180-190`).
 
 - A malformed artifact is a re-run, never "0 deviations".
 - `deviations_count > 0` → **WAIT**: you accept the deviation or route back
@@ -399,26 +404,42 @@ and upstream lags local main (`validate/prompt.ts:23-60`).
 - `deviations_count == 0` (or you accepted) → stage 4.
 
 **Stage 4 — human code-review gate** (`tools/code-review.ts`,
-`buildPersonalCodeReviewGate`, `validate/prompt.ts:186-201`). The
+`buildPersonalCodeReviewGate`, `validate/prompt.ts:217`). The
 `code_review` tool resolves the flow worktree and opens **tuicr** in a focused
-herdr pane, then asks you pass/fail. This gate is personal-only: it is the
+herdr pane on the stable range (`flowbasesha..HEAD`), then asks you
+pass/fail. This gate is personal-only: it is the
 substitute for PR review.
 
-- **WAIT**: pass → the human-pass marker is recorded (in-session), or the
-  durable `/flow answer <ref> pass` route when the pane is not available.
+- **WAIT**: pass → the human-pass marker is recorded (in-session,
+  head-pinned to the exact reviewed HEAD), or the
+  durable `/flow answer <ref> pass` route when the pane is not available —
+  that answer is head-stamped at answer time while the flow worktree is
+  bound (an answer given while unbound is recorded but NOT head-pinned and
+  does not unlock landing).
 - fail → the tool records the tuicr findings as an aven note; you add a
   `reviewed-at: <sha>` note; route back to `/implement` (budget applies).
 - If `ask_user_question` is unavailable the tool **refuses** — there is no
   agent-attested pass. It directs you to `/flow answer <ref> pass|fail`.
 
 **Landing** (after the pass): `flow_phase_complete(phase="validate")` lands
-`review-passed`, then `flow_land(ref, route=merge-main)` re-checks the label,
-requires one of your pass records (marker, durable answer, or a HEAD-pinned
-`code_review` receipt — `tools/land.ts:793-828`), runs the land test suite
-itself, and returns the ONE pinned merge command. Run it alone. **Never a
-push** — `git push` stays blocked for the whole flow.
+`review-passed`, then `flow_land(ref, route=merge-main)` re-checks the label
+and requires a pass tied to the exact current HEAD — the head-checked
+in-session marker, a HEAD-pinned `code_review` receipt (tool-written or
+answer-stamped), or a suite-green integration lineage rooted at a passed
+HEAD (`resolveMergeMainHumanGate`, `tools/land.ts:826`). When main advanced
+after your pass, `flow_land` **integrates automatically**: a declared rebase
+of the flow branch in its bound worktree, the land suite re-run at the
+integrated HEAD, and a gate-blocking lineage receipt that carries your pass
+forward — no repeated full review. A conflicted rebase pauses with
+resolution steps (resolve, `git add`, `git rebase --continue`, re-call
+`flow_land`); integration is bounded at 3 cycles per call, and an exhausted
+budget refuses with the tested HEAD named and the recovery (re-call for a
+fresh budget). `flow_land` then returns the ONE pinned merge command. Run it
+alone. **Never a push** — `git push` stays blocked for the whole flow, and
+rebase start-forms are blocked too (`flow_land` owns the sanctioned
+rebase).
 
-**Exit:** `review-passed` label + pushed branch → AUTO close-out (below).
+**Exit:** `review-passed` label + the local merge → AUTO close-out (below).
 
 ### 5.5 Feedback — the post-merge wrap-up (its own phase, PMR-81SX)
 
@@ -460,7 +481,7 @@ mode-keyed); `done` is applied by the close-out above.
 | 9 | Validate human test (pass/fail) | WAIT | Run stays in flight until you answer |
 | 10 | Validate fail → re-implement | AUTO (after your answer) | Back to implement, budget reset |
 | 11 | Review gate parse/decision | AUTO | 0 → land; >0 → back to implement with notes |
-| 12 | Landing (`flow_land` ok) | AUTO | Agent runs the pinned local `merge --ff-only` immediately — never a push |
+| 12 | Landing (`flow_land` ok) | AUTO | A stale branch is integrated first (declared rebase + suite + lineage receipt, ≤3 cycles per call); the agent then runs the pinned local `merge --ff-only` immediately — never a push |
 | 13 | Deviation gate (`deviations_count`) | AUTO + WAIT | 0 → next gate; \>0 → you accept or route back |
 | 14 | Human code review (tuicr) | WAIT | No pass → `review-passed` never lands; `flow_land` refuses |
 | 15 | Feedback wrap-up (outcome summary, `review-feedback` tickets, `done`) | AUTO | Runs after the merge; empty section → STOP and ask |
@@ -493,7 +514,7 @@ mode-keyed); `done` is applied by the close-out above.
 | --- | --- |
 | `flow_phase_complete(ref, phase)` | ONLY writer of lifecycle labels; re-checks phase order (`checkPhaseCompletion`); idempotent ("already recorded") |
 | `flow_run_attempt(ref, result)` | Owns the 3-attempt budget in memory; decides retry vs escalate; escalation = tool error + aven note + blocked |
-| `flow_land(ref, route, artifact?)` | Re-checks `review-passed` (+ artifact verdict) at the landing boundary; `route=merge-main` requires one of your pass records, runs the land suite, and pins the exact local merge command — it never authorizes a push |
+| `flow_land(ref, route, artifact?)` | Re-checks `review-passed` (+ artifact verdict) at the landing boundary; `route=merge-main` requires a pass tied to the exact current HEAD (head-checked marker, HEAD-pinned receipt, or suite-green integration lineage), integrates a stale branch automatically (declared rebase in the flow worktree, suite at the integrated HEAD, gate-blocking lineage receipt, ≤3 cycles per call), runs the land suite, and pins the exact local merge command — it never authorizes a push |
 | `spec_approve(ref)` | ONLY writer of `plan-state=approved`; refuses without your durable `/flow answer <ref> approve` receipt (PMR-R5VB; `oneshot` and journaled yolo are exempt); pins `plan` label, status `todo`; then `spec_publish` |
 | bash interceptor #1 | Blocks `aven edit/label` writes of lifecycle labels while any flow is registered |
 | bash interceptor #2 | Blocks `git push` / `gh pr create` while the loop has an active ref, until `flow_land` authorized it |

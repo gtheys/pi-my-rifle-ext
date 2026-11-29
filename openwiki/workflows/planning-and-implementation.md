@@ -21,7 +21,8 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   `spec_approve`); the already-complete fast path stays receipt-free and
   implement/validate/feedback remain label-order-only.
 - `flow_land` — verifies `review-passed` (and the `blockers_count` artifact
-  when given) before authorizing a push (personal) or PR creation (work).
+  when given) before authorizing PR creation (work) or pinning the exact
+  local ff-only merge command (personal — never a push).
 - `flow_run_attempt` — records each test attempt against the retry budget.
 - `deviation_review` / `code_review` — validate-phase gates (see step 3).
 - `spec_publish` — publishes an approved plan after `spec_approve`.
@@ -74,15 +75,24 @@ validate phase reads findings through it, tolerating absence.
 Landing: work = authorized `git push` + `gh pr create` + a Jira comment
 linking the PR; personal = local **ff-only merge into your main checkout**
 via `flow_land route=merge-main` (the gate pins the exact
-`git -C <main checkout> merge --ff-only <branch>` command; one of your
-human code-review pass records is required first). Personal mode **never
+`git -C <main checkout> merge --ff-only <branch>` command; a human
+code-review pass tied to the exact reviewed HEAD is required first —
+head-pinned marker/receipt, or a suite-green integration lineage). When
+main advanced after the pass, `flow_land` **integrates automatically**
+before pinning: a declared rebase of the flow branch in its bound worktree
+(rebase start-forms are blocked for the agent during a flow), the land
+suite re-run at the integrated HEAD, and a gate-blocking lineage receipt
+that carries the pass forward — no repeated full review, bounded at 3
+cycles per call; a conflict pause is resolved in the worktree (`git add`,
+`git rebase --continue`) and `flow_land` re-called. Personal mode **never
 pushes** — `git push` stays blocked for the whole flow (PMR-HYZA). See
 `docs/piv-flow-modes.md` for the visual mode split.
 
 Risky actions are declared in the run journal before they run (**effect
-contracts**, `flow/effect-gate.ts`): push, PR create, merge-main, worktree
-create/remove, workspace-close — each declaration carries a plain-language
-undo recipe.
+contracts**, `flow/effect-gate.ts`): push, PR create, merge-main,
+rebase-flow (flow_land's sanctioned integration rebase), worktree
+create/remove, workspace-close —
+each declaration carries a plain-language undo recipe.
 
 Flow-created worktrees are **cleaned up automatically** once the merge is
 provable (merge-base ancestor of main / PR MERGED): at flow done, on a

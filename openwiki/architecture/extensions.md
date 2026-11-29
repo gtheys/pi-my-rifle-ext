@@ -298,19 +298,34 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   and rejected verdicts are journaled as `gate-decision` events citing the
   pinned `targetId`),
   `code_review` (human review gate: resolves the ref's worktree incl. external
-  ones, opens `tuicr` in a herdr tab, asks pass/fail; pass records the
-  human-review marker, fail records findings as an aven note; agent-attested
+  ones, opens `tuicr` in a herdr tab on the stable range — the recorded
+  creation-time `flowbasesha..HEAD` for a bound flow worktree,
+  integrity-checked (PMR-5NZB) — and asks pass/fail; pass records the
+  head-shaped human-review marker `{ref, headSha}` plus a best-effort
+  HEAD-pinned receipt (an unresolvable HEAD records neither — fail-closed),
+  fail records findings as an aven note; agent-attested
   `outcome="pass"` is refused when the blocking ask exists),
   `flow_submit` (advisory step-output journal: subtasks report step evidence
   per phase — journaled as `step-output` events; warned submissions never
   block a phase and `/flow-cost` summarizes them).
   `flow_land` authorization is **single-use and ref-scoped**; personal
-  `merge-main` additionally requires the human code-review pass marker, and
-  every route requires a **green test suite the gate ran itself**
+  `merge-main` additionally requires a human code-review pass **tied to the
+  exact current HEAD** (PMR-5NZB) — the head-checked in-session marker, a
+  HEAD-pinned `code_review` receipt (tool-written, or stamped by
+  `/flow answer <ref> pass` while the flow worktree is bound), or a
+  suite-green **integration lineage** rooted at a passed HEAD — and, when
+  main advanced after the pass, **integrates automatically** before
+  authorizing: a declared `rebase-flow` rebase of the flow branch in its
+  bound worktree (agent-run rebase start-forms are interceptor-blocked
+  during a flow; `--continue`/`--abort`/`--skip` stay allowed), the suite
+  re-run at the integrated HEAD, and a gate-blocking lineage receipt that
+  carries the pass forward — bounded at 3 cycles per call, no repeated full
+  review. Every route requires a **green test suite the gate ran itself**
   (PMR-05HX): before authorizing, `flow_land` executes the configured
   `landTestCommand` (default `bun run test`) in the flow worktree and
   refuses the landing with the failing output on red — claimed-green suites
-  are never trusted. Review-result labeling (PMR-7TPN): every delivered
+  are never trusted, and a suite that produced no output at all is treated
+  as unstarted, never green. Review-result labeling (PMR-7TPN): every delivered
   subagent review result opens with a `Reviewed range: <base>..<head> in
   <cwd>` line (pinned + verified), a `Reviewed in: <cwd>` line (legacy /
   verification-failed), or an explicit no-range note (failed run); and a
@@ -386,11 +401,15 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
 - **Effect contracts** (`flow/effect-gate.ts`, PMR-VDVJ): before a risky
   action runs, the agent declares it in the run journal with a plain-language
   undo recipe (`DEFAULT_RECIPES`). Declared kinds: `git-push`,
-  `gh-pr-create`, `merge-main` (personal ff-only landing), `worktree-create`,
+  `gh-pr-create`, `merge-main` (personal ff-only landing), `rebase-flow`
+  (flow_land's sanctioned integration rebase, PMR-5NZB), `worktree-create`,
   `worktree-remove`, `workspace-close`. `MERGE_RE` + `mergeIntercept` are the
   merge-main twins of land-gate's landing matcher — the negative lookahead in
   the command-position regex is load-bearing so `git merge-base`/
-  `merge-file`/`merge-tree` never match.
+  `merge-file`/`merge-tree` never match. `REBASE_RE` + `rebaseBashIntercept`
+  block agent-run rebase START forms while a flow is active (flow_land owns
+  the sanctioned rebase); `--continue`/`--abort`/`--skip` are always allowed
+  so conflict resolution can finish.
 - **Automatic worktree cleanup** (PMR-EVSR arc): flow-created worktrees are
   removed automatically at three trigger points — the loop's done handler
   (`cleanupFlowWorktree` via `onFlowDone`), a `/flow` rerun of a

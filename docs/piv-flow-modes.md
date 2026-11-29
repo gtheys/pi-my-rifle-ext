@@ -38,7 +38,7 @@ flowchart TD
 - The rule: `modeForToplevel(toplevel, workRoots)` — `work-mode.ts:8-16`. The match is path-segment aware. `/foo/bar` matches `/foo/barbaz`. Equality also matches.
 - The wrapper: `resolveMode(pi, cwd)` — `config.ts:294-302`. It uses the **session cwd** (`ctx.cwd`), not `process.cwd()`.
 - Call sites: `/flow` start (`index.ts:1492`), phase commands (`flow/phase-command.ts:149`), review tool (`review/review.ts:2106`, lazy at `:2631-2639`).
-- **One site overrides the session mode.** The deviation gate ignores the model-supplied `mode` param and re-derives mode from the **flow worktree** toplevel — `tools/deviation.ts:143-149` (PMR-K74M). A failure there is a hard error. There is no silent fallback.
+- **One site overrides the session mode.** The deviation gate ignores the model-supplied `mode` param and re-derives mode from the **flow worktree** toplevel — `tools/deviation.ts:157` (PMR-K74M). A failure there is a hard error. There is no silent fallback.
 
 > **ADHD note:** mode = folder. Move the checkout, and you change mode. Nothing else about "work" vs "personal" is a switch you flip.
 
@@ -46,12 +46,12 @@ flowchart TD
 
 ## 2. The mode table (the single source of truth)
 
-`mode-profile.ts:36-53`. Every mode-keyed **value** lives here. Prose stays in the prompt modules.
+`mode-profile.ts:43-60`. Every mode-keyed **value** lives here. Prose stays in the prompt modules.
 
 | Field | work | personal | Where it is used |
 | --- | --- | --- | --- |
-| `landingRoute` | `pr` | `merge-main` | `validate/prompt.ts:106` |
-| `baseResolution` | `recorded-sha` | `merge-base-local` | `tools/deviation.ts:171`, `validate/prompt.ts:60`, `review/review.ts:367` |
+| `landingRoute` | `pr` | `merge-main` | `validate/prompt.ts:117` |
+| `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | `tools/deviation.ts:190`, `validate/prompt.ts:60`, `review/review.ts:386`, `shared/stable-range.ts` |
 | `artifactRootEnv` | `LLM_NOTES_ROOT` | `PERSONAL_FEATURES` | `brainstorm/paths.ts:26` |
 | `acceptsJiraRefs` | `true` | `false` | `index.ts:1495`, `brainstorm/refs.ts:37` |
 | `branchRule` | `jira_create_branch` | `ref-prefixed-slug` | `worktree/branch.ts:184` |
@@ -321,12 +321,16 @@ sequenceDiagram
     Agent->>Flow: flow_phase_complete implement -> label active
     Flow->>Agent: inject validate prompt
     Agent->>You: composed human test steps (pass or fail)
-    Agent->>Agent: review tool -> blockers_count (base = local merge-base with flowbase)
+    Agent->>Agent: review tool -> blockers_count (base = recorded flowbasesha, integrity-checked)
     Agent->>Agent: deviation gate (spec = plan.md, or the description for oneshot)
     Agent->>You: code_review tool opens tuicr -> pass or fail
     You->>Agent: pass
     Agent->>Flow: flow_phase_complete validate -> label review-passed
-    Agent->>Flow: flow_land route=merge-main (runs the land test suite)
+    Agent->>Flow: flow_land route=merge-main (human gate + land test suite)
+    opt main advanced after the pass
+        Flow->>WT: automatic integration: declared rebase onto main
+        Flow->>Flow: suite at the integrated HEAD, lineage receipt
+    end
     Flow->>Agent: pinned command: git -C main-repo merge --ff-only branch
     Agent->>Main: run the pinned command, alone, never a push
     Flow->>Agent: inject feedback prompt (wrap-up)
@@ -349,11 +353,11 @@ sequenceDiagram
 | validate 1 | human runs the composed test steps | **you** | `validate/personal.ts:39-67`, `validate/prompt.ts:434-452` |
 | validate 2 | review blockers `== 0` | reviewer subagent | `buildReviewGateSection('personal')` |
 | validate 3 | deviations `== 0` | reviewer subagent; **you** accept or fix | `buildDeviationGateSection('personal')` |
-| validate 4 | human code review (tuicr) | **you** — hard gate | `buildPersonalCodeReviewGate` (`validate/prompt.ts:181-201`), `tools/code-review.ts` |
-| validate 5 | `flow_land(merge-main)` green suite + a human pass record | automatic checks | `tools/land.ts:793-831` |
+| validate 4 | human code review (tuicr) | **you** — hard gate | `buildPersonalCodeReviewGate` (`validate/prompt.ts:217`), `tools/code-review.ts` |
+| validate 5 | `flow_land(merge-main)` green suite + a human pass tied to the exact HEAD (+ automatic integration when main advanced) | automatic checks | `tools/land.ts:826` |
 | feedback | merge ancestry verified before the outcome summary | agent | `feedback/prompt.ts:74-202` |
 
-Base rule: personal BASE_SHA = `git merge-base HEAD <flowbase>` — the **local** base, never the base's upstream ref. Reason: personal never pushes, so upstream lags local main (`validate/prompt.ts:52-60`, `MODE_PROFILE.baseResolution`).
+Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: personal never pushes, so upstream lags local main (`validate/prompt.ts:52-73`, `shared/stable-range.ts`, `MODE_PROFILE.baseResolution: recorded-sha-integrity`).
 
 ### 6.2 Personal mode: what you run
 
@@ -364,7 +368,7 @@ Base rule: personal BASE_SHA = `git merge-base HEAD <flowbase>` — the **local*
 | `/flow answer <ref> approve` then `/flow <ref>` | plan pause | approve, then restart (see PMR-DMHH) |
 | the test steps, then pass/fail | validate 1 | you are the test environment |
 | review in tuicr, then pass/fail | validate 4 | final human look |
-| `/flow answer <ref> pass` | validate 4, cross-session | durable pass when the pane is not available |
+| `/flow answer <ref> pass` | validate 4, cross-session | durable pass when the pane is not available — head-pinned at answer time while the flow worktree is bound |
 | `/flow <ref>` again | after any halt or route-back | resume at the first missing label |
 
 You never merge by hand. If main advanced after your review pass, `flow_land` integrates the branch onto current main automatically — a declared rebase in the flow worktree, the suite re-run at the integrated head, a lineage receipt — no manual rebase, no re-review; a conflict pause is resolved in the flow worktree (`git add`, `git rebase --continue`) and `flow_land` re-called. The agent then runs the pinned `git -C <main> merge --ff-only <branch>`. If that fails, it stops and asks you (no force, no rebase).
@@ -384,7 +388,7 @@ You never merge by hand. If main advanced after your review pass, `flow_land` in
 | Worktree | always | always |
 | Commit message | conventional, Jira link | `type(scope): [REF] subject` |
 | Validate evidence | minikube, scripts, devctl deploy, manual checks, Jira comment | human runs composed steps |
-| Diff base | recorded `flowbasesha` (`baseResolution: recorded-sha`) | local merge-base with the `flowbase` branch, never upstream (`baseResolution: merge-base-local`) |
+| Diff base | recorded `flowbasesha` (`baseResolution: recorded-sha`) | recorded `flowbasesha` + merge-base integrity check, never upstream (`baseResolution: recorded-sha-integrity`) |
 | Review gate | review tool + deviation gate | review tool + deviation gate + **tuicr human gate** |
 | Land | `flow_land(route=pr)` → authorized `git push` + `gh pr create` | `flow_land(route=merge-main)` → pinned local `merge --ff-only` |
 | Push | yes, one push | **never** |

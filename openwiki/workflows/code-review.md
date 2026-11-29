@@ -65,13 +65,19 @@ Beyond `/review`, validate runs two more gates (`packages/pi-flow/tools/`):
   parsing, parse error = re-run, never 0 deviations.
 - `code_review` (`tools/code-review.ts`, `code-review-parse.ts`) — human gate:
   opens `tuicr` on the flow worktree (matched by title-derived branch; external
-  worktrees accepted), then blocks on `ask_user_question` for the human's
+  worktrees accepted) on the stable range — the recorded creation-time
+  `flowbasesha..HEAD` for a bound flow worktree, integrity-checked — then
+  blocks on `ask_user_question` for the human's
   pass/fail — the only in-session route (the removed agent-attested fallback
-  is gone; the tool cannot record an outcome by itself). When
-  `ask_user_question` is unavailable it fails closed and directs the human to
-  the durable, human-only `/flow answer <ref> pass|fail`. Required before
-  personal `flow_land route=merge-main`, which also accepts that durable
-  answer cross-session.
+  is gone; the tool cannot record an outcome by itself). A pass is head-pinned:
+  the in-session marker and the durable receipt both carry the exact reviewed
+  HEAD. When `ask_user_question` is unavailable it fails closed and directs the
+  human to the durable, human-only `/flow answer <ref> pass|fail`, which is
+  head-stamped at answer time while the flow worktree is bound. Required before
+  personal `flow_land route=merge-main`, which accepts the pass cross-session
+  only when it is tied to the exact current HEAD — directly, or through a
+  suite-green integration lineage recorded by flow_land's automatic
+  post-approval integration.
 
 ## `/sonarqube` — `packages/pi-flow/sonarqube/sonarqube.ts`
 
@@ -129,8 +135,9 @@ is written as a machine-readable artifact — exactly one `blockers_count: <N>`
 line plus `- blocker: <description>` lines. Since `9ae1fce` the pi-flow
 review extension emits this verdict natively (`review/verdict.ts`), so the gate
 consumes a structured count instead of re-parsing prose. `0` → land (work:
-PR + Jira comment, authorized via the `flow_land` tool; personal: push to
-main); `> 0` → blockers recorded as aven notes and the flow routes back to
+PR + Jira comment, authorized via the `flow_land` tool; personal: local
+ff-only merge into main via `flow_land route=merge-main` — never a push);
+`> 0` → blockers recorded as aven notes and the flow routes back to
 `/implement`. Parsing is strict: an explicit verdict heading always wins over
 `blockers_count` lines inside fenced code blocks (`e9d2d36`), and a missing
 or malformed count is an error that forces a `/review` re-run — never a
