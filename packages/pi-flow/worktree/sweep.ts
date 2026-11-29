@@ -23,6 +23,11 @@ import { cleanupOrphanedWorktree } from './orphan.ts'
 
 export type SweepOutcome = 'removed' | 'noop' | 'kept-all' | 'deferred'
 
+// AIDEV-NOTE: PMR-PB3Z 2.4 — the exact detail string written by pre-orphan
+// sweeps for a gone-noop. Keyed on byte-equality by the terminal-skip
+// exception below; the 2.3 verified-absent detail must never equal it.
+const LEGACY_GONE_NOOP_DETAIL = 'recorded worktree gone or absent from herdr'
+
 /** Terminal sweep outcomes let a later sweep skip the ref entirely. */
 export function isTerminalSweepOutcome(outcome: SweepOutcome): boolean {
   if (outcome === 'removed') return true
@@ -35,17 +40,58 @@ export interface SweepOutcomePick {
   source: 'flow-done' | 'sweep'
 }
 
+export interface SweepDiagnosisPick {
+  outcome: SweepOutcome
+  source: 'flow-done' | 'sweep'
+  detail?: string
+}
+
+function latestSweepEvent(
+  events: FlowRunEvent[],
+): Extract<FlowRunEvent, { kind: 'worktree-sweep' }> | null {
+  let latest: Extract<FlowRunEvent, { kind: 'worktree-sweep' }> | null = null
+  for (const event of events) {
+    if (event.kind === 'worktree-sweep') {
+      latest = event
+    }
+  }
+  return latest
+}
+
 /** Latest worktree-sweep event's outcome+source, or null when none exist. */
 export function lastSweepOutcome(
   events: FlowRunEvent[],
 ): SweepOutcomePick | null {
-  let pick: SweepOutcomePick | null = null
-  for (const event of events) {
-    if (event.kind === 'worktree-sweep') {
-      pick = { outcome: event.outcome, source: event.source }
-    }
+  const event = latestSweepEvent(events)
+  if (event === null) {
+    return null
   }
-  return pick
+  return { outcome: event.outcome, source: event.source }
+}
+
+/**
+ * AIDEV-NOTE: PMR-PB3Z 2.4 — full latest worktree-sweep diagnosis
+ * (outcome+source+detail), or null when none exist. The sweep engine keys
+ * the bounded legacy-noop reconciliation on `detail`, and 3.1's annotation
+ * dedupe passes this as the prior outcome into the cleanup engines.
+ */
+export function lastSweepDiagnosis(
+  events: FlowRunEvent[],
+): SweepDiagnosisPick | null {
+  const event = latestSweepEvent(events)
+  if (event === null) {
+    return null
+  }
+  const diagnosis: SweepDiagnosisPick = {
+    outcome: event.outcome,
+    source: event.source,
+  }
+  // AIDEV-NOTE: if/else assignment instead of a spread-ternary (PMR-B8MQ);
+  // repo-wide rule forbids ternaries (PMR-YG2N constraint 4).
+  if (event.detail !== undefined) {
+    diagnosis.detail = event.detail
+  }
+  return diagnosis
 }
 
 /**
@@ -271,6 +317,14 @@ async function journalSweepOutcome(
  * return 'done' for a flow that is still running — no active-loop skip-list
  * is needed, and refs failing the gate get no marker so they are retried by
  * a later sweep once they finish.
+ * AIDEV-NOTE: PMR-PB3Z 2.4 — the terminal skip has exactly ONE exception:
+ * a terminal `noop` whose latest detail is the exact legacy string
+ * `recorded worktree gone or absent from herdr` (written before the orphan
+ * path existed) falls through once so the ref is re-resolved — an on-disk
+ * orphan reaches the guarded engine, a truly absent path re-marks terminal
+ * with the new verified-absent detail. After a successful marker rewrite,
+ * the new detail never matches the legacy string and later sweeps skip
+ * before aven. Journal-write failures retain ordinary retry semantics.
  */
 export async function sweepMergedFlowWorktrees(
   pi: ExtensionAPI,
@@ -313,9 +367,23 @@ export async function sweepMergedFlowWorktrees(
     } catch {
       continue
     }
-    const prior = lastSweepOutcome(events)
+    const prior = lastSweepDiagnosis(events)
     if (prior !== null && isTerminalSweepOutcome(prior.outcome)) {
-      continue
+      // AIDEV-NOTE: PMR-PB3Z 2.4 — the single terminal-skip exception: a
+      // legacy gone-noop (exact old detail, written before the orphan
+      // binding existed) falls through ONCE so 2.1/2.3 re-resolve it — an
+      // on-disk orphan reaches the guarded engine, a truly absent path
+      // re-marks terminal with the new verified-absent detail. Once that
+      // marker is persisted, its detail no longer matches the exception.
+      // Failed marker writes leave the legacy state intact for a retry.
+      if (
+        prior.outcome === 'noop' &&
+        prior.detail === LEGACY_GONE_NOOP_DETAIL
+      ) {
+        // fall through to re-resolution
+      } else {
+        continue
+      }
     }
     const candidate = sweepCandidateInput(events)
     if (candidate === null) {

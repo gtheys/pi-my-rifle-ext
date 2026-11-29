@@ -9,6 +9,7 @@ import {
 } from '../run-state.ts'
 import {
   isTerminalSweepOutcome,
+  lastSweepDiagnosis,
   lastSweepOutcome,
   refsFromRunsDir,
   sweepCandidateInput,
@@ -69,6 +70,38 @@ test('lastSweepOutcome: returns the latest worktree-sweep event', () => {
 test('lastSweepOutcome: null when there are no sweep events', () => {
   assert.equal(lastSweepOutcome([runStart('t0')]), null)
   assert.equal(lastSweepOutcome([]), null)
+})
+
+// --- lastSweepDiagnosis ---
+
+test('lastSweepDiagnosis: returns the latest sweep event with its detail', () => {
+  const events = [
+    runStart('t0'),
+    sweepEvent({ at: 't1', outcome: 'deferred', detail: 'in-flight agent' }),
+    sweepEvent({
+      at: 't2',
+      source: 'flow-done',
+      outcome: 'noop',
+      detail: 'recorded worktree gone or absent from herdr',
+    }),
+  ]
+  assert.deepEqual(lastSweepDiagnosis(events), {
+    outcome: 'noop',
+    source: 'flow-done',
+    detail: 'recorded worktree gone or absent from herdr',
+  })
+})
+
+test('lastSweepDiagnosis: omits detail when the latest event has none', () => {
+  const events = [sweepEvent({ at: 't1', outcome: 'removed' })]
+  const diagnosis = lastSweepDiagnosis(events)
+  assert.deepEqual(diagnosis, { outcome: 'removed', source: 'sweep' })
+  assert.equal(diagnosis && 'detail' in diagnosis, false)
+})
+
+test('lastSweepDiagnosis: null when there are no sweep events', () => {
+  assert.equal(lastSweepDiagnosis([runStart('t0')]), null)
+  assert.equal(lastSweepDiagnosis([]), null)
 })
 
 // --- refsFromRunsDir ---
@@ -1452,6 +1485,213 @@ test('sweep scenario 16: true-gone is a terminal noop with the verified-absent d
     await fx.run()
     assert.equal(fx.markersFor(ref).length, 1, 'terminal noop skips re-runs')
     assert.deepEqual(fx.avenRefs(), [], 'zero aven execs on re-run')
+  })
+})
+
+// AIDEV-NOTE: PMR-PB3Z (2.4) — legacy-noop reconciliation. A seeded terminal
+// noop carrying the LEGACY gone detail (`recorded worktree gone or absent
+// from herdr`) is the single exception to the terminal skip: the ref falls
+// through once, re-resolves to the on-disk orphan, runs the guarded engine,
+// and lands a rewritten terminal marker so every later sweep skips cheaply
+// before aven. (Written red while the terminal skip still short-circuited
+// every terminal outcome; green since 2.4 added the bounded exception.)
+test('sweep scenario 17: legacy gone-noop over an on-disk orphan is re-processed exactly once (PMR-PB3Z 2.4)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const ref = 'PMR-SWO5'
+    const fx = makeSweepHarness({
+      refs: [
+        {
+          ref,
+          labels: DONE_LABELS,
+          orphan: true,
+          seedEvents: [
+            {
+              kind: 'worktree-sweep',
+              at: 't2',
+              ref,
+              source: 'sweep',
+              outcome: 'noop',
+              detail: 'recorded worktree gone or absent from herdr',
+            },
+          ],
+        },
+      ],
+      mergeBaseOk: true,
+      bystanderWorktree: true,
+    })
+    const wtPath = fx.wtPathFor(ref)
+    assert.ok(existsSync(wtPath), 'orphan directory exists on disk')
+
+    await fx.run()
+
+    // The seeded terminal legacy noop did NOT skip: the ref was re-resolved
+    // (aven show ran) instead of short-circuiting on the terminal marker.
+    assert.deepEqual(
+      fx.avenRefs(),
+      [ref],
+      'legacy-detail noop falls through the terminal skip to re-resolution',
+    )
+    // The guarded orphan engine ran exactly once, never via herdr.
+    assert.deepEqual(
+      fx.gitWorktreeRemoves,
+      [`worktree remove ${wtPath}`],
+      'declared git worktree remove executed for the orphan path',
+    )
+    assert.equal(fx.herdrRemoves.length, 0, 'orphan removal never uses herdr')
+
+    // A NEW terminal marker replaced the legacy detail; the latest detail is
+    // no longer the legacy string, so the exception is spent.
+    const markers = fx.markersFor(ref)
+    assert.equal(
+      markers.length,
+      2,
+      'seeded legacy marker plus exactly one new terminal marker',
+    )
+    assert.equal(markers[1].outcome, 'removed')
+    assert.notEqual(
+      markers[1].detail,
+      'recorded worktree gone or absent from herdr',
+      'new terminal detail is not the legacy string',
+    )
+
+    // Second run: the rewritten terminal marker skips before any aven exec.
+    await fx.run()
+    assert.deepEqual(
+      fx.avenRefs(),
+      [],
+      'rewritten terminal marker: zero aven execs on re-run',
+    )
+    assert.equal(fx.gitWorktreeRemoves.length, 1, 'no second removal')
+    assert.equal(fx.markersFor(ref).length, 2, 'no marker appended on re-run')
+  })
+})
+
+test('sweep scenario 18: legacy gone-noop over a truly absent path re-marks terminal once (PMR-PB3Z 2.4)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const missingPath = path.join(SWEEP_WT_ROOT, 'pmr-swo6-never-created')
+    const ref = 'PMR-SWO6'
+    const fx = makeSweepHarness({
+      refs: [
+        {
+          ref,
+          labels: DONE_LABELS,
+          showBody: sweepShowBody(ref, missingPath, 'feat/sweep-pmr-swo6'),
+          seedEvents: [
+            {
+              kind: 'worktree-sweep',
+              at: 't2',
+              ref,
+              source: 'sweep',
+              outcome: 'noop',
+              detail: 'recorded worktree gone or absent from herdr',
+            },
+          ],
+        },
+      ],
+      mergeBaseOk: true,
+    })
+
+    await fx.run()
+
+    // The legacy noop fell through to re-resolution in a single pass.
+    assert.deepEqual(
+      fx.avenRefs(),
+      [ref],
+      'legacy-detail noop falls through the terminal skip to re-resolution',
+    )
+    assert.equal(fx.gitWorktreeRemoves.length, 0)
+    assert.equal(fx.herdrRemoves.length, 0)
+
+    // The re-verification re-marked terminal with the NEW verified-absent
+    // detail — the legacy string is gone from the latest marker.
+    const markers = fx.markersFor(ref)
+    assert.equal(
+      markers.length,
+      2,
+      'seeded legacy marker plus exactly one new terminal marker',
+    )
+    assert.equal(markers[1].outcome, 'noop')
+    assert.equal(
+      markers[1].detail,
+      'recorded worktree gone: path verified absent from disk',
+      'real-gone re-marks terminal with the new verified-absent detail',
+    )
+
+    // Second run: the rewritten marker skips before any aven exec.
+    await fx.run()
+    assert.deepEqual(
+      fx.avenRefs(),
+      [],
+      'rewritten terminal marker: zero aven execs on re-run',
+    )
+    assert.equal(fx.markersFor(ref).length, 2, 'no marker appended on re-run')
+  })
+})
+
+test('sweep scenario 19: non-legacy terminal markers still skip before any aven exec (PMR-PB3Z 2.4)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const fx = makeSweepHarness({
+      refs: [
+        {
+          ref: 'PMR-SWN1',
+          labels: DONE_LABELS,
+          seedEvents: [
+            {
+              kind: 'worktree-sweep',
+              at: 't2',
+              ref: 'PMR-SWN1',
+              source: 'sweep',
+              outcome: 'noop',
+              detail: 'no recorded worktree note',
+            },
+          ],
+        },
+        {
+          ref: 'PMR-SWN2',
+          labels: DONE_LABELS,
+          seedEvents: [
+            {
+              kind: 'worktree-sweep',
+              at: 't2',
+              ref: 'PMR-SWN2',
+              source: 'sweep',
+              outcome: 'noop',
+              detail: 'recorded worktree gone: path verified absent from disk',
+            },
+          ],
+        },
+        {
+          ref: 'PMR-SWN3',
+          labels: DONE_LABELS,
+          seedEvents: [
+            {
+              kind: 'worktree-sweep',
+              at: 't2',
+              ref: 'PMR-SWN3',
+              source: 'sweep',
+              outcome: 'removed',
+              detail: 'earlier sweep',
+            },
+          ],
+        },
+      ],
+      mergeBaseOk: true,
+    })
+    await fx.run()
+    assert.deepEqual(
+      fx.avenRefs(),
+      [],
+      'none-noop, new-gone-noop, and removed all skip before aven',
+    )
+    assert.equal(fx.herdrRemoves.length, 0)
+    assert.equal(fx.gitWorktreeRemoves.length, 0)
+    // markersFor includes the seeded terminal markers; assert nothing was
+    // APPENDED by the run.
+    assert.equal(
+      fx.appendedEvents.filter((e) => e.kind === 'worktree-sweep').length,
+      0,
+      'no new marker appended for any terminal ref',
+    )
   })
 })
 
