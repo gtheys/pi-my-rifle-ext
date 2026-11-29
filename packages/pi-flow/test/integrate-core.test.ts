@@ -114,6 +114,7 @@ interface FakeState {
 }
 
 interface Calls {
+  execs: number
   rebase: number
   suites: number
   advancement: Array<{ mainRepo: string; branch: string }>
@@ -146,6 +147,7 @@ function makeHarness(
     ...state,
   }
   const calls: Calls = {
+    execs: 0,
     rebase: 0,
     suites: 0,
     advancement: [],
@@ -154,6 +156,7 @@ function makeHarness(
     suiteReceipts: [],
   }
   const exec: Exec = async (cmd, args, options) => {
+    calls.execs += 1
     if (
       cmd === 'git' &&
       args[0] === 'rev-parse' &&
@@ -431,7 +434,7 @@ test('a landing race retries within budget: two declarations, two chained links,
   assert.deepEqual(calls.suiteReceipts, [H1, H2])
 })
 
-test('exhaustion after 3 stale rechecks carries the integrated/tested head and stops declaring (PMR-5NZB 3.2)', async () => {
+test('default budget remains 3: exhaustion carries the tested head and stops declaring (PMR-5NZB 3.2)', async () => {
   const { deps, calls } = makeHarness({
     rebasePlan: [
       { code: 0, advancesTo: H1 },
@@ -547,13 +550,60 @@ test('a fresh cycle continues the cumulative integration-link ordinal', async ()
   assert.equal(calls.receipts[0].attempt, 3)
 })
 
-test('a budget below 1 is refused, not an unbounded or empty loop', async () => {
-  const { deps, calls } = makeHarness({})
-  const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT, 0)
-  if (outcome.kind !== 'refused') {
-    throw new Error(`expected refused, got ${outcome.kind}`)
+test('invalid budgets refuse before any probe or effect declaration', async () => {
+  for (const budget of [0, 4, 1.5, Number.NaN]) {
+    const { deps, calls } = makeHarness({})
+    const outcome = await runIntegrationCycle(
+      deps,
+      REF,
+      MAIN_REPO,
+      BASE,
+      WT,
+      budget,
+    )
+    if (outcome.kind !== 'refused') {
+      throw new Error(
+        `expected budget ${budget} to refuse, got ${outcome.kind}`,
+      )
+    }
+    assert.match(outcome.reason, /integer between 1 and 3/)
+    assert.equal(calls.execs, 0, `budget ${budget} ran an exec probe`)
+    assert.equal(calls.declarations.length, 0)
+    assert.equal(calls.rebase, 0)
+    assert.equal(calls.suites, 0)
+    assert.equal(calls.advancement.length, 0)
+    assert.equal(calls.receipts.length, 0)
+    assert.equal(calls.suiteReceipts.length, 0)
   }
-  assert.equal(calls.declarations.length, 0)
+})
+
+test('budget boundaries 1 and 3 allow exactly that many attempts', async () => {
+  const heads = [H1, H2, H3]
+  for (const budget of [1, 3]) {
+    const rebasePlan: RebaseStep[] = heads
+      .slice(0, budget)
+      .map((advancesTo) => ({ code: 0, advancesTo }))
+    const advancementPlan: MainAdvancementResult[] = Array.from(
+      { length: budget },
+      () => ({ ok: false, kind: 'stale', reason: 'stale' }),
+    )
+    const { deps, calls } = makeHarness({ rebasePlan, advancementPlan })
+    const outcome = await runIntegrationCycle(
+      deps,
+      REF,
+      MAIN_REPO,
+      BASE,
+      WT,
+      budget,
+    )
+    assert.deepEqual(outcome, {
+      kind: 'exhausted',
+      head: heads[budget - 1],
+      attempts: budget,
+    })
+    assert.equal(calls.declarations.length, budget)
+    assert.equal(calls.rebase, budget)
+  }
 })
 
 // ---------------------------------------------------------------------------

@@ -667,10 +667,15 @@ export async function runIntegrationCycle(
   worktreePath: string,
   budget: number = DEFAULT_INTEGRATION_BUDGET,
 ): Promise<IntegrationOutcome> {
-  if (budget < 1) {
+  // AIDEV-NOTE: Reject invalid budgets before any probe or effect declaration.
+  if (
+    !Number.isInteger(budget) ||
+    budget < 1 ||
+    budget > DEFAULT_INTEGRATION_BUDGET
+  ) {
     return {
       kind: 'refused',
-      reason: `the integration budget must be >= 1 (got ${budget})`,
+      reason: `the integration budget must be an integer between 1 and ${DEFAULT_INTEGRATION_BUDGET} (got ${budget})`,
     }
   }
   // AIDEV-NOTE: PMR-5NZB 3.2 review P2 — probe mid-rebase BEFORE declaring
