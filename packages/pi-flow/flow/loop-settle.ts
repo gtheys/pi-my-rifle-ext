@@ -52,10 +52,12 @@ export class FlowSettleEngine {
   // overwrite the seeded validateStartedAt (blockers-note cutoff)
   private pendingResume = false
   // AIDEV-NOTE: PMR-ZV9Y 2.1 — pairing guard for plan.spec-approval. The
-  // spec-approval pause journals step-start; the step-stop is emitted where
-  // the plan phase completes (advanceAfter). This flag keeps them paired so an
-  // orphan stop never appears when a run never paused for approval. Seeded on
-  // a cross-process resume from the journal tail (resumePlanApprovalOpen).
+  // spec-approval pause journals step-start; the step-stop is emitted by
+  // closeSpecApprovalStepIfOpen on the loop restart (start()). This flag
+  // keeps them paired so an orphan stop never appears when a run never
+  // paused for approval. Seeded on a cross-process resume from the journal
+  // tail (resumePlanApprovalOpen). PMR-F79K: the restart close is the ONLY
+  // close — the advanceAfter pairing-guard stop was removed as unreachable.
   private specApprovalStepOpen = false
 
   private readonly deps: FlowLoopDeps

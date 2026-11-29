@@ -68,9 +68,12 @@ export function resumeV2StateFromEvents(
  * AIDEV-NOTE: PMR-ZV9Y 2.1 — is a plan.spec-approval step open on resume? A
  * restart after the spec-approval pause must still emit the matching
  * step-stop; this flag (seeded here from the raw step events) drives the
- * pairing guard in advanceAfter so only a real, unresolved start yields a
- * stop. The step boundary is journaled-only evidence, so the scan is over the
- * raw event list, not the projection.
+ * restart close in closeSpecApprovalStepIfOpen (flow/loop-settle.ts, called
+ * from start()) so only a real, unresolved start yields a stop. PMR-F79K:
+ * that restart close is the ONLY plan.spec-approval close — the old
+ * advanceAfter pairing-guard stop was removed as unreachable. The step
+ * boundary is journaled-only evidence, so the scan is over the raw event
+ * list, not the projection.
  */
 export function resumePlanApprovalOpenFromEvents(
   events: readonly FlowRunEvent[] | null,
