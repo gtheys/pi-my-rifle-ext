@@ -103,6 +103,11 @@ resumes automatically once the tree exists and the human records the
 answer; if the auto-resume does not land, the human reruns "/flow
 <ticket ref>" manually.`
 
+// AIDEV-NOTE: raw Aven CLI commands use the main checkout's project path
+// mappings; implementation remains isolated in the flow worktree.
+const AVEN_CWD_RULE =
+  'Run every raw `aven` command from the main checkout (for example, `cd <main checkout> && aven ...`); keep implementation in the flow worktree.'
+
 export function buildPlanPrompt(input: PlanPromptInput): string {
   const header = `Plan phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
   if (input.mode === 'personal' && input.yolo === true) {
@@ -120,12 +125,14 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
      Skip step 5.`
   if (input.mode === 'work') {
     return `${header}
+${AVEN_CWD_RULE}
 Invoke the user's existing feature-plan-aven skill (engineering:feature-plan-aven)
 for the Jira ticket ${input.ref}. Follow its workflow exactly — pickup,
 interview, scout, planner, plan.md, aven phase/subtask hierarchy — unchanged.
 ${APPROVAL_SUFFIX}`
   }
   return `${header}
+${AVEN_CWD_RULE}
 Personal aven flow. Steps:
 
 1. Fetch ticket ${input.ref} and any aven notes on it (extra info) with
@@ -183,6 +190,7 @@ ${APPROVAL_SUFFIX}`
 // never reached. Oneshot keeps today's flow_phase_complete(plan) behavior.
 function yoloPersonalPrompt(ref: string): string {
   return `Plan phase (PIV flow). Mode: personal. Ref: ${ref}. YOLO run: gates are skipped — act autonomously, no human confirmation steps.
+${AVEN_CWD_RULE}
 Personal aven flow (yolo variant). Steps:
 
 1. Fetch ticket ${ref} and any aven notes on it (extra info) with

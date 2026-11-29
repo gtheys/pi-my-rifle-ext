@@ -27,6 +27,11 @@ export interface FeedbackPromptInput {
 
 const MECHANICAL = [...FIX_NOW_SEVERITIES].join(', ')
 
+// AIDEV-NOTE: raw Aven CLI commands use the main checkout's project path
+// mappings; implementation remains isolated in the flow worktree.
+const AVEN_CWD_RULE =
+  'Run every raw `aven` command from the main checkout (for example, `cd <main checkout> && aven ...`); keep implementation in the flow worktree.'
+
 function workSection(ref: string): string {
   return `Run the feedback work gate on ${ref}'s PR. Execute IN ORDER:
 
@@ -214,7 +219,7 @@ export function buildFeedbackPrompt(input: FeedbackPromptInput): string {
   } else {
     section = workSection(input.ref)
   }
-  return `${header}\n${section}`
+  return `${header}\n${AVEN_CWD_RULE}\n${section}`
 }
 
 // AIDEV-NOTE: re-export so prompt consumers and tests share one classifier.

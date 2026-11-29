@@ -1278,6 +1278,26 @@ test('worktree create: succeeding declare mirrors herdr argv and behaves as toda
   )
 })
 
+// AIDEV-NOTE: the create result is the worker handoff seam. It must separate
+// the implementation cwd from the main-checkout cwd required by raw Aven CLI.
+test('worktree create: result directs raw aven commands to the main checkout', async () => {
+  const { exec } = makeCreateExec()
+  const effects = makeFakeEffects(true)
+  const execute = makeWorktreeTool([], { exec, deps: { effects } })
+  const result = await execute(
+    'call-aven-cwd',
+    { action: 'create', branch: 'feat/x' },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /Aven: run raw commands from the main checkout/)
+  assert.ok(text.includes('cd /tmp/main-checkout && aven ...'))
+  assert.match(text, /keep implementation in the worktree/)
+  assert.match(text, /Next: cd \/tmp\/herdr-wt\/feat-x/)
+})
+
 test('worktree create: declaration lands under the active flow ref, else worktree-ops', async () => {
   const active = makeCreateExec()
   const activeEffects = makeFakeEffects(true)

@@ -37,6 +37,26 @@ test('plan: prompt carries the plan.md path from gitRoot', async () => {
   assert.match(result.prompt, /plan\.md/)
 })
 
+// AIDEV-NOTE: raw Aven CLI path mappings live on the main checkout; prompt
+// regressions pin that routing without naming a workspace or changing Aven.
+const AVEN_MAIN_CHECKOUT_RULE =
+  /Run every raw `aven` command from the main checkout/
+
+test('plan: every route directs raw aven commands to the main checkout', async () => {
+  const inputs = [
+    BASE,
+    { ...BASE, mode: 'work' as const },
+    { ...BASE, yolo: true },
+  ]
+  for (const input of inputs) {
+    const result = await buildPhasePrompt('plan', input)
+    assert.equal(result.kind, 'send')
+    if (result.kind !== 'send') continue
+    assert.match(result.prompt, AVEN_MAIN_CHECKOUT_RULE)
+    assert.match(result.prompt, /keep implementation in the flow worktree/)
+  }
+})
+
 test('implement: refuses without the planned label', async () => {
   const result = await buildPhasePrompt('implement', BASE)
   assert.equal(result.kind, 'block')
@@ -210,6 +230,21 @@ test('feedback: work mode sends', async () => {
   assert.equal(result.kind, 'send')
 })
 
+test('feedback: every route directs raw aven commands to the main checkout', async () => {
+  const inputs = [
+    BASE,
+    { ...BASE, mode: 'work' as const },
+    { ...BASE, yolo: true },
+  ]
+  for (const input of inputs) {
+    const result = await buildPhasePrompt('feedback', input)
+    assert.equal(result.kind, 'send')
+    if (result.kind !== 'send') continue
+    assert.match(result.prompt, AVEN_MAIN_CHECKOUT_RULE)
+    assert.match(result.prompt, /keep implementation in the flow worktree/)
+  }
+})
+
 test('feedback: personal mode sends the wrap-up prompt (PMR-81SX)', async () => {
   const result = await buildPhasePrompt('feedback', BASE)
   assert.equal(result.kind, 'send')
@@ -251,9 +286,10 @@ test('yolo: the prompt input carries the yolo bit (PMR yolo plan 2.1)', async ()
 // the yolo branch can never leak into it. The golden text is POST-DMHH: it
 // carries the plan.route-confirmed prose added by PMR-GXFR and the
 // receipt-as-approval-signal rewrite of APPROVAL_SUFFIX + step 5
-// (PMR-DMHH 4.1), so this pin asserts "unchanged since post-DMHH", not the
-// original pre-yolo invariant.
+// (PMR-DMHH 4.1). The pin now also covers the raw-Aven main-checkout cwd
+// rule shared by every plan route.
 const NON_YOLO_PERSONAL_PLAN_PROMPT = `Plan phase (PIV flow). Mode: personal. Ref: TP-1.
+Run every raw \`aven\` command from the main checkout (for example, \`cd <main checkout> && aven ...\`); keep implementation in the flow worktree.
 Personal aven flow. Steps:
 
 1. Fetch ticket TP-1 and any aven notes on it (extra info) with
@@ -340,7 +376,7 @@ resumes automatically once the tree exists and the human records the
 answer; if the auto-resume does not land, the human reruns "/flow
 <ticket ref>" manually.`
 
-test('plan: non-yolo personal prompt is byte-identical to the post-DMHH text (yolo 4.1 / PMR-DMHH 4.1)', async () => {
+test('plan: non-yolo personal prompt matches the pinned text (yolo 4.1 / PMR-DMHH 4.1)', async () => {
   const result = await buildPhasePrompt('plan', BASE)
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
@@ -621,11 +657,12 @@ test('yolo validate: oneshot label names ticket description as spec source (yolo
 })
 
 // AIDEV-NOTE: yolo 4.3 — byte-pin the non-yolo personal feedback prompt so
-// the yolo branch can never leak into it.
+// the yolo branch can never leak into it. The pin also covers the raw-Aven
+// main-checkout cwd rule shared by every feedback route.
 const NON_YOLO_PERSONAL_FEEDBACK_PROMPT =
-  'Feedback phase (PIV flow). Mode: personal. Ref: TP-1.\nClose out the personal-mode flow on TP-1. The validate phase\'s\nhuman code-review gate has already merged the flow branch into main with a\nlocal ff-only merge. The flow is STILL loop-active: push stays blocked, and\nyou must NOT call the flow_land tool again — its landing state is already\nconsumed. Execute IN ORDER:\n\n1. Verify the merge actually landed: run\n   `git -C <main repo> merge-base --is-ancestor <flow branch> main`\n   (main repo = first entry of `git worktree list`). If it fails (exit\n   code non-zero), write an aven note on TP-1 containing\n   "reviewed-at: <git rev-parse HEAD>" plus a one-line description of the\n   missing merge, and STOP and ask the human — do not merge yourself, do\n   not force anything, do not continue to the next steps.\n2. Write the outcome summary as an aven note on TP-1, following this\n   contract exactly: a "## Outcome summary" heading with "### What\n   shipped", "### Test evidence" and "### Review verdict" sections\n   (whatShipped / testEvidence / reviewVerdict). Gather the content from\n   this run\'s notes, commits, and test output. If any section has no\n   content, write an aven note on TP-1 containing\n   "reviewed-at: <git rev-parse HEAD>" instead and STOP and ask the human —\n   never invent filler. The outcome-summary note MUST exist before TP-1\n   can be set to done (canClose contract) — never skip it.\n3. Review-feedback triage: collect every non-blocking review observation\n   (P2/P3, "for later", "non-blocking", "worth knowing") recorded in the\n   review notes and artifacts on TP-1 during this flow, and file each\n   actionable one as its OWN backlog ticket: aven add "<sentence-case\n   title>" --label review-feedback --status backlog --priority\n   <medium|low> --description "..." (create the label first with\n   `aven label create` if missing). Each description carries the finding,\n   the source note/artifact id, file references, and a done-when; skip\n   purely informational/self-healing notes and anything an open ticket\n   already covers; mention siblings ("related to PMR-XXXX") when one\n   exists. If there are no non-blocking observations, skip silently.\n4. Wrap up IN ORDER: first set TP-1 to done with\n   `aven edit TP-1 --status done`, THEN call the flow_phase_complete\n   tool with ref=TP-1 and phase="feedback" — it applies the "done" label\n   after re-checking the gates, and its result confirms the label landed.\n   The aven edit is the verified last step; do not run them in the other\n   order.\n5. Idempotency: if TP-1 is already status done, or a step above was\n   already recorded (outcome-summary note exists, review-feedback tickets\n   already filed), treat that step as success and move on — never fail the\n   close-out because a step already ran. This flow may be a oneshot with no\n   plan artifact: do not assume or look for a plan.md; the ticket\n   description is the spec.\n6. After flow_phase_complete returns ok, report the outcome counts (what\n   shipped, review verdict, review-feedback ticket refs) in your reply.\n   The harness removes the flow worktree automatically — no manual\n   `git worktree remove` is needed.'
+  'Feedback phase (PIV flow). Mode: personal. Ref: TP-1.\nRun every raw `aven` command from the main checkout (for example, `cd <main checkout> && aven ...`); keep implementation in the flow worktree.\nClose out the personal-mode flow on TP-1. The validate phase\'s\nhuman code-review gate has already merged the flow branch into main with a\nlocal ff-only merge. The flow is STILL loop-active: push stays blocked, and\nyou must NOT call the flow_land tool again — its landing state is already\nconsumed. Execute IN ORDER:\n\n1. Verify the merge actually landed: run\n   `git -C <main repo> merge-base --is-ancestor <flow branch> main`\n   (main repo = first entry of `git worktree list`). If it fails (exit\n   code non-zero), write an aven note on TP-1 containing\n   "reviewed-at: <git rev-parse HEAD>" plus a one-line description of the\n   missing merge, and STOP and ask the human — do not merge yourself, do\n   not force anything, do not continue to the next steps.\n2. Write the outcome summary as an aven note on TP-1, following this\n   contract exactly: a "## Outcome summary" heading with "### What\n   shipped", "### Test evidence" and "### Review verdict" sections\n   (whatShipped / testEvidence / reviewVerdict). Gather the content from\n   this run\'s notes, commits, and test output. If any section has no\n   content, write an aven note on TP-1 containing\n   "reviewed-at: <git rev-parse HEAD>" instead and STOP and ask the human —\n   never invent filler. The outcome-summary note MUST exist before TP-1\n   can be set to done (canClose contract) — never skip it.\n3. Review-feedback triage: collect every non-blocking review observation\n   (P2/P3, "for later", "non-blocking", "worth knowing") recorded in the\n   review notes and artifacts on TP-1 during this flow, and file each\n   actionable one as its OWN backlog ticket: aven add "<sentence-case\n   title>" --label review-feedback --status backlog --priority\n   <medium|low> --description "..." (create the label first with\n   `aven label create` if missing). Each description carries the finding,\n   the source note/artifact id, file references, and a done-when; skip\n   purely informational/self-healing notes and anything an open ticket\n   already covers; mention siblings ("related to PMR-XXXX") when one\n   exists. If there are no non-blocking observations, skip silently.\n4. Wrap up IN ORDER: first set TP-1 to done with\n   `aven edit TP-1 --status done`, THEN call the flow_phase_complete\n   tool with ref=TP-1 and phase="feedback" — it applies the "done" label\n   after re-checking the gates, and its result confirms the label landed.\n   The aven edit is the verified last step; do not run them in the other\n   order.\n5. Idempotency: if TP-1 is already status done, or a step above was\n   already recorded (outcome-summary note exists, review-feedback tickets\n   already filed), treat that step as success and move on — never fail the\n   close-out because a step already ran. This flow may be a oneshot with no\n   plan artifact: do not assume or look for a plan.md; the ticket\n   description is the spec.\n6. After flow_phase_complete returns ok, report the outcome counts (what\n   shipped, review verdict, review-feedback ticket refs) in your reply.\n   The harness removes the flow worktree automatically — no manual\n   `git worktree remove` is needed.'
 
-test('feedback: non-yolo personal prompt is byte-identical to the pre-yolo text (yolo 4.3)', async () => {
+test('feedback: non-yolo personal prompt matches the pinned text (yolo 4.3)', async () => {
   const result = await buildPhasePrompt('feedback', BASE)
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return

@@ -313,6 +313,8 @@ async function createFlow(
     envLine = envCopied.join(', ')
   }
 
+  // AIDEV-NOTE: raw Aven CLI commands resolve project paths from the main
+  // checkout, while all implementation remains in the created worktree.
   const lines = [
     `Worktree ready: ${derived.branch}`,
     `Path: ${path}`,
@@ -321,6 +323,7 @@ async function createFlow(
     `Bootstrap:\n${bootstrapLines}`,
     `Env files copied: ${envLine}`,
     `Next: cd ${path} && pi -c  (or spawn a subagent with cwd ${path})`,
+    `Aven: run raw commands from the main checkout (cd ${mainPath} && aven ...); keep implementation in the worktree`,
   ]
   if (!flowBound) {
     lines.push(NO_ACTIVE_FLOW_WARNING)

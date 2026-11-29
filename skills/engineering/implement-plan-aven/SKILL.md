@@ -12,6 +12,12 @@ phase. Each phase closes with the test/commit cycle — phases are testable
 blocks (see "Phase discipline" in `feature-plan-aven`; this skill enforces
 it, it does not redefine it).
 
+**Raw Aven cwd in worktree runs:** run every raw `aven ...` command from the
+main checkout, never from `WORKTREE_PATH` (for example, `cd
+<MAIN_CHECKOUT_PATH> && aven ...`). Implementation, git, and test commands
+still run in the worktree. Do not register the worktree with Aven or add a
+workspace flag to work around cwd routing.
+
 ## Input contract
 
 The user provides a **feature ref** — an aven ref (e.g. `PMR-ZTVG`) or a Jira
@@ -120,6 +126,7 @@ record clarifications and the outcome via `aven note` on the epic.
 7. Leave the outcome on the ticket and close it:
 
    ```bash
+   cd <MAIN_CHECKOUT_PATH>
    aven note <REF> --stdin <<'EOF'
    Oneshot: <what was done>. Commit <hash>.
    EOF
@@ -389,6 +396,7 @@ inline; same steps otherwise. When in doubt, spawn the worker.
 4. Commit, then close the phase in aven:
 
    ```bash
+   cd <MAIN_CHECKOUT_PATH>
    aven edit <PHASE_REF> --status done
    ```
 
@@ -410,6 +418,7 @@ Worktree mode — finish the feature (the workmux `merge` moment):
 2. Leave the durable record on the feature ticket:
 
    ```bash
+   cd <MAIN_CHECKOUT_PATH>
    aven note <FEATURE_REF> --stdin <<'EOF'
    PR: <pr-url> branch: <branch> worktree: <WORKTREE_PATH>
    EOF
