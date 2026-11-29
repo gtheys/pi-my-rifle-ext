@@ -51,6 +51,17 @@ const CLOSURE_ROOTS = [
   // steps.ts fails here, not in production. The transitive walk below strips
   // the type-only './orchestrate.ts' so orchestrate.ts is never loaded.
   'flow/steps.ts',
+  // AIDEV-NOTE (PMR-45VS review-fix, reviewed-at 7b4d659): the cost-rows
+  // family split produced three siblings (journal / rows / push) that the
+  // family-wide "Locked textually" claim covered only through cost-rows.ts's
+  // facade ALLOWED list — the transitive walk alone cannot reject a sibling's
+  // own import of @earendil-works/pi-coding-agent, ../config.ts or another
+  // session-side module. Registering each sibling as its own root gives it
+  // the per-root textual allowlist precedent (run-health/state-metrics/
+  // steps), so the direct-import check bites at the exact seam.
+  'flow/cost-rows-journal.ts',
+  'flow/cost-rows-rows.ts',
+  'flow/cost-rows-push.ts',
 ]
 
 /** Everything flow/cost-rows.ts is allowed to import. */
@@ -115,9 +126,10 @@ test('the guard itself rejects the package root and the pi runtime', () => {
   assert.ok(isAllowed('node:fs'))
 })
 
-// AIDEV-NOTE (PMR-ZV9Y 3.2): per-root node-only allowlists for the two modules
-// the v2 render added to the push chain. An edge to the pi runtime, the
-// package root, `flow/cost.ts`, `flow/loop.ts` or any other session-side
+// AIDEV-NOTE (PMR-ZV9Y 3.2): per-root node-only allowlists for every closure
+// root (originally the two modules the v2 render added to the push chain;
+// PMR-45VS added the three cost-rows siblings). An edge to the pi runtime,
+// the package root, `flow/cost.ts`, `flow/loop.ts` or any other session-side
 // module fails here instead of crashing the daemon in production.
 //
 // AIDEV-NOTE (PMR-ZV9Y fix-round-3, deviation #3): `flow/steps.ts` is NOT
@@ -158,6 +170,37 @@ const ROOT_ALLOWLISTS: Record<string, readonly string[]> = {
   // behind. Nothing else is allowlisted: any other edge fails the per-root
   // check.
   'flow/steps.ts': ['./orchestrate.ts'],
+  // AIDEV-NOTE (PMR-45VS review-fix): exact per-sibling subsets of the facade
+  // ALLOWED list, derived from each sibling's actual current imports — NOT the
+  // broad facade array. The transitive walk only rejects edges to
+  // flow/cost.ts / cost-command.ts / the package root; a sibling importing
+  // @earendil-works/pi-coding-agent or ../config.ts directly would slip past
+  // it, so the narrow per-root allowlist is what rejects that class. Do not
+  // widen an entry to silence a failure — a new edge here is a contract
+  // change that needs its own justification.
+  // journal: types only; the single '../run-state.ts' import is type-only
+  // (erased at runtime), so the daemon loads nothing from this module's graph.
+  'flow/cost-rows-journal.ts': ['../run-state.ts'],
+  // rows: rollup over the journal; the two subagent subpaths are the same
+  // node-only entries the facade uses (never the package root).
+  'flow/cost-rows-rows.ts': [
+    '../run-state.ts',
+    './agent-role.ts',
+    './cost-rows-journal.ts',
+    '@gtheys/pi-interactive-subagents/usage',
+    '@gtheys/pi-interactive-subagents/assignments',
+  ],
+  // push: body builder over the rows/journal vocabulary plus the run-health
+  // lines; its './cost-rows-journal.ts' / './cost-rows-rows.ts' edges are
+  // type-only (erased at runtime), the './run-health.ts' edge is the value
+  // edge that keeps the v2 metric render daemon-reachable.
+  'flow/cost-rows-push.ts': [
+    '../run-state.ts',
+    './agent-role.ts',
+    './cost-rows-journal.ts',
+    './cost-rows-rows.ts',
+    './run-health.ts',
+  ],
 }
 
 function isAllowedIn(specifier: string, root: string): boolean {
