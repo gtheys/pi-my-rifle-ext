@@ -11,9 +11,16 @@
 // work mode keeps its recorded-sha semantics byte-for-byte (ISC-4). Case 2
 // pins the no-rebase contract (ISC-1/ISC-8): merge-base(HEAD, main) ==
 // flowbasesha, so an unrebased flow resolves exactly the recorded range.
-// History: this file pinned the PMR-7N3D gate-time merge-base policy
-// (personal re-anchored to merge-base(HEAD, <local branch>) after a rebase)
-// — PMR-5NZB replaced that mechanism. Template:
+// The remaining fixtures drive resolveStableRange (shared/stable-range.ts)
+// directly against real git for the full typed-refusal matrix: main-advance
+// stability (ISC-1, the core proof), base-merged-into-flow 'diverged',
+// garbage-sha 'corrupt-sha', missing-sha 'no-sha', and unbound 'no-binding'
+// with the PMR-182S reason. The final fixture pins ISC-14 end-to-end: a
+// GateTarget built via buildReviewGatePin still verifies after main
+// advances mid-open-review, while flow HEAD movement stales it. History:
+// this file pinned the PMR-7N3D gate-time merge-base policy (personal
+// re-anchored to merge-base(HEAD, <local branch>) after a rebase) —
+// PMR-5NZB replaced that mechanism. Template:
 // test/flow-base-real-git.test.ts; rebase pattern:
 // test/land-advancement-real-git.test.ts rebaseOntoMain.
 import assert from 'node:assert/strict'
@@ -21,9 +28,15 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { after } from 'node:test'
+import { buildReviewGatePin } from '../review/review.ts'
 import { commitMessagesForRange } from '../shared/diff-base.ts'
 import { readFlowBase, recordFlowBase } from '../shared/flow-base.ts'
+import { resolveStableRange } from '../shared/stable-range.ts'
 import { resolveDeviationRange } from '../tools/deviation.ts'
+import {
+  reviewedRangeLine,
+  verifyGateWithExec,
+} from '../validate/gate-target.ts'
 import {
   cleanupSandboxes,
   isolateProcessGitEnv,
@@ -77,6 +90,19 @@ async function setupFlow(): Promise<{
   return { repo, wt, shaA }
 }
 
+// AIDEV-NOTE: PMR-5NZB — the reusable mid-"open review" main advance: an
+// unrelated commit lands on main while the flow branch stays untouched.
+// Phase 3.5's ISC-14 fixture reuses this exact step (build the GateTarget
+// via buildReviewGatePin, advance main with this helper, then
+// verifyGateResult still accepts the echoed verdict). Kept local to this
+// file — importing a test file from another test file would re-register its
+// tests; hoist into a shared fixture module only when a second consumer
+// appears.
+function advanceMain(repo: string, msg = 'unrelated-main-commit'): string {
+  commit(repo, 'other.txt', msg)
+  return git(repo, 'rev-parse', 'main')
+}
+
 after(() => {
   cleanupSandboxes()
 })
@@ -85,8 +111,7 @@ test('real git: rebased personal flow REFUSES the stable-range integrity check; 
   const { repo, wt, shaA } = await setupFlow()
   // Another flow lands on main (touches other.txt), then our branch is
   // rebased onto the moved main — the PMR-1KAE guided procedure.
-  commit(repo, 'other.txt', 'unrelated-main-commit')
-  const mainTip = git(repo, 'rev-parse', 'main')
+  const mainTip = advanceMain(repo)
   git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'rebase', '-q', 'main')
 
   // Personal (PMR-5NZB): the integrity probe merge-base(HEAD, main) is now
@@ -146,5 +171,145 @@ test('real git: unrebased personal flow base equals the recorded flowbasesha', a
     )
     assert.match(log, /F1-feature-work/)
     assert.match(log, /F2-feature-work/)
+  }
+})
+
+test('real git: main advancing with NO flow rebase leaves the stable range byte-identical (ISC-1)', async () => {
+  const { repo, wt, shaA } = await setupFlow()
+
+  // The range BEFORE main advances — this is the range an open review pins.
+  const before = await resolveStableRange(exec, wt)
+  assert.equal(before.ok, true)
+  if (!before.ok) return
+
+  // An unrelated commit lands on main; the flow branch never rebases.
+  const mainTip = advanceMain(repo)
+  assert.notEqual(mainTip, shaA) // the advance really happened
+
+  // The integrity probe is merge-base(HEAD, main) === flowbasesha: main
+  // advancing alone never moves it, so the resolved range must be
+  // byte-identical to the pre-advance range (baseSha, range, commitCount —
+  // the whole FlowRange value).
+  const after = await resolveStableRange(exec, wt)
+  assert.equal(after.ok, true)
+  if (!after.ok) return
+  assert.equal(after.value.baseSha, shaA)
+  assert.equal(after.value.commitCount, 2)
+  assert.deepEqual(after.value, before.value)
+})
+
+test('real git: base merged INTO the flow branch refuses diverged', async () => {
+  const { repo, wt, shaA } = await setupFlow()
+  const mainTip = advanceMain(repo)
+  // The other base-integration shape (no rebase): main is merged into the
+  // flow branch, so merge-base(HEAD, main) moves to the main tip.
+  git(
+    wt,
+    '-c',
+    'user.name=t',
+    '-c',
+    'user.email=t@t',
+    'merge',
+    '-q',
+    '--no-edit',
+    'main',
+  )
+
+  const result = await resolveStableRange(exec, wt)
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.kind, 'diverged')
+  assert.match(result.reason, /integrity check failed/)
+  assert.match(result.reason, /creation-time base/)
+  assert.match(result.reason, /STOP and ask the human/)
+  assert.match(result.reason, /never treat the merge-base as the new base/)
+  assert.ok(result.reason.includes(mainTip))
+  assert.ok(result.reason.includes(shaA))
+})
+
+test('real git: a garbage 40-hex flowbasesha refuses corrupt-sha', async () => {
+  const { wt } = await setupFlow()
+  // A sha that is well-formed but resolves to no commit — damaged metadata,
+  // distinct from a missing sha.
+  git(wt, 'config', 'branch.feat/x.flowbasesha', '0'.repeat(40))
+
+  const result = await resolveStableRange(exec, wt)
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.kind, 'corrupt-sha')
+  assert.match(result.reason, /does not resolve/)
+  assert.match(result.reason, /STOP and ask the human/)
+})
+
+test('real git: an unset flowbasesha (legacy worktree) refuses no-sha', async () => {
+  const { wt } = await setupFlow()
+  // Legacy shape: the branch binding exists but the creation-time SHA was
+  // never recorded.
+  git(wt, 'config', '--unset', 'branch.feat/x.flowbasesha')
+
+  const result = await resolveStableRange(exec, wt)
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.kind, 'no-sha')
+  assert.match(result.reason, /creation-time SHA is missing/)
+  assert.match(result.reason, /STOP and ask the human/)
+})
+
+test('real git: an unbound cwd (no flowbase config) refuses no-binding with the PMR-182S reason', async () => {
+  const { repo } = await setupFlow()
+  // The main checkout is on 'main', which has no flowbase config — the
+  // binding-missing case, whose reason must route to resume/bind and never
+  // suggest hand-setting branch.<branch>.flowbase (PMR-182S).
+  const result = await resolveStableRange(exec, repo)
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.kind, 'no-binding')
+  assert.match(result.reason, /no recorded flow base for 'main'/)
+  assert.match(result.reason, /not the flow worktree/)
+  assert.match(result.reason, /Do NOT set branch\.main\.flowbase by hand/)
+})
+
+test('real git: main advancing mid-open-review keeps the pinned gate target valid (ISC-14)', async () => {
+  const { repo, wt, shaA } = await setupFlow()
+
+  // Pin the open review exactly like the review gate does (PMR-6EEW — pin
+  // at spawn): the stable range's recorded base plumbed as target.branch
+  // through buildReviewGatePin, in the flow worktree.
+  const stable = await resolveStableRange(exec, wt)
+  assert.equal(stable.ok, true)
+  if (!stable.ok) return
+  const pin = await buildReviewGatePin(
+    exec,
+    { type: 'baseBranch', branch: stable.value.baseSha },
+    wt,
+  )
+  assert.ok(pin, 'pin built')
+  if (!pin) return
+  assert.equal(pin.baseSha, shaA)
+
+  // The reviewer echoes its pinned range (the PMR-6EEW echo contract).
+  const artifact = `review prose\n${reviewedRangeLine(pin)}`
+
+  // Main advances while the review is open — the flow branch never moves.
+  const mainTip = advanceMain(repo)
+  assert.notEqual(mainTip, shaA) // the advance really happened
+
+  // The pinned target still verifies: the echo matches and HEAD is
+  // unchanged, so the verdict applies to exactly the bytes that were
+  // pinned. Main advancing does NOT invalidate an open review.
+  const verified = await verifyGateWithExec(exec, wt, pin, artifact)
+  assert.equal(verified.ok, true)
+  if (verified.ok) assert.equal(verified.status, 'pass')
+
+  // Contrast — ISC-14's other half: flow HEAD movement DOES invalidate the
+  // pin (the staleness recheck, same mechanism as the unit-level case in
+  // test/gate-target.test.ts). The echo/diff-hash checks are untouched;
+  // only the re-resolved HEAD differs.
+  commit(wt, 'f.txt', 'F3-late-flow-work')
+  const stale = await verifyGateWithExec(exec, wt, pin, artifact)
+  assert.equal(stale.ok, false)
+  if (!stale.ok) {
+    assert.equal(stale.status, 'stale')
+    assert.match(stale.reason, /HEAD moved/)
   }
 })
