@@ -104,6 +104,9 @@ pi's own packages (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, 
   `docs/pi-flow-observability.md`).
 - [Code review workflow](workflows/code-review.md) — `/review`, `/sonarqube`,
   `/pr-quality`, `/pr-watch`.
+- [Testing & flake stress matrix](workflows/testing.md) — gate commands, the
+  committed pi-flow stress harness, the runner scheduling model, and the
+  classified flake evidence (C1–C4).
 - [Skills & prompts](domain/skills-and-prompts.md) — inventory of `SKILL.md` files and
   when the agent should use them.
 - [Glossary](domain/glossary.md) — project-specific terms (plan-state gate, phase,

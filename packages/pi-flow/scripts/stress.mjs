@@ -14,6 +14,8 @@
 // --quick (default): trio ×3 + gate ×1. --full: A: flow.test.ts ×20,
 // B: trio ×10, C: 3× concurrent gate command ×3 rounds, D: gate ×10,
 // E: root all-workspaces gate ×1.
+// Flake-class table, stress recipe, and 1.2 classification results:
+// openwiki/workflows/testing.md (repo root).
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,6 +46,17 @@ function guessClass(output) {
     if (pattern.test(output)) return name
   }
   return 'unclassified'
+}
+
+// AIDEV-NOTE (PMR-VHEY 1.2): the class guess must run against the FAILING
+// excerpt only — the "failing tests" section of the node --test TAP stream
+// plus stderr. Guessing on whole stdout false-positived C4 on every failing
+// run whose PASSING tests mention sweep/HANDLER_LOG (observed in the 1.2
+// full matrix: all 5 real waitFor-timeout failures were mis-guessed C4).
+function failureExcerpt(stdout, stderr) {
+  const idx = stdout.lastIndexOf('failing tests')
+  const tail = idx >= 0 ? stdout.slice(idx) : stdout
+  return `${tail}\n${stderr}`
 }
 
 function parseArgs(argv) {
@@ -179,7 +192,7 @@ function runOnce(oneLeg, runIndex, logDir) {
       writeFileSync(stderrPath, stderr)
       const exitCode = code ?? 1
       let klass = '-'
-      if (exitCode !== 0) klass = guessClass(`${stdout}\n${stderr}`)
+      if (exitCode !== 0) klass = guessClass(failureExcerpt(stdout, stderr))
       const result = {
         leg: oneLeg.name,
         run: runIndex,
