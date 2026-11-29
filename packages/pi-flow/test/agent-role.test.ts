@@ -9,14 +9,34 @@ import { recordRunEventJournalOnly, runStatePath } from '../run-state.ts'
 import { flowAttributes } from '../telemetry/attributes.ts'
 import { sessionSpanName } from '../telemetry/index.ts'
 
-test('agentRole: type wins, else name before colon, else worker; lowercased and capped', () => {
+test('agentRole: known type wins, else normalized name before colon, else worker', () => {
   assert.equal(agentRole('Scout', 'Explore the auth module'), 'scout')
   assert.equal(agentRole(undefined, "Review: changes against 'abc'"), 'review')
   assert.equal(agentRole('', 'Deviation check: TP-1'), 'deviation check')
+  assert.equal(agentRole('unknown-type', '💬 planner'), 'planner')
   assert.equal(agentRole(null, null), 'worker')
   assert.equal(agentRole(undefined, ''), 'worker')
-  assert.equal(agentRole(undefined, 'x'.repeat(80)).length, 40)
+  assert.equal(agentRole(undefined, 'x'.repeat(80)), 'worker')
   assert.equal(ORCHESTRATOR_ROLE, 'orchestrator')
+})
+
+test('agentRole normalizes decorated per-ticket names into stable roles', () => {
+  const cases = [
+    ['pmr-mh1y worker', 'worker'],
+    ['ABC-123 SCOUT', 'scout'],
+    ['pmr-pcf7-fixer', 'worker'],
+    ['w9te-fixture-isolation', 'worker'],
+    ['💬 planner', 'planner'],
+    ['deviation-check', 'deviation check'],
+    ['spec-publish', 'spec-publish'],
+    ['spec publish', 'spec-publish'],
+    ['resume', 'resume'],
+    ['test', 'test'],
+    ['unrecognized garbage', 'worker'],
+  ] as const
+  for (const [name, expected] of cases) {
+    assert.equal(agentRole(undefined, name), expected, name)
+  }
 })
 
 test('flowAttributes maps PI_SUBAGENT_AGENT to agent.type', () => {

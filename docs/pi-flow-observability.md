@@ -631,10 +631,14 @@ the flow root still names the trace).
 | Nested spawns (a worker spawning scouts) | yes (env is forwarded again) | yes: the worker journals its spawns via inherited `PI_FLOW_REF` (`spawnJournalTarget`, `recordRunEventJournalOnly`: journal only, never the projection) |
 | Agents spawned OUTSIDE a flow (before `/flow` starts, ad hoc) | NO flow attrs: flat spans, random trace, not in the dashboard | NO (no spawn note) — open design question: when does a flow "begin"? |
 
-**Role** (`flow/agent-role.ts`, `agentRole`): agent type (`PI_SUBAGENT_AGENT` / `AssignmentRecord.agent`) first, else
-the name before the first colon, else `worker`; lowercased, max 40 chars. Used for trace session-span names and for
-the metric `pi_flow_run_role_info{ref,session,role} 1` (one per session, emitted by `buildPushBody`; the existing
-cost/token/tool-call label sets are unchanged). Span attribute `agent.type` carries the type.
+**Role** (`flow/agent-role.ts`, `agentRole`): a recognizable agent type (`PI_SUBAGENT_AGENT` /
+`AssignmentRecord.agent`) wins; otherwise the name before the first colon is tried. Both inputs are lowercased and
+stripped of ticket-ref prefixes, generated worktree slugs, emoji and punctuation before being mapped to the closed
+vocabulary `scout | worker | planner | reviewer | review | deviation check | spec-publish | resume | test` (`fixer`
+aliases to `worker`). Unrecognized text falls back to `worker`, so free-text names cannot create new label values.
+Used for trace session-span names and for the metric `pi_flow_run_role_info{ref,session,role} 1` (one per session,
+emitted by `buildPushBody`; the existing cost/token/tool-call label sets are unchanged). Span attribute `agent.type`
+carries the original type.
 
 ## 10. The Grafana boards (rebuilt on v2) + backups
 
