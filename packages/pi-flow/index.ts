@@ -1088,7 +1088,7 @@ export default function (
     // above, but additionally requires an open ask_owner record — it reclassifies
     // the loop's in-flight wait as waiting_human{subagent_ask_pending} so the run
     // shows up on the "Waiting on me — act now" board while a child waits on the
-    // operator (flow/loop.ts onSettled).
+    // operator (flow/loop-settle.ts onSettled).
     hasPendingSubagentAsk: () => hasPendingAskForParent(process.pid),
     setActiveRef: (ref) => {
       if (ref === null) {
@@ -1416,7 +1416,7 @@ export default function (
   // (agent-session `_beforeToolCall` -> `emitToolCall`), so the journal line
   // lands BEFORE the ask blocks. That is what makes a mid-turn
   // ask_user_question visible at all: the turn never settles while the ask
-  // blocks, so the settle-based v2 emission in flow/loop.ts cannot cover it.
+  // blocks, so the settle-based v2 emission in flow/v2-emission.ts cannot cover it.
   // The close rides `tool_result` (same turn) and `tool_execution_end`
   // (REQUIRED: a blocked/aborted call skips tool_result but still emits
   // tool_execution_end, so without the third registration an orphan
