@@ -266,6 +266,21 @@ test('the v2 closure guards reject the pi runtime and the session-side graph', (
   )
 })
 
+test('cost-rows-journal.ts has no runtime imports (its run-state import is type-only)', () => {
+  // AIDEV-NOTE (PMR-A0CW): the ROOT_ALLOWLISTS['flow/cost-rows-journal.ts']
+  // comment above claims the single '../run-state.ts' import is type-only and
+  // erased at runtime, so the daemon loads nothing from this module's graph.
+  // Prove that claim directly (same shape as the PMR-FJ99 steps.ts assertion
+  // above): with only a type-only import, the journal has ZERO runtime import
+  // specifiers, so it contributes no edge to the closure.
+  assert.deepEqual(
+    runtimeImportSpecifiers(
+      readFileSync(join(packageDir, 'flow/cost-rows-journal.ts'), 'utf8'),
+    ),
+    [],
+  )
+})
+
 test('cost.ts keeps re-exporting the moved rollup so importers are unchanged', () => {
   const source = withoutComments(
     readFileSync(join(packageDir, 'flow', 'cost.ts'), 'utf8'),
