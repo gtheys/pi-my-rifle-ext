@@ -98,7 +98,19 @@ test('reconcile timer: enabled=false at startup creates no timer at all', async 
       return Promise.resolve(report())
     },
   })
-  await settle()
+  // AIDEV-NOTE: PMR-TX2Y integration — fixed-turn settling can finish before
+  // the real config read under a loaded all-workspaces suite. Wait for the
+  // startup log that proves that read completed; the assertion below still
+  // fails if disabled startup never reports it.
+  for (
+    let i = 0;
+    i < 200 && !logs.some((line) => /disabled/i.test(line));
+    i += 1
+  ) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5)
+    })
+  }
   assert.deepEqual(timers.armed, [])
   assert.equal(passes, 0)
   assert.match(logs.join('\n'), /disabled/i)
