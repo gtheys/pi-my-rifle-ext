@@ -504,9 +504,22 @@ async function scanRuns(
         const outcome = await reprojectRunDetailed(agentDir, ref)
         // Same journal read drives the pending decision (subtask 3.2).
         await maintainPending(pendingDir, ref, outcome.state)
-        const sigNow = await journalSignature(agentDir, ref)
-        if (outcome.state !== null && sigNow !== null) {
-          cache.set(ref, sigNow, outcome.state)
+        // AIDEV-NOTE: PMR-VHEY 2.7 — cache the PRE-READ signature (the outer
+        // `sig`, sampled at scan time BEFORE this task's journal read), never
+        // a signature sampled after the read. Proven poisoning mechanism
+        // (PMR-VHEY 2.5, openwiki/workflows/testing.md "Mechanism 2 — daemon:
+        // scan-cache signature poisoning", in-vivo trace dprobe-r2-5.log): a
+        // post-read signature stat observes journal appends the read missed,
+        // caching the POST-append sig beside the PRE-append state — every
+        // later poll then sig-matches and skips the re-read, permanently
+        // stalling the projection while the daemon stays healthy. A pre-read
+        // sig can only be STALE (an append between sampling and reading
+        // forces one extra re-read on the next poll), never falsely fresh:
+        // any mid-task append leaves on-disk sig ≠ cached sig, so the next
+        // poll re-reads. Pinned by the poison-regression test in
+        // test/run-server-integration.test.mjs.
+        if (outcome.state !== null && sig !== null) {
+          cache.set(ref, sig, outcome.state)
         } else {
           cache.delete(ref)
         }

@@ -232,13 +232,18 @@ async function waitFor(predicate, what) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-// AIDEV-NOTE: PMR-572Y — the daemon writes pidfiles and projections with a
-// truncating fs.writeFile, so a poll read (or a read right after existsSync
-// flips) can catch a torn or empty file mid-write; under full-suite load that
+// AIDEV-NOTE: PMR-572Y — tolerant-read justification (updated PMR-VHEY 2.7):
+// the daemon still writes its PIDFILE with a plain truncating fs.writeFile
+// (daemon.ts main()), so a poll read (or a read right after existsSync flips)
+// can catch a torn or empty pidfile mid-write; under full-suite load that
 // once crashed this suite's JSON.parse with "Unexpected end of input" and
-// refused a landing. Parse failures are NOT daemon bugs — the daemon's own
-// journal read already skips torn tails (readRunEvents, PMR-EA8X) — so the
-// test treats an unparsable read as "not ready yet" and lets the poll retry.
+// refused a landing. Projections, by contrast, have been written atomically
+// (temp+rename via writeFileAtomic, PMR-VHEY 2.1 / class C1) since the C1 fix
+// and can no longer be observed half-written. The tolerant read stays: the
+// pidfile window still exists, and it costs nothing for projections. Parse
+// failures are NOT daemon bugs — the daemon's own journal read already skips
+// torn tails (readRunEvents, PMR-EA8X) — so the test treats an unparsable
+// read as "not ready yet" and lets the poll retry.
 const readJsonTolerant = (file) => {
   try {
     if (!existsSync(file)) return null
@@ -354,6 +359,131 @@ test('real daemon: no runs/ dir at startup → stays alive on poll, picks up lat
 
     assert.equal(child.exitCode, null, 'daemon exited after journal pickup')
     assert.equal(child.signalCode, null, 'daemon was signaled after pickup')
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL')
+    }
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+  if (stderr.includes('PI_FLOW_AGENT_DIR must be set')) {
+    throw new Error(`daemon rejected env: ${stderr}`)
+  }
+})
+
+// AIDEV-NOTE: PMR-VHEY 2.7 — permanent regression for the PROVEN daemon
+// scan-cache signature-poisoning stall (mechanism identified in PMR-VHEY 2.5;
+// in-vivo trace + probe recipe in openwiki/workflows/testing.md "Mechanism 2
+// — daemon: scan-cache signature poisoning"). Mechanism: scanRuns'
+// full-path task sampled the journal change signature AFTER
+// reprojectRunDetailed + maintainPending — several awaited fs ops after the
+// journal read. A journal append landing in that read→signature gap was
+// cached under the POST-append signature beside the PRE-append projection,
+// so every later 1s poll sig-matched and skipped the re-read: the projection
+// never reflected the append — permanent stall, daemon healthy, no errors
+// logged. Fix (same subtask): the task caches the PRE-READ signature sampled
+// at scan time, before its journal read — the cache may be stale but is
+// never falsely fresh, so the next poll re-reads after a mid-task append.
+// Deterministic red pre-fix, no wall-clock luck: the test-written preload
+// below is injected via NODE_OPTIONS and only DELAYS fsp.stat on
+// *.journal.jsonl (750ms), widening the real gap so the append — fired as
+// soon as the seeded projection appears — always lands inside it (the 2.5
+// daemon-poison-probe.mjs recipe, poisoned on every probe run). Repo code is
+// unmodified by the preload; it only slows one fs call in the child.
+test('real daemon: journal append inside the scan read-to-signature gap is still projected (poison regression)', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'pi-flow-daemon-it-'))
+  const piFlowDir = join(agentDir, 'pi-flow')
+  const runsDir = join(piFlowDir, 'runs')
+  mkdirSync(runsDir, { recursive: true })
+
+  const ref = 'PMR-POISON'
+  const journalFile = join(runsDir, `${ref}.journal.jsonl`)
+  const projectionFile = join(runsDir, `${ref}.json`)
+  const preloadFile = join(agentDir, 'slowstat-preload.mjs')
+
+  // Test-written temp preload: delay ONLY fsp.stat on *.journal.jsonl by
+  // 750ms so the append deterministically lands inside the task's
+  // read-to-signature gap. The daemon reads fsp via `import { promises }`
+  // from 'node:fs', which is the same shared object this patches (proven by
+  // the 2.5 in-vivo traces).
+  writeFileSync(
+    preloadFile,
+    [
+      "import fs from 'node:fs'",
+      'const origStat = fs.promises.stat.bind(fs.promises)',
+      'fs.promises.stat = async (p, opts) => {',
+      "  if (String(p).endsWith('.journal.jsonl')) {",
+      '    await new Promise((resolve) => setTimeout(resolve, 750))',
+      '  }',
+      '  return origStat(p, opts)',
+      '}',
+      '',
+    ].join('\n'),
+  )
+
+  // Journal must exist before spawn so fs.watch attaches.
+  writeFileSync(
+    journalFile,
+    `${JSON.stringify({
+      kind: 'run-start',
+      at: '2026-11-15T01:00:00Z',
+      ref,
+      mode: 'personal',
+    })}\n`,
+  )
+
+  const child = spawn(process.execPath, [DAEMON_SCRIPT], {
+    env: {
+      ...process.env,
+      PI_FLOW_AGENT_DIR: agentDir,
+      NODE_OPTIONS: `--import ${preloadFile}`,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let stderr = ''
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+
+  try {
+    // Seeded projection appears (the startup task writes it while its
+    // post-read signature stat is still sleeping in the delayed
+    // fs.promises.stat — that sleeping stat IS the poison window pre-fix).
+    let projected = null
+    await waitFor(() => {
+      projected = readJsonTolerant(projectionFile)
+      return projected !== null
+    }, 'seeded projection (poison regression)')
+    assert.equal(projected?.ref, ref)
+    assert.equal(projected?.currentPhase, null)
+
+    // Append INSIDE the widened read-to-signature gap. Pre-fix this poisons
+    // the scan cache (post-append signature cached beside the pre-append
+    // projection) and the wait below times out; post-fix the cached pre-read
+    // signature mismatches on the next poll and the daemon re-reads.
+    const markerPhase = 'plan'
+    appendFileSync(
+      journalFile,
+      `${JSON.stringify({
+        kind: 'phase-start',
+        at: new Date().toISOString(),
+        ref,
+        phase: markerPhase,
+      })}\n`,
+    )
+    await waitFor(() => {
+      // Torn-write tolerant read (PMR-572Y): a mid-rewrite projection parses
+      // as "not ready yet", the poll retries.
+      const state = readJsonTolerant(projectionFile)
+      return state?.currentPhase === markerPhase
+    }, 'projection reflects appended phase-start (poison regression)')
+
+    assert.equal(child.exitCode, null, 'daemon exited during poison regression')
+    assert.equal(
+      child.signalCode,
+      null,
+      'daemon was signaled during poison regression',
+    )
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
