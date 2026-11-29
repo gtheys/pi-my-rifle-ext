@@ -1,9 +1,14 @@
 // AIDEV-NOTE (PMR-8MQH 1.2): node-only cost-row rollup for flow runs, moved
 // out of flow/cost.ts so the daemon (server/daemon.ts) and flow/reconcile.ts
-// can reach the rollup and the Pushgateway body builder. MODULE CONTRACT —
-// three properties, all load-bearing:
-//   1. NODE-ONLY. This file may import ONLY node built-ins, '../run-state.ts'
-//      (types), './agent-role.ts', './cost-rows-journal.ts',
+// can reach the rollup and the Pushgateway body builder. PMR-45VS split the
+// single module into a family — this façade (rollup + re-exports) plus
+// './cost-rows-journal.ts' (journal/session projections), './cost-rows-rows.ts'
+// (row assembly), and './cost-rows-push.ts' (Prometheus exposition) — and the
+// MODULE CONTRACT below covers the whole family. Three properties, all
+// load-bearing:
+//   1. NODE-ONLY. cost-rows.ts and its siblings cost-rows-journal.ts,
+//      cost-rows-rows.ts, and cost-rows-push.ts may import ONLY node built-ins,
+//      '../run-state.ts' (types), './agent-role.ts', './cost-rows-journal.ts',
 //      './cost-rows-push.ts', './cost-rows-rows.ts', './run-health.ts',
 //      './push.ts', './reconcile-deps.ts', and the package subpaths
 //      '@gtheys/pi-interactive-subagents/usage' and '/assignments' — NEVER the
@@ -11,10 +16,10 @@
 //      extension runtime in the daemon process). Locked textually by
 //      test/cost-rows-node-only.test.ts; the daemon dependency contract is
 //      server/daemon.ts:8-19.
-//   2. DAEMON-REACHABLE. Nothing here touches fs, env, timers, or the network.
-//      Every function is a pure projection of its arguments, so the daemon can
-//      rebuild identical rows/bodies from a journal dump without the pi
-//      runtime that produced them.
+//   2. DAEMON-REACHABLE. Nothing in the family touches fs, env, timers, or
+//      the network. Every function is a pure projection of its arguments, so
+//      the daemon can rebuild identical rows/bodies from a journal dump
+//      without the pi runtime that produced them.
 //      AIDEV-NOTE (PMR-8MQH 1.2, RESOLVED): this property originally held for
 //      THIS file's own imports but not for its transitive closure: run-health
 //      imported labelString from './cost.ts', and cost.ts value-imports the
@@ -22,7 +27,9 @@
 //      cost.ts -> ROOT (proven by tracing `module.registerHooks` resolve
 //      parents while bare-node importing this file, not inferred). Decision
 //      (flow human, subtask 1.2): repoint run-health.ts at './cost-rows.ts',
-//      where labelString now lives — the ROOT drops out of the closure and the
+//      where labelString lives — since the PMR-45VS 3.1 split it is DECLARED
+//      in './cost-rows-push.ts' and re-exported through this façade, so the
+//      import site never moved — the ROOT drops out of the closure and the
 //      old cost.ts <-> run-health.ts cycle is gone (the remaining
 //      cost-rows <-> run-health seam is a pure function-declaration cycle,
 //      ESM-safe, both sides daemon-allowed). The closure guard in
@@ -30,10 +37,12 @@
 //      './cost.ts' or './cost-command.ts' edge fails in CI.
 //   3. BYTE-STABLE BODY (ISC-7 of PMR-V36Y). buildPushBody's output is a
 //      consumed Prometheus exposition: the homelab dashboards key on the exact
-//      metric names, label sets, and line ORDER. Changing a moved body here is
-//      a dashboard-breaking change, so the moved code is character-for-character
-//      what flow/cost.ts used to hold, and flow/cost.ts re-exports it so every
-//      existing importer keeps resolving the same functions.
+//      metric names, label sets, and line ORDER. Changing the body builder is
+//      a dashboard-breaking change, so since the PMR-45VS 3.1 split its home
+//      is flow/cost-rows-push.ts — character-for-character the code that
+//      flow/cost.ts used to hold — re-exported through this façade;
+//      flow/cost.ts re-exports the family so every existing importer keeps
+//      resolving the same functions.
 //
 // AIDEV-NOTE (PMR-8MQH 1.3): computeCostRollup + the CostRollup type moved
 // here from flow/cost-command.ts so the daemon can reach the rollup too, and
@@ -42,14 +51,15 @@
 // of Pick<FlowCostDeps, ...> — the push member stays session-side.
 //
 // AIDEV-NOTE (PMR-EA8X): offline ground-truth cost rollup for flow runs.
-// The session jsonl files stay the authority — this module only aggregates
-// what Pi already recorded. COVERAGE DISCIPLINE (same rule as usage.ts):
-// when a session's usage is unavailable (unreadable file, no usage blocks,
-// no resolvable session path) the row carries a coverage flag, never an
-// invented zero. Attribution rule: cost follows the assignment recorded at
-// spawn time (subtask from the note, else the durable assignment record);
-// a takeover (resume/reattach) re-attributes the session to whoever now
-// owns the work, matching the journal's reassignment notes.
+// The session jsonl files stay the authority — this module family only
+// aggregates what Pi already recorded. COVERAGE DISCIPLINE (same rule as
+// usage.ts): when a session's usage is unavailable (unreadable file, no
+// usage blocks, no resolvable session path) the row carries a coverage flag,
+// never an invented zero. Attribution rule: cost follows the assignment
+// recorded at spawn time (subtask from the note, else the durable assignment
+// record); a takeover (resume/reattach) re-attributes the session to whoever
+// now owns the work, matching the journal's reassignment notes. The
+// attribution/coverage mechanics themselves live in './cost-rows-rows.ts'.
 
 import type { AssignmentRecord } from '@gtheys/pi-interactive-subagents/assignments'
 import type { FlowRunEvent } from '../run-state.ts'
