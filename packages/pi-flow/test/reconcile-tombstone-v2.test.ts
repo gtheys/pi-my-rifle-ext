@@ -229,6 +229,83 @@ test('tombstoneBody: a drop only happens when a state line is actually flipped',
   assert.equal(running, null, 'running state is not a tombstone target → null')
 })
 
+// AIDEV-NOTE (PMR-RE56): merge-on-write accumulation (PMR-WBC2) leaves OLDER
+// state variants in the stored body — a run that went running → halted holds
+// BOTH `state="running"` and `state="halted"` lines. The tombstone used to
+// flip halted/waiting and pass the running lines through, so DELETE+re-POST
+// rebuilt a live-looking row for a dead run. Once a tombstone rewrite occurs,
+// the obsolete non-stale current-state variants must NOT survive the
+// transformed body; when NO rewrite occurs (a genuinely live running run) the
+// body is still returned as null untouched (pinned by the test below).
+test('tombstoneBody: a tombstone drops obsolete running variants (mixed running+halted)', () => {
+  const got = tombstoneBody(
+    body(
+      'pi_flow_state{job="pi-flow",mode="work",reason="",ref="DP-1",state="running"} 1',
+      'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="",ref="DP-1",state="running"} 1795427000',
+      'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-1",state="halted"} 1',
+      'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="label_miss",ref="DP-1",state="halted"} 1795428060',
+    ),
+  )
+  assert.notEqual(got, null)
+  const kept = String(got)
+    .split('\n')
+    .filter((line) => line.length > 0)
+  assert.deepEqual(kept, [
+    'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-1",state="stale"} 1',
+    'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="label_miss",ref="DP-1",state="stale"} 1795428060',
+  ])
+  assert.ok(
+    !String(got).includes('state="running"'),
+    'obsolete running variants must not survive a tombstone',
+  )
+})
+
+test('tombstoneBody: a tombstone drops obsolete running variants (mixed running+waiting)', () => {
+  const got = tombstoneBody(
+    body(
+      'pi_flow_state{job="pi-flow",mode="work",reason="",ref="DP-1",state="running"} 1',
+      'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="",ref="DP-1",state="running"} 1795427000',
+      'pi_flow_state{job="pi-flow",mode="work",reason="spec_approval_pending",ref="DP-1",state="waiting_human"} 1',
+      'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="subagent_in_flight",ref="DP-1",state="waiting_machine"} 1795428100',
+    ),
+  )
+  assert.notEqual(got, null)
+  const kept = String(got)
+    .split('\n')
+    .filter((line) => line.length > 0)
+  assert.deepEqual(kept, [
+    'pi_flow_state{job="pi-flow",mode="work",reason="spec_approval_pending",ref="DP-1",state="stale"} 1',
+    'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="subagent_in_flight",ref="DP-1",state="stale"} 1795428100',
+  ])
+  assert.ok(
+    !String(got).includes('state="running"'),
+    'obsolete running variants must not survive a tombstone',
+  )
+})
+
+test('tombstoneBody: the running-variant drop is keyed on the v2 state metric names', () => {
+  // A foreign series carrying a `state="running"`-shaped label must survive
+  // even inside a tombstoned body — the drop is keyed on the metric NAME,
+  // exactly like the flip.
+  const decoy =
+    'pi_flow_run_cost_usd{agent="main",job="pi-flow",mode="work",ref="DP-1",state="running"} 0.25'
+  const got = tombstoneBody(
+    body(
+      decoy,
+      'pi_flow_state{job="pi-flow",mode="work",reason="",ref="DP-1",state="running"} 1',
+      'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-1",state="halted"} 1',
+    ),
+  )
+  assert.notEqual(got, null)
+  const kept = String(got)
+    .split('\n')
+    .filter((line) => line.length > 0)
+  assert.deepEqual(kept, [
+    decoy,
+    'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-1",state="stale"} 1',
+  ])
+})
+
 test('tombstoneBody: running and done are NOT flipped (unchanged posture)', () => {
   // AIDEV-NOTE (PMR-ZV9Y 3.2 running-state decision, unchanged by 7.1): v2
   // leaves `state="running"` and `state="done"` alone — they are outside the

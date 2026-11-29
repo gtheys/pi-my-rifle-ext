@@ -170,10 +170,12 @@ test('computeStaleRefs: output keeps the journal map iteration order', () => {
 // surgery works on the REAL filtered gateway dump this file's fixtures come
 // from. The tombstone contract is: flip the v2 state pair to `stale`, drop any
 // transient `pi_flow_step{…}` line (a retired run has no step in flight — see
-// flow/reconcile.ts tombstoneBody), and leave `pi_flow_step_seconds` and every
-// other line byte-identical. HALTED_LINES carries no `pi_flow_step{…}` line, so
-// on this fixture nothing happens to be dropped — that is incidental, not the
-// general contract.
+// flow/reconcile.ts tombstoneBody), drop obsolete non-stale current-state
+// variants (`state="running"`, PMR-RE56), and leave `pi_flow_step_seconds`
+// and every other line byte-identical. HALTED_LINES carries no
+// `pi_flow_step{…}` line and no `state="running"` line, so on this fixture
+// nothing happens to be dropped — that is incidental, not the general
+// contract.
 
 test('tombstoneBody: rewrites the halted v2 state pair (no step line on this fixture to drop)', () => {
   const got = tombstoneBody(`${HALTED_BODY}\n`)
@@ -503,6 +505,42 @@ test('runReconcilePass: tombstones a stale halted work run and reports it', asyn
   assert.equal(rec.pushes[0].mode, 'work')
   assert.equal(rec.pushes[0].body, tombstoneBody(`${HALTED_BODY}\n`))
   assert.deepEqual(rec.warns, [])
+})
+
+// AIDEV-NOTE (PMR-RE56): merge-on-write accumulation leaves OLDER state
+// variants in the stored group — a run that went running → halted holds both
+// `state="running"` and `state="halted"` lines. The tombstone must not
+// re-POST the obsolete running variants: after DELETE+re-POST the group would
+// serve a live-looking row for a dead run.
+test('runReconcilePass: a tombstone re-POST drops accumulated running variants', async () => {
+  const mixed = body(
+    'pi_flow_state{job="pi-flow",mode="work",reason="",ref="DP-236",state="running"} 1',
+    'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="",ref="DP-236",state="running"} 1795427000',
+    'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-236",state="halted"} 1',
+    'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="label_miss",ref="DP-236",state="halted"} 1795428060',
+  )
+  const rec = fakeDeps({
+    bodies: new Map([
+      [TRACK_REF, { ok: true, body: mixed } as GroupBodyResult],
+    ]),
+  })
+  const report = await runReconcilePass(rec.deps)
+  assert.deepEqual(report.tombstoned, [REF_WORK])
+  assert.deepEqual(rec.calls, ['GET', 'DELETE', 'POST'])
+  const pushed = rec.pushes[0].body
+  assert.ok(
+    !pushed.includes('state="running"'),
+    'obsolete running variants must not be re-POSTed',
+  )
+  // only the intended stale state remains on the two v2 state families
+  assert.equal(pushed.match(/state="stale"/g)?.length, 2)
+  assert.deepEqual(
+    pushed.split('\n').filter((line) => line.length > 0),
+    [
+      'pi_flow_state{job="pi-flow",mode="work",reason="label_miss",ref="DP-236",state="stale"} 1',
+      'pi_flow_state_start_seconds{job="pi-flow",mode="work",reason="label_miss",ref="DP-236",state="stale"} 1795428060',
+    ],
+  )
 })
 
 test('runReconcilePass: live runs (ticket active) are neither fetched nor pushed', async () => {

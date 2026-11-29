@@ -179,6 +179,20 @@ const STALE_STATUS = 'stale'
 const V2_STATE_METRICS = ['pi_flow_state{', 'pi_flow_state_start_seconds{']
 const V2_LIVENESS_STATES = ['halted', 'waiting_human', 'waiting_machine']
 
+// AIDEV-NOTE (PMR-RE56): merge-on-write accumulation (PMR-WBC2) leaves OLDER
+// state variants in the stored body — a run that went running → halted holds
+// BOTH `state="running"` and `state="halted"` lines. `running` is not a flip
+// target (V2_LIVENESS_STATES above), so it used to pass the tombstone through
+// and DELETE+re-POST rebuilt a live-looking row for a dead run. Once a
+// tombstone rewrite occurs, these obsolete non-stale current-state variants
+// are DROPPED alongside the transient gauges — they carry no value worth
+// flipping, since the `stale` series already records the run's terminal
+// state. The drop fires ONLY when rewrites > 0, so a genuinely live running
+// run (no halted/waiting variant to flip) still reads "already clean" (null)
+// and is never touched. `done` stays untouched: it is not a live-looking
+// state and was never named a tombstone problem.
+const V2_OBSOLETE_STATES = ['running']
+
 /**
  * The liveness status a journal projects, or null when the run is NOT a
  * reconcile candidate: no projection, no loop state, or a status outside
@@ -264,11 +278,14 @@ export function computeStaleRefs(
  * has no current phase (the render-side twin is `isPhaseRetiredState` in
  * state-metrics.ts), and `runReconcilePass` now DELETEs the group before
  * re-POSTing, so both drops are effective on the merge-on-write homelab
- * gateway too. Every OTHER v2 family (`pi_flow_wait_seconds`,
+ * gateway too. AIDEV-NOTE (PMR-RE56): obsolete non-stale current-state
+ * variants (`state="running"` lines on the two state families, left behind
+ * by merge-on-write accumulation) are dropped too — a tombstoned run serves
+ * ONLY the `stale` state series. Every OTHER v2 family (`pi_flow_wait_seconds`,
  * `pi_flow_step_seconds`) plus all counters and cost rows is re-emitted
  * byte-identical: label VALUES move on the state lines, the two transient
- * gauges are dropped, and `pi_flow_step_seconds` (the cumulative bucket)
- * stays.
+ * gauges and the obsolete running variants are dropped, and
+ * `pi_flow_step_seconds` (the cumulative bucket) stays.
  *
  * The rewrite is minimal substring surgery inside the label section: label
  * ORDER (the gateway emits them alphabetically, e.g.
@@ -314,6 +331,17 @@ export function tombstoneBody(body: string): string | null {
   for (const line of out) {
     if (line.startsWith('pi_flow_step{')) continue
     if (line.startsWith('pi_flow_phase{')) continue
+    // AIDEV-NOTE (PMR-RE56): drop the obsolete non-stale current-state
+    // variants (see V2_OBSOLETE_STATES) — a tombstoned run must serve ONLY
+    // the `stale` state series. Keyed on the v2 state metric NAMES (like the
+    // flip) and on a proper `state="…"` label token, so a decoy series or an
+    // escaped lookalike value inside another label survives.
+    if (
+      startsWithAny(line, V2_STATE_METRICS) &&
+      carriesLabelValue(line, 'state', V2_OBSOLETE_STATES)
+    ) {
+      continue
+    }
     dropped.push(line)
   }
   return dropped.join('\n')
@@ -322,6 +350,36 @@ export function tombstoneBody(body: string): string | null {
 function startsWithAny(line: string, prefixes: readonly string[]): boolean {
   for (const prefix of prefixes) {
     if (line.startsWith(prefix)) return true
+  }
+  return false
+}
+
+/** True when the line's label section carries `<key>="<value>"` as a proper
+ *  label token for one of `values`. Mirrors swapLabelValue's token scan (same
+ *  boundary rules: token starts at the section start or after a comma, so an
+ *  escaped `key="…"` inside another label's VALUE never matches). */
+function carriesLabelValue(
+  line: string,
+  key: string,
+  values: readonly string[],
+): boolean {
+  const open = line.indexOf('{')
+  const close = line.lastIndexOf('}')
+  if (open < 0 || close <= open) return false
+  const inner = line.slice(open + 1, close)
+  const token = `${key}="`
+  let i = 0
+  while (i < inner.length) {
+    const at = inner.indexOf(token, i)
+    if (at < 0) return false
+    if (at !== 0 && inner[at - 1] !== ',') {
+      i = at + token.length
+      continue
+    }
+    const valueStart = at + token.length
+    const valueEnd = inner.indexOf('"', valueStart)
+    if (valueEnd < 0) return false
+    return values.includes(inner.slice(valueStart, valueEnd))
   }
   return false
 }
