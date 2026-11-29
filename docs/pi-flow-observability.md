@@ -86,7 +86,7 @@ single source `flow/vocabulary.ts` (zero-import, pure) and mirrored in the Grafa
 | `state` | `running \| waiting_human \| waiting_machine \| halted \| done \| stale` | `flow/vocabulary.ts FlowState` |
 | `phase` | `plan \| implement \| validate \| feedback` | unchanged `FlowPhase` (loop / `PHASE_LABEL` world) |
 | `step` | registered names only (§4): `plan.spec-approval`, `validate.code-review`, `validate.deviation`, `validate.spec-diff`, `validate.aven-notes` | `flow/steps.ts STEP_REGISTRY` |
-| `reason` (closed enum, 13) | `spec_approval_pending \| code_review_pending \| escalation \| retry_budget_exhausted \| blocker_budget_exhausted \| label_miss \| label_reset_failed \| deviation_gate_rerun \| subagent_in_flight \| subagent_ask_pending \| human_ask_pending \| prompt_send_failed \| aven_read_failed` | `flow/vocabulary.ts FlowReason` |
+| `reason` (closed enum, 14) | `spec_approval_pending \| code_review_pending \| escalation \| retry_budget_exhausted \| blocker_budget_exhausted \| label_miss \| label_reset_failed \| deviation_gate_rerun \| subagent_in_flight \| subagent_ask_pending \| human_ask_pending \| prompt_send_failed \| aven_read_failed \| landing_check_failed` | `flow/vocabulary.ts FlowReason` |
 | `wait_kind` | `human \| machine` — derived from the reason | `reasonWaitKind()` (`spec_approval_pending`, `code_review_pending`, `escalation`, `subagent_ask_pending`, `human_ask_pending` → human; all others → machine) |
 | `gate` | `spec-review \| code-review \| deviation \| answer` | existing gate-answer labels, unchanged |
 

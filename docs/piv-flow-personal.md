@@ -167,7 +167,9 @@ Key mechanic: **blocking `ask_user_question` calls keep the run in flight**,
 so the loop never races a gate — `agent_settled` only fires after you have
 answered. Fire-and-forget scout subagents also settle the run mid-phase;
 the `hasInFlightSubagent` guard recognizes that as an async wait and keeps
-the loop armed instead of halting.
+the loop armed instead of halting. One advance exception (PMR-5THZ):
+personal validate→feedback additionally requires the landing gate's git
+ancestry proof (§5.5) — the `review-passed` label alone does not advance.
 
 ---
 
@@ -441,14 +443,33 @@ rebase).
 
 **Exit:** `review-passed` label + the local merge → AUTO close-out (below).
 
+**Landing evidence — what counts (PMR-5THZ):** a pre-authorization
+`flow_land` receipt — `status:"ok"`, a green land suite, `mergeAuthorized`
+— is NOT landing evidence: it authorizes the merge, it does not prove the
+merge happened. The only landing proof is `git merge-base --is-ancestor
+<branch> main` evaluated in the main checkout — exactly what the loop's
+landing gate probes before letting validate advance. Receipt contracts are
+unchanged: `flow_land` still returns the pinned merge command and the same
+receipt shape.
+
 ### 5.5 Feedback — the post-merge wrap-up (its own phase, PMR-81SX)
 
-Personal feedback runs AFTER validate merged the branch into main. The
-landing state is already consumed: `git push` stays blocked and
+Personal feedback runs AFTER validate merged the branch into main — and the
+ordering is CODE-enforced (PMR-5THZ), not prompt-ordered: the loop's
+landing gate at the validate settle (`flow/loop-settle.ts`) requires a
+fresh git ancestry proof of the flow branch in local main before the run
+may advance, and `/flow` start/resume reconciles the label-derived mapping
+against the same proof (`reconcileStartPhase`, `flow/landing-guard.ts`).
+An unmerged branch is re-sent the validate prompt with a landing
+continuation (the run stays in validate); a failed or absent probe halts
+with `landing_check_failed`. The landing state is already consumed when
+feedback runs: `git push` stays blocked and
 `flow_land` must NOT be called again (`feedback/prompt.ts:66-70`). Steps:
 
-- Verify the merge really happened: `git merge-base --is-ancestor <branch>
-  main`. On failure → note + STOP; the phase never merges anything itself.
+- Verify the merge really happened (defense in depth — the loop already
+  gated feedback entry on the same ancestry proof): `git merge-base
+  --is-ancestor <branch> main`. On failure → note + STOP; the phase never
+  merges anything itself.
 - The **outcome summary** note is written on the ref: `## Outcome summary`
   with `### What shipped`, `### Test evidence`, `### Review verdict`. Any
   empty section → STOP and ask you, never filler.
@@ -461,8 +482,9 @@ landing state is already consumed: `git push` stays blocked and
   `git worktree remove` is needed. A merged-worktree sweep also runs over
   journal refs (`worktree/sweep.ts`).
 
-**Exit:** the personal loop ends once `review-passed` lands (phase list is
-mode-keyed); `done` is applied by the close-out above.
+**Exit:** the personal loop ends once `review-passed` lands with the
+ancestry proof (the landing gate above; phase list is mode-keyed); `done`
+is applied by the close-out above.
 
 ---
 
@@ -472,7 +494,7 @@ mode-keyed); `done` is applied by the close-out above.
 | --- | --- | --- | --- |
 | 1 | Brainstorm interview (each question) — standalone /brainstorm, outside the flow | WAIT | Run stays in flight; nothing proceeds |
 | 2 | Ticket-creation gate (/brainstorm) | WAIT | Nothing is created if you decline |
-| 3 | Phase settled + label landed | AUTO | Next phase prompt injected immediately |
+| 3 | Phase settled + label landed | AUTO | Next phase prompt injected immediately — except personal validate (PMR-5THZ): AUTO advance ALSO requires the ancestry proof; unmerged → landing continuation re-injected, run stays in validate |
 | 4 | Plan split confirm (oneshot vs plan) | WAIT | No epic, no subtasks, ever |
 | 5 | Plan approval (`plan-state=review`) | WAIT | Flow PAUSES (info note); re-run `/flow` after approving |
 | 6 | plan.md review in herdr pane | optional | `open_in_pane` is skippable; never blocks |

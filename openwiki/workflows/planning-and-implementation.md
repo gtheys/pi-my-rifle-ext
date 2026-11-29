@@ -55,12 +55,18 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
    `blockers_count` artifact; 0 → `deviation_review` (spec vs diff; routes
    on `deviations_count`) → personal mode also `code_review` (human tuicr
    pass) → `review-passed`; >0 → back to implement. `flow_land` is
-   single-use and ref-scoped.
+   single-use and ref-scoped. Personal validate→feedback is **code-gated on
+   the landing** (PMR-5THZ): the settle gate in `flow/loop-settle.ts` and
+   the `/flow` start/resume reconciliation (`flow/landing-guard.ts`) require
+   a fresh git ancestry proof of the flow branch in local main — unmerged →
+   landing-continuation re-injected (run stays in validate); probe failure →
+   fail-closed `landing_check_failed` halt.
 4. **Feedback** — work: `/sonarqube` + `/pr-quality` triage (mechanical
    fixes committed; anything behavioral → new task through the gates);
-   personal: a **wrap-up phase** (PMR-81SX) that runs after validate's
-   landing already ff-only merged the flow branch into main — it verifies
-   the merge landed (fail-closed), writes the outcome summary note
+   personal: a **wrap-up phase** (PMR-81SX) that runs after the landing gate
+   above proved the ff-only merge into main landed — its own merge check
+   (fail-closed) is defense in depth on top of that gate; it writes the
+   outcome summary note
    ("What shipped / Test evidence / Review verdict"), files review-feedback
    backlog tickets, then sets `done` and completes the phase. `flow_land`
    is never called here — the landing is already done and pushes stay

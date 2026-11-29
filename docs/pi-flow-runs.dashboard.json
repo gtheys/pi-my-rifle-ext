@@ -1300,6 +1300,11 @@
                                 "index": 7,
                                 "text": "label reset failed"
                               },
+                              "landing_check_failed": {
+                                "color": "red",
+                                "index": 8,
+                                "text": "landing check failed"
+                              },
                               "prompt_send_failed": {
                                 "color": "red",
                                 "index": 5,
@@ -1322,7 +1327,7 @@
                             "options": {
                               "match": "__other__",
                               "result": {
-                                "index": 8,
+                                "index": 9,
                                 "text": "—"
                               }
                             },
@@ -1881,6 +1886,11 @@
                                 "index": 12,
                                 "text": "label reset failed"
                               },
+                              "landing_check_failed": {
+                                "color": "red",
+                                "index": 13,
+                                "text": "landing check failed"
+                              },
                               "prompt_send_failed": {
                                 "color": "red",
                                 "index": 8,
@@ -1913,7 +1923,7 @@
                             "options": {
                               "match": "__other__",
                               "result": {
-                                "index": 13,
+                                "index": 14,
                                 "text": "—"
                               }
                             },

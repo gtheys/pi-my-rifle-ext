@@ -349,8 +349,14 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
 - **What:** Drives the PIV phases (plan → implement → validate → feedback) with aven
   labels as run state (`planned → active → review-passed → done`). `/flow` injects one
   phase prompt at a time and advances only when the phase turn settles **and**
-  its completion label landed; it no longer halts mid-phase while a subagent
-  is in flight (`90f41b6`, via pi-interactive-subagents durable assignments).
+  its completion label landed — with one code-enforced extra gate
+  (PMR-5THZ): personal validate→feedback additionally requires a fresh git
+  ancestry proof of the flow branch in local main, checked by the landing
+  gate in `flow/loop-settle.ts` and the `/flow` start/resume reconciliation
+  in `flow/landing-guard.ts` (unmerged → landing-continuation re-injected;
+  probe failure → fail-closed `landing_check_failed` halt). It no longer
+  halts mid-phase while a subagent is in flight (`90f41b6`, via
+  pi-interactive-subagents durable assignments).
   A flow pauses gracefully while a spec awaits approval (`be43caf`) instead of
   forcing a halt. Runs are durable since PMR-XTQQ: loop state, the retry
   budget, and the human code-review pass are journaled, and a detached
