@@ -157,6 +157,7 @@
     "tools/code-review.ts",
     "tools/deviation.ts",
     "tools/flow-submit.ts",
+    "tools/integrate.ts",
     "tools/land.ts",
     "tools/phase-complete.ts",
     "tools/result.ts",

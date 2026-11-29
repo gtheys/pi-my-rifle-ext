@@ -2,6 +2,9 @@
 // (stale flow branch vs base tip; origin/<base> ahead of local <base>) plus
 // the fail-closed paths. No real git, no network — every git invocation is
 // answered by a scriptable fake Exec.
+// PMR-5NZB 3.2: the result is STRUCTURED — the merge-base-behind-tip case is
+// kind 'stale' (the integration loop's trigger), every other refusal is
+// kind 'refuse'. Reason texts are unchanged by the restructure.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Exec, ExecResult } from '../shared/diff-base.ts'
@@ -112,6 +115,7 @@ test('landing branch already checked out in the main checkout is a no-op refusal
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  assert.equal(result.kind, 'refuse')
   assert.match(result.reason, /stale resolution/)
   assert.match(result.reason, /no-op/)
 })
@@ -171,6 +175,8 @@ test('stale flow branch is refused with the rebase-then-reland guidance (PMR-1KA
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  // PMR-5NZB 3.2: exactly this case is the structured 'stale' kind.
+  assert.equal(result.kind, 'stale')
   assert.match(result.reason, /rebase/)
   // AIDEV-NOTE: PMR-7N3D — the guided rebase also invalidates the validate
   // gate's pinned BASE_SHA, so the refusal must carry the re-pin
@@ -202,6 +208,7 @@ test('origin ahead of the local base is refused with fetch-and-ff guidance (PMR-
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  assert.equal(result.kind, 'refuse')
   assert.match(result.reason, /origin\/main.*ahead/)
   assert.match(result.reason, /merge --ff-only 'origin\/main'/)
   assert.match(result.reason, /flow_land again/)
@@ -221,6 +228,7 @@ test('fetch failure refuses fail-closed with the underlying cause (PMR-1KAE)', a
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  assert.equal(result.kind, 'refuse')
   assert.match(result.reason, /git fetch origin failed/)
   assert.match(result.reason, /Could not read from remote repository/)
 })
@@ -233,6 +241,7 @@ test('missing origin ref after fetch refuses fail-closed (PMR-1KAE)', async () =
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  assert.equal(result.kind, 'refuse')
   assert.match(result.reason, /cannot verify/)
 })
 
@@ -253,6 +262,7 @@ test('detached HEAD in the main checkout refuses fail-closed (PMR-1KAE)', async 
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  assert.equal(result.kind, 'refuse')
   assert.match(result.reason, /cannot read the branch checked out in/)
   assert.match(result.reason, /detached HEAD/)
 })
@@ -265,6 +275,7 @@ test('merge-base failure refuses fail-closed (PMR-1KAE)', async () => {
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  assert.equal(result.kind, 'refuse')
   assert.match(
     result.reason,
     /merge-base of flow branch 'flow-branch' and 'main'/,
@@ -285,5 +296,6 @@ test('ancestry probe failure refuses fail-closed (PMR-1KAE)', async () => {
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
+  assert.equal(result.kind, 'refuse')
   assert.match(result.reason, /cannot compare 'main' with 'origin\/main'/)
 })

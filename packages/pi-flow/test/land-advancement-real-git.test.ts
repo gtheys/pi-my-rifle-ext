@@ -83,6 +83,8 @@ test('real git: stale branch refuses, guided rebase heals, landing proceeds (PMR
   const stale = await defaultCheckMainAdvancement(repo, 'flow-branch')
   assert.equal(stale.ok, false, 'a moved main must refuse the landing')
   if (stale.ok) throw new Error('unreachable')
+  // PMR-5NZB 3.2: the moved-main case is the structured 'stale' kind.
+  assert.equal(stale.kind, 'stale')
   assert.match(stale.reason, /rebase/)
 
   // The guided rebase-then-reland procedure heals the staleness. It runs in
@@ -124,6 +126,7 @@ test('real git: origin ahead refuses until local base is ff-forwarded, then reba
   const ahead = await defaultCheckMainAdvancement(repo, 'flow-branch')
   assert.equal(ahead.ok, false, 'an advanced origin must refuse the landing')
   if (ahead.ok) throw new Error('unreachable')
+  assert.equal(ahead.kind, 'refuse')
   assert.match(ahead.reason, /merge --ff-only 'origin\/main'/)
 
   // Follow the guidance: fast-forward the local base onto origin/main.
@@ -134,6 +137,7 @@ test('real git: origin ahead refuses until local base is ff-forwarded, then reba
   const staleAgain = await defaultCheckMainAdvancement(repo, 'flow-branch')
   assert.equal(staleAgain.ok, false)
   if (staleAgain.ok) throw new Error('unreachable')
+  assert.equal(staleAgain.kind, 'stale')
   assert.match(staleAgain.reason, /rebase/)
 
   // Guided rebase onto the now-current main (and restore the base as the

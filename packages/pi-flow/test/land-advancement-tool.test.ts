@@ -40,12 +40,16 @@ type LandExecute = (
   isError?: boolean
 }>
 
-// Structural twin of land.ts MainAdvancementChecker — declared locally so
-// this file imports only names that exist before the gate ships.
+// PMR-5NZB 3.2: the checker returns the STRUCTURED MainAdvancementResult —
+// refusals carry kind 'stale' (merge-base behind tip; the integration
+// loop's trigger) or 'refuse' (every other refusal). authorizeMergeMain
+// treats both kinds identically; these tests pin that behavior.
 type Checker = (
   mainRepo: string,
   branch: string,
-) => Promise<{ ok: true } | { ok: false; reason: string }>
+) => Promise<
+  { ok: true } | { ok: false; kind: 'stale' | 'refuse'; reason: string }
+>
 
 const okChecker: Checker = async () => ({ ok: true })
 
@@ -171,7 +175,7 @@ test('stale flow branch refuses merge-main before any merge is declared (PMR-1KA
   const landing = createLandingState()
   const harness = landHarness({
     landing,
-    checker: async () => ({ ok: false, reason: staleReason }),
+    checker: async () => ({ ok: false, kind: 'stale', reason: staleReason }),
   })
   await withFakeAven(async () => {
     const result = await harness.execute('a1', {
@@ -197,7 +201,11 @@ test('origin-ahead refusal names the fetch-and-fast-forward guidance (PMR-1KAE)'
   const landing = createLandingState()
   const harness = landHarness({
     landing,
-    checker: async () => ({ ok: false, reason: originAheadReason }),
+    checker: async () => ({
+      ok: false,
+      kind: 'refuse',
+      reason: originAheadReason,
+    }),
   })
   await withFakeAven(async () => {
     const result = await harness.execute('a2', {
@@ -240,7 +248,7 @@ test('receipt adoption re-evaluates main advancement: a moved main refuses witho
     landing,
     checker: async () => {
       if (fresh) return { ok: true }
-      return { ok: false, reason: staleReason }
+      return { ok: false, kind: 'stale', reason: staleReason }
     },
   })
   await withFakeAven(async () => {
@@ -330,7 +338,7 @@ test('route=pr never consults the main-advancement check (PMR-1KAE)', async () =
   const harness = landHarness({
     checker: async () => {
       calls += 1
-      return { ok: false, reason: 'should not be called' }
+      return { ok: false, kind: 'refuse', reason: 'should not be called' }
     },
   })
   await withFakeAven(async () => {

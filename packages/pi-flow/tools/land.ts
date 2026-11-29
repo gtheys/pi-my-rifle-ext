@@ -151,6 +151,9 @@ async function authorizeMergeMain(
   // Runs on every authorization — fresh suite AND receipt adoption — so a
   // rebase between calls is re-evaluated, never rubber-stamped (PMR-5PQH
   // guard).
+  // AIDEV-NOTE: PMR-5NZB 3.2 — BOTH refusal kinds ('stale' and 'refuse')
+  // refuse authorization identically here; the stale kind only matters to
+  // the integration loop that runs BEFORE this gate (3.4).
   const advancement = await checkMainAdvancement(mainRepo, branch)
   if (!advancement.ok) {
     return { ok: false, reason: advancement.reason }
@@ -454,7 +457,16 @@ export async function defaultResolveHead(cwd?: string): Promise<string | null> {
 export type MainRepoResolver = () => Promise<string | null>
 export type LandingBranchResolver = () => Promise<string | null>
 
-export type MainAdvancementResult = { ok: true } | { ok: false; reason: string }
+// AIDEV-NOTE: PMR-5NZB 3.2 — STRUCTURED refusal: kind 'stale' is EXACTLY the
+// merge-base-behind-tip case below (the trigger for flow_land's automatic
+// integration loop — tools/integrate.ts, wired in 3.4); every other refusal
+// (fetch/origin/no-op-guard/unreadable git signal) is kind 'refuse' (hard).
+// authorizeMergeMain treats both kinds identically — a refusal is a refusal;
+// only the integration core branches on the kind. Reason texts are unchanged
+// by this restructure (Phase 4.1 rewrites the stale guidance text).
+export type MainAdvancementResult =
+  | { ok: true }
+  | { ok: false; kind: 'stale' | 'refuse'; reason: string }
 
 // AIDEV-NOTE: PMR-1KAE — injected so tests never run real git; the default
 // implementation shells out via execFileAsync. Called with the resolved main
@@ -532,6 +544,7 @@ export async function checkMainAdvancement(
   if (!base.ok) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `cannot read the branch checked out in ${mainRepo} (${base.reason}) — the merge-main staleness check cannot run, landing refused`,
     }
   }
@@ -542,6 +555,7 @@ export async function checkMainAdvancement(
   if (base.branch === branch) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `stale resolution: landing branch '${branch}' is already checked out in ${mainRepo} — the pinned merge would be a no-op that cannot move the base (guard against PMR-5PQH), landing refused — re-run flow_land with the flow worktree bound so the landing branch resolves to the flow branch`,
     }
   }
@@ -549,6 +563,7 @@ export async function checkMainAdvancement(
   if (!tip.ok) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `cannot resolve the tip of '${base.branch}' in ${mainRepo} — the merge-main staleness check cannot run, landing refused`,
     }
   }
@@ -560,12 +575,16 @@ export async function checkMainAdvancement(
   if (!mergeBase.ok) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `cannot compute the merge-base of flow branch '${branch}' and '${base.branch}' in ${mainRepo} (${mergeBase.reason}) — landing refused`,
     }
   }
   if (mergeBase.sha !== tipSha) {
+    // AIDEV-NOTE: PMR-5NZB 3.2 — THIS is the one 'stale' refusal: the
+    // integration loop's trigger. Text unchanged (Phase 4.1 rewrites it).
     return {
       ok: false,
+      kind: 'stale',
       reason: `main advancement detected: merge-base of flow branch '${branch}' and '${base.branch}' is ${mergeBase.sha} but '${base.branch}' tip is ${tipSha} — the flow branch is stale and the merge would not fast-forward. Rebase-then-reland: in the flow worktree run git rebase '${base.branch}', re-run the flow's checks and re-run the validate gate to re-pin BASE_SHA (step 6a: \`git merge-base HEAD $(git config branch.$(git branch --show-current).flowbase)\`) — the pre-rebase BASE_SHA is stale, then call flow_land again — re-authorization re-evaluates staleness fresh and re-pins the merge command from the current resolution, never a stored no-op (guard against PMR-5PQH).`,
     }
   }
@@ -573,6 +592,7 @@ export async function checkMainAdvancement(
   if (fetched.code !== 0) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `could not verify origin/'${base.branch}' (git fetch origin failed in ${mainRepo}: ${(fetched.stderr ?? '').trim()}) — landing refused; check connectivity and remotes, then call flow_land again`,
     }
   }
@@ -581,6 +601,7 @@ export async function checkMainAdvancement(
   if (!originTip.ok) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `no '${originRef}' ref found in ${mainRepo} after fetch — cannot verify the local '${base.branch}' is current, landing refused`,
     }
   }
@@ -591,12 +612,14 @@ export async function checkMainAdvancement(
   if (!behind.ok) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `cannot compare '${base.branch}' with '${originRef}' in ${mainRepo} (${behind.reason}) — landing refused`,
     }
   }
   if (behind.value) {
     return {
       ok: false,
+      kind: 'refuse',
       reason: `origin advancement detected: '${originRef}' is ahead of the local '${base.branch}' in ${mainRepo} — direct merges are agent-blocked while the flow is active, so ask the HUMAN to run: git -C '${mainRepo}' merge --ff-only '${originRef}' — then call flow_land again; the landing must never integrate onto a stale local base`,
     }
   }
