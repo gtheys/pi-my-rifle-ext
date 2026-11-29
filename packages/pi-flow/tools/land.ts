@@ -490,8 +490,9 @@ export type LandingBranchResolver = () => Promise<string | null>
 // integration loop — tools/integrate.ts, wired in 3.4); every other refusal
 // (fetch/origin/no-op-guard/unreadable git signal) is kind 'refuse' (hard).
 // authorizeMergeMain treats both kinds identically — a refusal is a refusal;
-// only the integration core branches on the kind. Reason texts are unchanged
-// by this restructure (Phase 4.1 rewrites the stale guidance text).
+// only the integration core branches on the kind. PMR-5NZB 4.1 rewrote the
+// stale reason text: it now routes into flow_land's automatic integration
+// (the PMR-7N3D-era manual rebase/re-pin procedure is history).
 export type MainAdvancementResult =
   | { ok: true }
   | { ok: false; kind: 'stale' | 'refuse'; reason: string }
@@ -548,16 +549,22 @@ const execAsFlowBase: Exec = async (cmd, args, options) => {
 // merge-main landing (route=merge-main), shared by BOTH success paths. Two
 // dimensions, in order:
 // (1) Staleness: merge-base(flowBranch, <base>) != <base> tip means the flow
-//     branch no longer fast-forwards the base — refuse with the
-//     rebase-then-reland procedure. merge-base is the staleness anchor: it
-//     equals the recorded branch.<branch>.flowbasesha while the branch is
-//     unrebased and self-heals after the guided rebase, which the recorded
-//     config value cannot (no rebase updates it).
-//     PMR-7N3D: the same self-healing applies to the validate gate's pinned
-//     BASE_SHA, so the refusal text tells the agent to re-pin it (step 6a)
-//     after the rebase — the pre-rebase BASE_SHA is stale and would sweep
-//     the rebased-in commits into every later gate spread. TEXT ONLY: no
-//     code path, ordering, or PMR-5PQH re-authorization semantics change.
+//     branch no longer fast-forwards the base — the structured 'stale'
+//     refusal, i.e. the trigger for flow_land's automatic integration
+//     (PMR-5NZB 3.4). merge-base is the staleness anchor: it equals the
+//     recorded branch.<branch>.flowbasesha while the branch is unrebased
+//     and self-heals after ANY rebase, which the recorded config value
+//     cannot (no rebase updates it). That self-healing is exactly why a
+//     manual rebase must never be the remedy: it satisfies this check
+//     while leaving the moved HEAD unlinked, so the human gate refuses it
+//     — only flow_land's declared, receipt-recording integration heals
+//     the landing (PMR-5NZB 4.1).
+//     HISTORY (PMR-7N3D, superseded by PMR-5NZB): the refusal text used to
+//     prescribe a manual rebase-then-reland plus a re-pin of the validate
+//     gate's BASE_SHA (step 6a). The PMR-5NZB stable-range contract made
+//     the recorded flowbasesha the base (no re-pin exists anymore) and
+//     3.4/4.1 made flow_land integrate automatically — the mechanism
+//     below is unchanged, only the guidance vocabulary was replaced.
 // (2) Local-base freshness: after `git fetch origin`, the local <base> being
 //     a strict ancestor of origin/<base> means origin is ahead — refuse with
 //     the fetch+fast-forward guidance so the landing never integrates onto a
@@ -609,11 +616,17 @@ export async function checkMainAdvancement(
   }
   if (mergeBase.sha !== tipSha) {
     // AIDEV-NOTE: PMR-5NZB 3.2 — THIS is the one 'stale' refusal: the
-    // integration loop's trigger. Text unchanged (Phase 4.1 rewrites it).
+    // integration loop's trigger. PMR-5NZB 4.1 — the text is agent-facing
+    // when authorizeMergeMain's post-suite recheck surfaces it (main
+    // advanced DURING the suite), so it routes into flow_land's automatic
+    // integration: re-call flow_land, never rebase by hand (rebase
+    // start-forms are blocked while the flow is active), never re-pin or
+    // re-review. Keep in sync with the flow_land promptGuidelines and the
+    // personal validate step 9 (validate/prompt.ts).
     return {
       ok: false,
       kind: 'stale',
-      reason: `main advancement detected: merge-base of flow branch '${branch}' and '${base.branch}' is ${mergeBase.sha} but '${base.branch}' tip is ${tipSha} — the flow branch is stale and the merge would not fast-forward. Rebase-then-reland: in the flow worktree run git rebase '${base.branch}', re-run the flow's checks and re-run the validate gate to re-pin BASE_SHA (step 6a: \`git merge-base HEAD $(git config branch.$(git branch --show-current).flowbase)\`) — the pre-rebase BASE_SHA is stale, then call flow_land again — re-authorization re-evaluates staleness fresh and re-pins the merge command from the current resolution, never a stored no-op (guard against PMR-5PQH).`,
+      reason: `main advancement detected: merge-base of flow branch '${branch}' and '${base.branch}' is ${mergeBase.sha} but '${base.branch}' tip is ${tipSha} — the flow branch is stale and the merge would not fast-forward. Call flow_land again: it integrates the branch onto the current '${base.branch}' automatically (a declared rebase in the bound flow worktree, the suite at the integrated head, a lineage receipt — no fresh review). Never rebase by hand — rebase start-forms are blocked while the flow is active. Re-authorization re-evaluates staleness fresh and re-pins the merge command from the current resolution, never a stored no-op (guard against PMR-5PQH).`,
     }
   }
   const fetched = await exec('git', ['fetch', 'origin'], { cwd: mainRepo })
@@ -974,7 +987,11 @@ function mapIntegrationOutcome(
   if (outcome.kind === 'suite-failed') {
     return {
       kind: 'refused',
-      text: `the integration suite FAILED at ${outcome.head} — fix the failures in the flow worktree and re-call flow_land: the next call records a suite-green continuation link and proceeds without a fresh review\n\n${outcome.summary}`,
+      // AIDEV-NOTE: PMR-5NZB 4.1 (review P3) — the supported post-red
+      // recovery is a FIX-ON-TOP commit: an amend/reset head is not a
+      // descendant of the red link and intentionally hard-refuses, so the
+      // text must never recommend amend/reset as routine recovery.
+      text: `the integration suite FAILED at ${outcome.head} — fix the failures in the flow worktree with a fix-on-top commit (do NOT amend or reset: an amended head is no descendant of the red link and hard-refuses) and re-call flow_land: the next call records a suite-green continuation link and proceeds without a fresh review\n\n${outcome.summary}`,
       reason: 'integration suite failed',
     }
   }

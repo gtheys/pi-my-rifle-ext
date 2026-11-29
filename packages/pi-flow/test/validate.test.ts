@@ -348,6 +348,34 @@ test('buildValidatePrompt: personal step 9 routes through the code_review tool',
   assert.ok(p.includes('tuicr'))
 })
 
+// AIDEV-NOTE: PMR-5NZB 4.1 — step 9 routes the landing through flow_land's
+// AUTOMATIC integration: no manual mid-flow rebase, no re-pin, no post-rebase
+// re-review anywhere in the personal validate prompt.
+test('buildValidatePrompt: personal step 9 routes the landing through flow_land automatic integration (PMR-5NZB 4.1)', () => {
+  const p = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'PMR-5NZB',
+    scriptsDir: null,
+  })
+  // the automatic-integration contract, in the agent's own words
+  assert.match(p, /integrates the branch onto current\s+main AUTOMATICALLY/)
+  assert.ok(p.includes('conflict-pause'))
+  assert.ok(p.includes('git rebase --continue'))
+  assert.match(p, /NEVER rebase by\s+hand/)
+  assert.match(p, /NEVER re-run the review gates after an integration/)
+  // the pre-integration STOP rule stays verbatim
+  assert.ok(
+    p.includes(
+      'If the ff-only merge fails, STOP and ask the human — do not\n   force, reset or rebase',
+    ),
+  )
+  // no PMR-7N3D-era guidance survives anywhere in the prompt
+  assert.ok(!/rebase-then-reland/i.test(p))
+  assert.ok(!p.includes('re-pin BASE_SHA'))
+  assert.ok(!p.includes('step 6a'))
+  assert.ok(!p.includes('re-run the validate gate'))
+})
+
 test('buildValidatePrompt: personal fail route names the tool-noted findings and the loop retry', () => {
   const p = buildValidatePrompt({
     mode: 'personal',

@@ -4,7 +4,9 @@
 // answered by a scriptable fake Exec.
 // PMR-5NZB 3.2: the result is STRUCTURED — the merge-base-behind-tip case is
 // kind 'stale' (the integration loop's trigger), every other refusal is
-// kind 'refuse'. Reason texts are unchanged by the restructure.
+// kind 'refuse'. PMR-5NZB 4.1 rewrote the stale reason text: it routes into
+// flow_land's automatic integration — no manual rebase, no re-pin, no
+// post-rebase re-review.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Exec, ExecResult } from '../shared/diff-base.ts'
@@ -167,7 +169,7 @@ test('no refusal guidance instructs an agent-run merge — merge commands are hu
   }
 })
 
-test('stale flow branch is refused with the rebase-then-reland guidance (PMR-1KAE)', async () => {
+test('stale flow branch refuses with automatic-integration semantics — no manual rebase, no re-pin (PMR-1KAE, PMR-5NZB 4.1)', async () => {
   const result = await checkMainAdvancement(
     fakeExec(routesFor({ mergeBase: MERGE_BASE })),
     MAIN_REPO,
@@ -175,20 +177,31 @@ test('stale flow branch is refused with the rebase-then-reland guidance (PMR-1KA
   )
   assert.equal(result.ok, false)
   if (result.ok) throw new Error('unreachable')
-  // PMR-5NZB 3.2: exactly this case is the structured 'stale' kind.
+  // PMR-5NZB 3.2: exactly this case is the structured 'stale' kind — the
+  // trigger for flow_land's automatic integration loop.
   assert.equal(result.kind, 'stale')
-  assert.match(result.reason, /rebase/)
-  // AIDEV-NOTE: PMR-7N3D — the guided rebase also invalidates the validate
-  // gate's pinned BASE_SHA, so the refusal must carry the re-pin
-  // instruction (step 6a merge-base vs the recorded flowbase branch).
-  assert.match(result.reason, /re-pin BASE_SHA/)
+  // AIDEV-NOTE: PMR-5NZB 4.1 — the agent-facing instruction routes into
+  // flow_land's automatic integration; the PMR-7N3D-era manual procedure
+  // (rebase by hand, re-pin BASE_SHA, re-run the validate gate) is gone.
+  assert.match(result.reason, /Call flow_land again/)
   assert.match(
     result.reason,
-    /git merge-base HEAD \$\(git config branch\.\$\(git branch --show-current\)\.flowbase\)/,
+    /integrates the branch onto the current 'main' automatically/,
   )
+  assert.match(result.reason, /Never rebase by hand/)
+  assert.ok(!/rebase-then-reland/i.test(result.reason))
+  assert.ok(!result.reason.includes('git rebase'))
+  assert.ok(!result.reason.includes('re-pin BASE_SHA'))
+  assert.ok(!result.reason.includes('step 6a'))
+  assert.ok(!result.reason.includes('re-run the validate gate'))
+  // The diagnostic anchors and the PMR-5PQH re-authorization semantics stay.
   assert.match(result.reason, /flow branch 'flow-branch'/)
   assert.match(result.reason, /'main' tip is ti1111/)
   assert.match(result.reason, /ba2222/)
+  assert.match(
+    result.reason,
+    /re-pins the merge command from the current resolution/,
+  )
 })
 
 test('fresh flow branch with current origin authorizes (PMR-1KAE)', async () => {

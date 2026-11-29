@@ -206,6 +206,14 @@ ${buildDeltaReviewStep(ref)}
 // so a machine step-start/step-stop{validate.code-review} event and this
 // prompt step refer to the same step. Rename in flow/steps.ts must be
 // reflected here.
+// AIDEV-NOTE: PMR-5NZB 4.1 — step 9 routes the landing through flow_land's
+// AUTOMATIC post-approval integration (tools/land.ts
+// runMergeMainIntegration): when main advanced after the pass, flow_land
+// rebases in the bound flow worktree, re-runs the suite at the integrated
+// head, and records the lineage receipt — the agent never rebases by hand
+// and never re-runs the review gates after an integration. Keep this text
+// in sync with the flow_land promptGuidelines and the checkMainAdvancement
+// stale refusal.
 function buildPersonalCodeReviewGate(ref: string): string {
   return `
 Human code-review gate — run ONLY after the deviation gate returned
@@ -216,8 +224,15 @@ Human code-review gate — run ONLY after the deviation gate returned
    On pass: call the flow_phase_complete tool with ref=${ref} and
    phase="validate" — it applies the "review-passed" label after
    re-checking the gates; without it the flow halts at validate. Then call
-   the flow_land tool with ref=${ref} and the route (merge-main). After it
-   returns ok, merge the flow branch into main LOCALLY: first run
+   the flow_land tool with ref=${ref} and the route (merge-main). When main
+   advanced after the pass, flow_land integrates the branch onto current
+   main AUTOMATICALLY: a declared rebase in the flow worktree, the suite
+   re-run at the integrated head, and a lineage receipt — no fresh review.
+   On a conflict-pause result, resolve the conflicts in the flow worktree
+   (git add, git rebase --continue) and re-call flow_land; NEVER rebase by
+   hand, and NEVER re-run the review gates after an integration — the
+   lineage receipt carries the human pass forward. After flow_land returns
+   ok, merge the flow branch into main LOCALLY: first run
    \`git worktree list\` — its first entry is the MAIN (non-worktree)
    checkout — then run \`git -C <main repo path> merge --ff-only <branch>\`
    ALONE, nothing appended: flow_land pinned that exact command and a

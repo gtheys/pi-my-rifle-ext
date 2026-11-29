@@ -367,7 +367,7 @@ Base rule: personal BASE_SHA = `git merge-base HEAD <flowbase>` — the **local*
 | `/flow answer <ref> pass` | validate 4, cross-session | durable pass when the pane is not available |
 | `/flow <ref>` again | after any halt or route-back | resume at the first missing label |
 
-You never merge by hand. The agent runs the pinned `git -C <main> merge --ff-only <branch>`. If that fails, it stops and asks you (no force, no rebase).
+You never merge by hand. If main advanced after your review pass, `flow_land` integrates the branch onto current main automatically — a declared rebase in the flow worktree, the suite re-run at the integrated head, a lineage receipt — no manual rebase, no re-review; a conflict pause is resolved in the flow worktree (`git add`, `git rebase --continue`) and `flow_land` re-called. The agent then runs the pinned `git -C <main> merge --ff-only <branch>`. If that fails, it stops and asks you (no force, no rebase).
 
 ---
 

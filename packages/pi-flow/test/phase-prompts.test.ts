@@ -375,10 +375,12 @@ test('yolo plan: prompt auto-applies classifySize and self-approves (yolo 4.1)',
 })
 
 // AIDEV-NOTE: yolo 4.2 — byte-pin the non-yolo personal validate prompt so
-// the yolo branch can never leak into it. The golden text is POST-S7FQ: it
-// now carries the validate.review-tool / validate.land prose added by
-// PMR-GXFR, so this pin asserts "unchanged since post-S7FQ", not the
-// original pre-yolo invariant.
+// the yolo branch can never leak into it. The golden text is POST-5NZB-4.1:
+// it carries the validate.review-tool / validate.land prose added by
+// PMR-GXFR AND the PMR-5NZB 4.1 step-9 rewrite (flow_land integrates
+// automatically after the pass — no manual rebase, no re-review), so this
+// pin asserts "unchanged since PMR-5NZB 4.1", not the original pre-yolo
+// invariant.
 const NON_YOLO_PERSONAL_VALIDATE_PROMPT = `Validate phase (PIV flow). Mode: personal. Ref: TP-1.
 Personal-mode validation: there is no cluster — the human is the test
 environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
@@ -507,8 +509,15 @@ Human code-review gate — run ONLY after the deviation gate returned
    On pass: call the flow_phase_complete tool with ref=TP-1 and
    phase="validate" — it applies the "review-passed" label after
    re-checking the gates; without it the flow halts at validate. Then call
-   the flow_land tool with ref=TP-1 and the route (merge-main). After it
-   returns ok, merge the flow branch into main LOCALLY: first run
+   the flow_land tool with ref=TP-1 and the route (merge-main). When main
+   advanced after the pass, flow_land integrates the branch onto current
+   main AUTOMATICALLY: a declared rebase in the flow worktree, the suite
+   re-run at the integrated head, and a lineage receipt — no fresh review.
+   On a conflict-pause result, resolve the conflicts in the flow worktree
+   (git add, git rebase --continue) and re-call flow_land; NEVER rebase by
+   hand, and NEVER re-run the review gates after an integration — the
+   lineage receipt carries the human pass forward. After flow_land returns
+   ok, merge the flow branch into main LOCALLY: first run
    \`git worktree list\` — its first entry is the MAIN (non-worktree)
    checkout — then run \`git -C <main repo path> merge --ff-only <branch>\`
    ALONE, nothing appended: flow_land pinned that exact command and a
@@ -526,7 +535,7 @@ Human code-review gate — run ONLY after the deviation gate returned
    "reviewed-at: <git rev-parse HEAD>" and STOP — do not land. The flow loop
    re-runs implement automatically (retry budget applies).`
 
-test('validate: non-yolo personal prompt is byte-identical to the post-S7FQ text (yolo 4.2)', async () => {
+test('validate: non-yolo personal prompt is byte-identical to the post-5NZB-4.1 text (yolo 4.2)', async () => {
   const result = await buildPhasePrompt('validate', BASE)
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
