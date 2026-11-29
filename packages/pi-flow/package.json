@@ -88,6 +88,7 @@
     "flow/state-metrics.ts",
     "flow/status.ts",
     "flow/steps.ts",
+    "flow/v2-resume.ts",
     "flow/vocabulary.ts",
     "flow/widget.ts",
     "flow/worktree-context.ts",
