@@ -19,6 +19,7 @@ import {
   type CleanupFlowWorktreeSummary,
   cleanupFlowWorktree,
 } from './index.ts'
+import { cleanupOrphanedWorktree } from './orphan.ts'
 
 export type SweepOutcome = 'removed' | 'noop' | 'kept-all' | 'deferred'
 
@@ -203,6 +204,62 @@ export interface SweepDeps {
 }
 
 /**
+ * AIDEV-NOTE: PMR-PB3Z 2.3 — shared post-cleanup journaling + notify for
+ * the bound and orphan paths. Both engines return the same
+ * CleanupFlowWorktreeSummary vocabulary, so the worktree-sweep marker is
+ * identical either way; only the notify wording differs ('orphaned' when
+ * herdr no longer tracks the worktree). Marker/notify failures change
+ * nothing else.
+ */
+async function journalSweepOutcome(
+  deps: SweepDeps,
+  ref: string,
+  summary: CleanupFlowWorktreeSummary,
+  orphaned: boolean,
+): Promise<void> {
+  try {
+    await deps.appendEvent({
+      kind: 'worktree-sweep',
+      at: new Date().toISOString(),
+      ref,
+      source: 'sweep',
+      outcome: summary.action,
+      detail: summary.reason,
+    })
+  } catch {
+    // A failed marker changes nothing else.
+  }
+  if (summary.action === 'removed' || summary.action === 'kept-all') {
+    if (deps.notify !== undefined) {
+      let level: 'info' | 'warning'
+      let message: string
+      if (summary.action === 'removed') {
+        level = 'info'
+        if (orphaned) {
+          message = `Sweep: removed orphaned flow worktree for ${ref}`
+        } else {
+          message = `Sweep: removed flow worktree for ${ref}`
+        }
+      } else {
+        // kept-all means an unmerged worktree was deliberately left in
+        // place — worth surfacing as a warning so the user can look.
+        level = 'warning'
+        if (orphaned) {
+          message = `Sweep: kept orphaned flow worktree for ${ref} (${summary.reason})`
+        } else {
+          message = `Sweep: kept flow worktree for ${ref} (${summary.reason})`
+        }
+      }
+      try {
+        deps.notify(message, level)
+      } catch {
+        // A failed notify changes nothing else.
+      }
+    }
+  }
+}
+
+/**
  * AIDEV-NOTE: PMR-YG2N — background sweep engine over run-journal refs.
  * Never-throw by construction: only truly global steps (sessionGitRoot,
  * worktreeList) short-circuit the whole sweep by return — fail-closed; every
@@ -238,10 +295,9 @@ export async function sweepMergedFlowWorktrees(
   } catch {
     return
   }
-  if (sharedWorktrees.length === 0) {
-    // Zero aven execs on an empty herdr state.
-    return
-  }
+  // AIDEV-NOTE: PMR-PB3Z 2.3 — an empty Herdr list is not proof that no
+  // on-disk orphans exist. Continue to the journal-backed refs so the last
+  // remaining orphan still reaches the guarded cleanup engine.
 
   let refs: string[]
   try {
@@ -298,11 +354,25 @@ export async function sweepMergedFlowWorktrees(
       continue
     }
     if (binding.kind === 'orphan') {
-      // AIDEV-NOTE: PMR-PB3Z 2.1 — orphan routing to the guarded cleanup
-      // engine lands in subtask 2.3. Until then, skip WITHOUT a marker (the
-      // same retry-later semantics as 'unverifiable') so the ref is
-      // re-resolved once 2.3 wires the engine; never fall through to the
-      // bound-only cleanupFlowWorktree call below.
+      // AIDEV-NOTE: PMR-PB3Z 2.3 — orphan bindings (note path on disk, no
+      // herdr record) route to the guarded orphan engine, which removes via
+      // a DECLARED git worktree remove (herdr cannot serve: no record).
+      // Same never-throw guard as the bound path: an engine throw leaves NO
+      // marker, so a later sweep retries the ref.
+      let orphanSummary: CleanupFlowWorktreeSummary
+      try {
+        orphanSummary = await cleanupOrphanedWorktree(pi, effects, {
+          ref,
+          mode: candidate.mode,
+          path: binding.path,
+          branch: binding.branch,
+          cwd,
+          annotate: deps.annotate,
+        })
+      } catch {
+        continue
+      }
+      await journalSweepOutcome(deps, ref, orphanSummary, true)
       continue
     }
     if (binding.kind === 'none' || binding.kind === 'gone') {
@@ -312,10 +382,13 @@ export async function sweepMergedFlowWorktrees(
       } else {
         // AIDEV-NOTE: PMR-YG2N fix round — 'gone' means the note EXISTS but
         // its recorded worktree path is absent from disk; the old wording
-        // ('no existing worktree note') was misleading. PMR-PB3Z 2.1
-        // narrowed the vocabulary: an existing path with no herdr match is
-        // now 'orphan' (skipped above pending 2.3 routing), not 'gone'.
-        detail = 'recorded worktree gone or absent from herdr'
+        // ('no existing worktree note') was misleading. PMR-PB3Z 2.3 — the
+        // detail now says exactly that, and deliberately differs from the
+        // legacy string ('recorded worktree gone or absent from herdr'):
+        // subtask 2.4's bounded legacy-noop reconciliation keys on the old
+        // wording, so terminal markers written from here on must never
+        // match it.
+        detail = 'recorded worktree gone: path verified absent from disk'
       }
       try {
         await deps.appendEvent({
@@ -344,37 +417,6 @@ export async function sweepMergedFlowWorktrees(
     } catch {
       continue
     }
-    try {
-      await deps.appendEvent({
-        kind: 'worktree-sweep',
-        at: new Date().toISOString(),
-        ref,
-        source: 'sweep',
-        outcome: summary.action,
-        detail: summary.reason,
-      })
-    } catch {
-      // A failed marker changes nothing else.
-    }
-    if (summary.action === 'removed' || summary.action === 'kept-all') {
-      if (deps.notify !== undefined) {
-        let level: 'info' | 'warning'
-        let message: string
-        if (summary.action === 'removed') {
-          level = 'info'
-          message = `Sweep: removed flow worktree for ${ref}`
-        } else {
-          // kept-all means an unmerged worktree was deliberately left in
-          // place — worth surfacing as a warning so the user can look.
-          level = 'warning'
-          message = `Sweep: kept flow worktree for ${ref} (${summary.reason})`
-        }
-        try {
-          deps.notify(message, level)
-        } catch {
-          // A failed notify changes nothing else.
-        }
-      }
-    }
+    await journalSweepOutcome(deps, ref, summary, false)
   }
 }

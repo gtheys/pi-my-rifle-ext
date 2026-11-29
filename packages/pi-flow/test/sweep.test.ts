@@ -590,6 +590,12 @@ interface RefFixture {
   // disk, so the residue removal + re-status in cleanup Step 2 is exercised
   // against real bytes.
   residue?: 'identical' | 'changed'
+  // AIDEV-NOTE: PMR-PB3Z (2.3) — orphan fixture: the wt dir is created on
+  // disk and the aven note records it, but the herdr worktree list OMITS
+  // it, so resolveNoteWorktree yields the 'orphan' binding and the sweep
+  // must route it to cleanupOrphanedWorktree (declared git worktree
+  // remove), never to the herdr-based bound cleanup.
+  orphan?: boolean
 }
 
 interface CapturedDeclarationShape {
@@ -606,9 +612,11 @@ interface SweepHarness {
   run: () => Promise<void>
   calls: Array<{ command: string; args: string; cwd: string | undefined }>
   herdrRemoves: string[]
+  gitWorktreeRemoves: string[]
   branchDeletes: string[]
   declarations: CapturedDeclarationShape[]
   annotations: Array<{ ref: string; body: string }>
+  notifications: Array<{ message: string; level: string }>
   appendedEvents: FlowRunEvent[]
   avenRefs: () => string[]
   markersFor: (ref: string) => SweepMarkerEvent[]
@@ -629,6 +637,10 @@ interface SweepHarnessOptions {
   // `git worktree list` returns it instead of SWEEP_MAIN_CWD and residue
   // twins are written under it. Required when any ref has a residue fixture.
   mainDir?: string
+  // AIDEV-NOTE: PMR-PB3Z (2.3) — adds an unrelated linked worktree so the
+  // orphan scenarios also cover mixed state. Scenario 7 separately proves
+  // orphan-only cleanup when Herdr returns an empty list.
+  bystanderWorktree?: boolean
 }
 
 function sweepShowBody(ref: string, wtPath: string, branch: string): string[] {
@@ -651,9 +663,11 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
     cwd: string | undefined
   }> = []
   const herdrRemoves: string[] = []
+  const gitWorktreeRemoves: string[] = []
   const branchDeletes: string[] = []
   const declarations: CapturedDeclarationShape[] = []
   const annotations: Array<{ ref: string; body: string }> = []
+  const notifications: Array<{ message: string; level: string }> = []
   const appendedEvents: FlowRunEvent[] = []
   const eventStore = new Map<string, FlowRunEvent[]>()
   const branchByRef = new Map<string, string>()
@@ -662,41 +676,39 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
   const residueRelByWtPath = new Map<string, string>()
 
   const worktrees: unknown[] = []
-  if (options.emptyHerdr !== true) {
-    for (const fixture of options.refs) {
-      const branch = `feat/sweep-${fixture.ref.toLowerCase()}`
-      const wtPath = path.join(SWEEP_WT_ROOT, fixture.ref.toLowerCase())
-      const wsId = `ws-${fixture.ref.toLowerCase()}`
-      mkdirSync(wtPath, { recursive: true })
-      branchByRef.set(fixture.ref, branch)
-      wtPathByRef.set(fixture.ref, wtPath)
-      wsByRef.set(fixture.ref, wsId)
-      if (fixture.residue !== undefined) {
-        if (options.mainDir === undefined) {
-          throw new Error(
-            `residue fixture for ${fixture.ref} requires options.mainDir`,
-          )
-        }
-        const residueRel = `.pi/plans/${fixture.ref.toLowerCase()}/plan.md`
-        const mirrorContent = `plan mirror for ${fixture.ref}\n`
-        let wtContent = mirrorContent
-        if (fixture.residue === 'changed') {
-          wtContent = `${mirrorContent}edited in worktree\n`
-        }
-        mkdirSync(
-          path.join(wtPath, '.pi', 'plans', fixture.ref.toLowerCase()),
-          {
-            recursive: true,
-          },
+  for (const fixture of options.refs) {
+    const branch = `feat/sweep-${fixture.ref.toLowerCase()}`
+    const wtPath = path.join(SWEEP_WT_ROOT, fixture.ref.toLowerCase())
+    const wsId = `ws-${fixture.ref.toLowerCase()}`
+    mkdirSync(wtPath, { recursive: true })
+    branchByRef.set(fixture.ref, branch)
+    wtPathByRef.set(fixture.ref, wtPath)
+    wsByRef.set(fixture.ref, wsId)
+    if (fixture.residue !== undefined) {
+      if (options.mainDir === undefined) {
+        throw new Error(
+          `residue fixture for ${fixture.ref} requires options.mainDir`,
         )
-        writeFileSync(path.join(wtPath, residueRel), wtContent)
-        mkdirSync(
-          path.join(mainDir, '.pi', 'plans', fixture.ref.toLowerCase()),
-          { recursive: true },
-        )
-        writeFileSync(path.join(mainDir, residueRel), mirrorContent)
-        residueRelByWtPath.set(wtPath, residueRel)
       }
+      const residueRel = `.pi/plans/${fixture.ref.toLowerCase()}/plan.md`
+      const mirrorContent = `plan mirror for ${fixture.ref}\n`
+      let wtContent = mirrorContent
+      if (fixture.residue === 'changed') {
+        wtContent = `${mirrorContent}edited in worktree\n`
+      }
+      mkdirSync(path.join(wtPath, '.pi', 'plans', fixture.ref.toLowerCase()), {
+        recursive: true,
+      })
+      writeFileSync(path.join(wtPath, residueRel), wtContent)
+      mkdirSync(path.join(mainDir, '.pi', 'plans', fixture.ref.toLowerCase()), {
+        recursive: true,
+      })
+      writeFileSync(path.join(mainDir, residueRel), mirrorContent)
+      residueRelByWtPath.set(wtPath, residueRel)
+    }
+    // Orphan fixtures keep the wt dir on disk but stay OUT of the herdr
+    // worktree list — that absence is what makes the binding 'orphan'.
+    if (options.emptyHerdr !== true && fixture.orphan !== true) {
       worktrees.push({
         path: wtPath,
         branch,
@@ -704,20 +716,20 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
         workspace_id: wsId,
         is_linked_worktree: true,
       })
-      let showBody: string[] | null
-      if (fixture.showBody === null) {
-        showBody = null
-      } else if (fixture.showBody !== undefined) {
-        showBody = fixture.showBody
-      } else {
-        showBody = sweepShowBody(fixture.ref, wtPath, branch)
-      }
-      if (showBody !== null) {
-        writeFileSync(
-          path.join(SWEEP_SHOW_DIR, `${fixture.ref}.txt`),
-          `${showBody.join('\n')}\n`,
-        )
-      }
+    }
+    let showBody: string[] | null
+    if (fixture.showBody === null) {
+      showBody = null
+    } else if (fixture.showBody !== undefined) {
+      showBody = fixture.showBody
+    } else {
+      showBody = sweepShowBody(fixture.ref, wtPath, branch)
+    }
+    if (showBody !== null) {
+      writeFileSync(
+        path.join(SWEEP_SHOW_DIR, `${fixture.ref}.txt`),
+        `${showBody.join('\n')}\n`,
+      )
     }
   }
 
@@ -752,6 +764,16 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
     mergeBaseCode = 0
   }
 
+  if (options.bystanderWorktree === true) {
+    worktrees.push({
+      path: path.join(SWEEP_WT_ROOT, 'bystander'),
+      branch: 'feat/sweep-bystander',
+      label: 'bystander',
+      workspace_id: 'ws-bystander',
+      is_linked_worktree: true,
+    })
+  }
+
   const exec = async (
     command: string,
     args: string[],
@@ -776,7 +798,9 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
       }
       return { code: 0, stdout: '', stderr: '' }
     }
-    if (command === 'herdr' && args[1] === 'agent') {
+    // herdr agent list argv is ['agent', 'list'] (same route shape as
+    // makeCleanupExec, test/worktree.test.ts:1553).
+    if (command === 'herdr' && args[0] === 'agent' && args[1] === 'list') {
       return {
         code: 0,
         stderr: '',
@@ -793,6 +817,20 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
         stderr: '',
         stdout: JSON.stringify({ result: { worktrees } }),
       }
+    }
+    // Orphan removal is a DECLARED `git worktree remove <path>` (the orphan
+    // engine never calls herdr); route it before the generic worktree-list
+    // fake so the command is recorded instead of misread as a list call.
+    // The fake also models git's real effect (temp fixture dirs only,
+    // guarded to the sweep wt root) so later runs resolve the path as
+    // absent — exactly what a real removal would produce.
+    if (command === 'git' && args[0] === 'worktree' && args[1] === 'remove') {
+      gitWorktreeRemoves.push(args.join(' '))
+      const target = args[2]
+      if (target?.startsWith(SWEEP_WT_ROOT) === true) {
+        rmSync(target, { recursive: true, force: true })
+      }
+      return { code: 0, stdout: '', stderr: '' }
     }
     if (command === 'git' && args[0] === 'worktree') {
       return {
@@ -868,6 +906,9 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
           annotations.push({ ref, body })
         },
         sessionGitRoot: async () => sessionGitRoot,
+        notify: (message: string, level: 'info' | 'warning') => {
+          notifications.push({ message, level })
+        },
       })
     } finally {
       process.env.PATH = previousPath
@@ -878,9 +919,11 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
     run,
     calls,
     herdrRemoves,
+    gitWorktreeRemoves,
     branchDeletes,
     declarations,
     annotations,
+    notifications,
     appendedEvents,
     avenRefs: () => readFileSyncLog().filter((line) => line.trim() !== ''),
     markersFor: (ref) => {
@@ -1061,17 +1104,23 @@ test('sweep scenario 6: terminal marker skips aven entirely on later runs', asyn
   })
 })
 
-test('sweep scenario 7: empty herdr list yields zero aven execs', async () => {
+test('sweep scenario 7: empty herdr list still resolves and removes a journaled orphan', async () => {
   await withFakeAven('', 'ok', async () => {
+    const ref = 'PMR-SW7'
     const fx = makeSweepHarness({
-      refs: [defaultRef('PMR-SW7')],
+      refs: [defaultRef(ref)],
       emptyHerdr: true,
       mergeBaseOk: true,
     })
     await fx.run()
-    assert.deepEqual(fx.avenRefs(), [], 'empty herdr list: zero aven execs')
+    assert.deepEqual(fx.avenRefs(), [ref], 'journal note is inspected')
+    assert.deepEqual(fx.gitWorktreeRemoves, [
+      `worktree remove ${fx.wtPathFor(ref)}`,
+    ])
     assert.equal(fx.herdrRemoves.length, 0)
-    assert.equal(fx.markersFor('PMR-SW7').length, 0)
+    const markers = fx.markersFor(ref)
+    assert.equal(markers.length, 1)
+    assert.equal(markers[0].outcome, 'removed')
   })
 })
 
@@ -1231,6 +1280,178 @@ test('sweep scenario 12: changed residue defers, preserves files, and stays non-
     } finally {
       rmSync(mainDir, { recursive: true, force: true })
     }
+  })
+})
+
+// AIDEV-NOTE: PMR-PB3Z (2.3) — orphan acceptance scenario. The note path
+// exists on disk but herdr omits the worktree, so the sweep routes the
+// 'orphan' binding to cleanupOrphanedWorktree: a DECLARED `git worktree
+// remove <path>` (never herdr), branch decision, terminal 'removed' marker,
+// and an orphaned-wording notify. (Written red against the temporary 2.1
+// orphan skip, which appended no marker; green since 2.3 wired the routing.)
+test('sweep scenario 13: orphan clean+merged is removed via declared git worktree remove and marked terminal (PMR-PB3Z 2.3)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const fx = makeSweepHarness({
+      refs: [{ ref: 'PMR-SWO1', labels: DONE_LABELS, orphan: true }],
+      mergeBaseOk: true,
+      bystanderWorktree: true,
+    })
+    const ref = 'PMR-SWO1'
+    const wtPath = fx.wtPathFor(ref)
+    assert.ok(existsSync(wtPath), 'orphan directory exists on disk')
+    await fx.run()
+
+    // The guarded orphan engine ran: declared git worktree remove executed
+    // against the orphan path, herdr removal never consulted.
+    assert.deepEqual(
+      fx.gitWorktreeRemoves,
+      [`worktree remove ${wtPath}`],
+      'declared git worktree remove executed for the orphan path',
+    )
+    assert.equal(fx.herdrRemoves.length, 0, 'orphan removal never uses herdr')
+    assert.equal(fx.branchDeletes.length, 1, 'merged orphan branch deleted')
+    assert.ok(
+      fx.branchDeletes[0].includes(fx.branchFor(ref)),
+      'the deleted branch is the note branch',
+    )
+    // The removal ran as a DECLARED worktree-remove effect under the ref.
+    assert.equal(fx.declarations.length, 1)
+    assert.equal(fx.declarations[0].ref, ref)
+    assert.equal(fx.declarations[0].effect, 'worktree-remove')
+    assert.equal(fx.declarations[0].command, `git worktree remove ${wtPath}`)
+
+    // Terminal-worthy marker in the shared outcome vocabulary.
+    const markers = fx.markersFor(ref)
+    assert.equal(markers.length, 1)
+    assert.equal(markers[0].outcome, 'removed')
+
+    // Orphaned wording on the durable note and the one-shot notify.
+    assert.equal(fx.annotations.length, 1)
+    assert.match(fx.annotations[0].body, /worktree removed \(orphan\)/)
+    assert.deepEqual(fx.notifications, [
+      {
+        message: `Sweep: removed orphaned flow worktree for ${ref}`,
+        level: 'info',
+      },
+    ])
+
+    // Terminal: a second sweep skips before aven and appends nothing.
+    await fx.run()
+    assert.equal(fx.markersFor(ref).length, 1, 'no new marker on re-run')
+    assert.deepEqual(
+      fx.avenRefs(),
+      [],
+      'terminal removed marker: zero aven execs on re-run',
+    )
+    assert.equal(fx.gitWorktreeRemoves.length, 1, 'no second removal')
+  })
+})
+
+test('sweep scenario 14: orphan with a live agent inside defers, removes nothing, and is retried (PMR-PB3Z 2.3)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const ref = 'PMR-SWO2'
+    const wtPath = path.join(SWEEP_WT_ROOT, ref.toLowerCase())
+    const fx = makeSweepHarness({
+      refs: [{ ref, labels: DONE_LABELS, orphan: true }],
+      mergeBaseOk: true,
+      bystanderWorktree: true,
+      agents: [
+        // Raw herdr 0.8.2 agent shape (agentList parses agent/agent_status/
+        // pane_id/cwd). The pane is deliberately not the sweep session's
+        // own, so the self-pane exclusion cannot apply.
+        {
+          agent: 'orphan-worker',
+          agent_status: 'running',
+          pane_id: 'pane-not-the-sweep-pane',
+          cwd: wtPath,
+        },
+      ],
+    })
+    await fx.run()
+    assert.equal(fx.gitWorktreeRemoves.length, 0, 'live agent blocks removal')
+    assert.equal(fx.herdrRemoves.length, 0)
+    assert.equal(fx.branchDeletes.length, 0, 'branch kept')
+    let markers = fx.markersFor(ref)
+    assert.equal(markers.length, 1)
+    assert.equal(markers[0].outcome, 'deferred')
+    assert.match(markers[0].detail ?? '', /in-flight/)
+    assert.equal(fx.annotations.length, 1)
+    assert.match(fx.annotations[0].body, /cleanup deferred/)
+    assert.equal(fx.notifications.length, 0, 'deferred does not notify')
+    assert.ok(existsSync(wtPath), 'orphan directory kept')
+
+    await fx.run()
+    markers = fx.markersFor(ref)
+    assert.equal(markers.length, 2, 'deferred is non-terminal: retried')
+    assert.equal(markers[1].outcome, 'deferred')
+    assert.equal(fx.gitWorktreeRemoves.length, 0)
+    assert.ok(existsSync(wtPath), 'orphan directory kept across runs')
+  })
+})
+
+test('sweep scenario 15: orphan removal whose marker append fails leaves no marker and the ref is retried (PMR-PB3Z 2.3)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const fx = makeSweepHarness({
+      refs: [{ ref: 'PMR-SWO3', labels: DONE_LABELS, orphan: true }],
+      mergeBaseOk: true,
+      bystanderWorktree: true,
+      failAppend: true,
+    })
+    const ref = 'PMR-SWO3'
+    // Must resolve, not reject — the sweep is never-throw by contract.
+    await fx.run()
+    // The engine ran and the declared removal executed, but the failed
+    // append left NO marker behind.
+    assert.equal(fx.gitWorktreeRemoves.length, 1)
+    assert.equal(fx.appendedEvents.length, 0)
+    assert.equal(fx.markersFor(ref).length, 0)
+    assert.ok(
+      !existsSync(fx.wtPathFor(ref)),
+      'the declared removal deleted the orphan directory',
+    )
+
+    // No terminal marker: the next sweep re-resolves the ref (aven show
+    // runs again) and converges via the gone binding — still no marker,
+    // and crucially no second removal.
+    await fx.run()
+    assert.deepEqual(fx.avenRefs(), [ref], 'markerless ref is retried')
+    assert.equal(fx.gitWorktreeRemoves.length, 1, 'no double removal')
+    assert.equal(fx.markersFor(ref).length, 0)
+  })
+})
+
+test('sweep scenario 16: true-gone is a terminal noop with the verified-absent detail (PMR-PB3Z 2.3)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const missingPath = path.join(SWEEP_WT_ROOT, 'pmr-swo4-never-created')
+    const fx = makeSweepHarness({
+      refs: [
+        {
+          ref: 'PMR-SWO4',
+          labels: DONE_LABELS,
+          showBody: sweepShowBody(
+            'PMR-SWO4',
+            missingPath,
+            'feat/sweep-pmr-swo4',
+          ),
+        },
+      ],
+      mergeBaseOk: true,
+    })
+    const ref = 'PMR-SWO4'
+    await fx.run()
+    const markers = fx.markersFor(ref)
+    assert.equal(markers.length, 1)
+    assert.equal(markers[0].outcome, 'noop')
+    assert.equal(
+      markers[0].detail,
+      'recorded worktree gone: path verified absent from disk',
+    )
+    assert.equal(fx.gitWorktreeRemoves.length, 0)
+    assert.equal(fx.herdrRemoves.length, 0)
+
+    await fx.run()
+    assert.equal(fx.markersFor(ref).length, 1, 'terminal noop skips re-runs')
+    assert.deepEqual(fx.avenRefs(), [], 'zero aven execs on re-run')
   })
 })
 
