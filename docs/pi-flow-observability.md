@@ -510,7 +510,10 @@ Body shape: `{"streams":[{"stream":{...labels},"values":[[<ns>, line]]}]}`.
 - **Closed label set only:** `job="pi-flow"` + identity (`flow_ref`, `mode`) + the v2 enums (`phase`, `state`,
   `reason`, `wait_kind`, `kind`). `buildLokiStream`/`buildEventLokiLabels` is a fixed builder so a caller structurally
   cannot inject an arbitrary label, and it drops empty/absent values (a reasonless state never emits `reason=""`).
-  The step name and all free text live in the **JSON line**, never a label (ISC-A-1).
+  The step name and all free text live in the **JSON line**, never a label (ISC-A-1). This is a statement about the
+  **client** (what this pusher sends); the live stream was observed carrying an extra `service_name="pi-flow"` label
+  whose source is unproven — see the [§13 candidate defect](#13-backlog--ideas-not-done) before assuming the stream
+  label set is closed end-to-end.
 - **Session-side only.** The live-session fan-out pushes each event as it is recorded; the daemon never pushes Loki
   (single strict config reader in `config.ts`, no tolerant daemon mirror — unlike `reconcile`/`liveness`).
 - **Fail-silent.** Fire-and-forget with `AbortSignal.timeout(2500)`; an unreachable/unconfigured endpoint writes **at
