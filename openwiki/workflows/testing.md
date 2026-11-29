@@ -76,6 +76,27 @@ Anything else is **unclassified** — reported, not guessed at.
 
 ## 2026-11-29 full-matrix results (PMR-VHEY 1.2)
 
+### Rebase provenance (PMR-63SG)
+
+The SHAs cited throughout the 2026-11-29 investigation sections of this
+document are from the pre-rebase branch, which was later rebased onto the
+current mainline, so they are unreachable from current history. The
+verification genuinely ran at those commits — the citations are kept
+as-run for historical accuracy. Verified old → new mapping (matched by
+commit subject; `git log --format='%h %s' -1 <sha>`):
+
+| Pre-rebase (cited here) | Rebased (reachable) | Commit subject |
+|---|---|---|
+| `24e2be2` | `d5358cd` | add flake stress harness |
+| `001d7b4` | `18cbab1` | make projection writes atomic |
+| `e4bf656` | `db57f83` | attach viewer watchers before render |
+| `e38b887` | `e12edc8` | diagnose waitFor stall mechanisms |
+| `d3001f0` (HEAD at final verification) | `3e74b14` | keep daemon scan cache stale-safe |
+
+The final-verification results section was committed on top of the rebased
+lineage as `0523146` (`docs(pi-flow): [PMR-VHEY] record flake verification
+results`), the branch HEAD at recording time.
+
 Run config: `--full` exactly as the table above, on the worktree at commit
 24e2be2, Node v24.19.0. Per-run logs (ephemeral, not committed):
 `/tmp/pi-flow-stress-CVNwxm/`; harness table:
