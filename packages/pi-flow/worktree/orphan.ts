@@ -159,7 +159,8 @@ export async function cleanupOrphanedWorktree(
       )
     }
 
-    // Only byte-identical untracked `.pi/plans/` mirrors are removable.
+    // Only untracked `.pi/plans/` content is removable (PMR-YBQ6: plans are
+    // LLM-authored, never user work — no twin/byte-identity check).
     // All other dirt defers before the agent probe; equal worktree/main
     // paths also fail closed in classifyResidue.
     const status = await pi.exec('git', ['status', '--porcelain', '-uall'], {

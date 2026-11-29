@@ -1308,7 +1308,10 @@ test('sweep scenario 11: residue-only dirt on a done+merged worktree is removed 
   })
 })
 
-test('sweep scenario 12: changed residue defers, preserves files, and stays non-terminal across runs', async () => {
+// PMR-YBQ6 (2026-11-29): plans are LLM-authored, never user work — a
+// changed .pi/plans twin is discarded just like a byte-identical one, so
+// this scenario now mirrors scenario 11's removed-in-one-sweep outcome.
+test('sweep scenario 12: changed residue is discarded and the worktree is removed in one sweep (PMR-YBQ6)', async () => {
   await withFakeAven('', 'ok', async () => {
     const mainDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-sweep-main-'))
     try {
@@ -1321,29 +1324,33 @@ test('sweep scenario 12: changed residue defers, preserves files, and stays non-
       const ref = 'PMR-SWR2'
       const residueRel = path.join('.pi', 'plans', 'pmr-swr2', 'plan.md')
       const wtResidue = path.join(fx.wtPathFor(ref), residueRel)
-      assert.equal(fx.herdrRemoves.length, 0, 'changed residue not removed')
-      assert.equal(fx.branchDeletes.length, 0, 'branch kept')
-      let markers = fx.markersFor(ref)
+      const ws = fx.workspaceFor(ref)
+      assert.ok(
+        fx.herdrRemoves.includes(`worktree remove --workspace ${ws}`),
+        'changed-residue worktree removed via herdr',
+      )
+      assert.equal(fx.branchDeletes.length, 1, 'merged branch deleted')
+      const markers = fx.markersFor(ref)
       assert.equal(markers.length, 1)
-      assert.equal(markers[0].outcome, 'deferred')
-      assert.match(markers[0].detail ?? '', /dirty/)
-      assert.match(markers[0].detail ?? '', /residue differs/)
+      assert.equal(markers[0].outcome, 'removed')
       assert.equal(
-        readFileSync(wtResidue, 'utf8'),
-        'plan mirror for PMR-SWR2\nedited in worktree\n',
-        'changed residue preserved on disk',
+        existsSync(wtResidue),
+        false,
+        'changed residue discarded from the worktree',
       )
-
+      assert.equal(
+        readFileSync(path.join(mainDir, residueRel), 'utf8'),
+        'plan mirror for PMR-SWR2\n',
+        'main checkout mirror untouched',
+      )
+      // Terminal: a second sweep never re-enters aven or appends a marker.
       await fx.run()
-      markers = fx.markersFor(ref)
-      assert.equal(
-        markers.length,
-        2,
-        'deferred marker is non-terminal: second sweep retries',
+      assert.equal(fx.markersFor(ref).length, 1)
+      assert.deepEqual(
+        fx.avenRefs(),
+        [],
+        'terminal removed marker: zero aven execs on re-run',
       )
-      assert.equal(markers[1].outcome, 'deferred')
-      assert.equal(fx.herdrRemoves.length, 0)
-      assert.ok(existsSync(wtResidue), 'residue file preserved across runs')
     } finally {
       rmSync(mainDir, { recursive: true, force: true })
     }

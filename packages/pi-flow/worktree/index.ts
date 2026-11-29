@@ -752,8 +752,9 @@ export async function removeWorktreeCore(
 // AIDEV-NOTE: PMR-81SX — auto-cleanup at flow done (phase 5 of PMR-81SX).
 // Contract: NEVER throws (each fallible step is locally caught; callers also
 // catch as belt-and-braces). Fail-closed defer semantics: USER-WORK dirt
-// (PMR-PB3Z — dirt is classified in Step 2; only byte-identical untracked
-// `.pi/plans/` residue is auto-removed instead of deferring), any matched
+// (PMR-PB3Z — dirt is classified in Step 2; untracked `.pi/plans/` residue
+// is auto-removed instead of deferring — PMR-YBQ6: plans are LLM-authored,
+// never user work, so no twin check), any matched
 // in-flight agent (including unknown agent_status — herdr's state
 // strings are not enumerated in code, so ANY matched agent defers), or an
 // agentList failure all keep the worktree untouched. Halt/pause never reach
@@ -849,9 +850,10 @@ export async function cleanupFlowWorktree(
     // deferring (the removal core keeps its own guard; this skip happens
     // even earlier). Preserved invariant: genuine user work still short-
     // circuits BEFORE the in-flight agent probe. Auto-removable residue is
-    // ONLY untracked `.pi/plans/` content byte-identical to the main
-    // checkout's mirror (worktree/residue.ts); every status/classification/
-    // removal failure defers fail-closed with a recovery action.
+    // untracked `.pi/plans/` content (worktree/residue.ts) — PMR-YBQ6:
+    // plans are LLM-authored, never user work, so no twin/byte-identity
+    // check; every status/classification/removal failure defers fail-closed
+    // with a recovery action.
     const status = await pi.exec('git', ['status', '--porcelain', '-uall'], {
       cwd: wtPath,
     })

@@ -2,18 +2,30 @@
  * AIDEV-NOTE: PMR-PB3Z — generated-residue classification for landed flow
  * worktrees (subtask 1.1; wired into cleanupFlowWorktree in 1.2).
  *
- * Policy: a dirty worktree entry is auto-removable "generated residue" ONLY
- * when every dirty entry is an untracked (`??`) file under `.pi/plans/` that
- * byte-compares equal to the same relative path in the main checkout. That
- * proves the file is an unchanged creation-time mirror (the copying layer is
- * investigated separately in PMR-YBQ6) and never user work. Missing twin,
- * read error, or any byte difference → user-work.
+ * AIDEV-NOTE: PMR-YBQ6 — verified mechanism (2026-11-29): `.pi/plans/` is
+ * tracked in git in this repo (published by docs commits); `herdr worktree
+ * create` performs a plain `git worktree add`, and git materializes tracked
+ * files at checkout with creation-time mtimes — that is why fresh worktrees
+ * contain `.pi/plans/` with fresh mtimes. No copying layer exists: pi-flow's
+ * bootstrap copies only .env* files. The dirty entry that used to defer
+ * landed-worktree cleanup forever is the worktree's OWN plan dir
+ * (`.pi/plans/<ref>/`, written in-place during the flow session, with no
+ * twin in the main checkout).
+ *
+ * Policy (PMR-YBQ6, user decision 2026-11-29): a dirty worktree is
+ * auto-removable "generated residue" when EVERY dirty entry is an untracked
+ * (`??`) file under `.pi/plans/`. Plans are LLM-authored during flows —
+ * never precious human work — so they are discardable unconditionally: one
+ * blunt rule, no ref matching, no byte-identity/twin check. The worktree's
+ * own in-place-written plan dir is therefore residue too and no longer
+ * defers cleanup. Untracked files OUTSIDE `.pi/plans/` and any tracked
+ * change still classify as user-work and defer.
  *
  * Why not `.gitignore` instead: ignoring `.pi/plans/` in the main repo would
  * hide plan artifacts from the human's `git status` and would silently
- * swallow ANY `.pi/plans` content at removal time — including genuinely
- * changed residue. The byte-identity proof is strictly safer and needs no
- * cross-repo change (see plan.md "Key Decisions").
+ * swallow ANY `.pi/plans` content at removal time. Explicit classification
+ * keeps the discard decision visible in cleanup reasons (see plan.md "Key
+ * Decisions").
  *
  * Fail-closed everywhere: quoted/unparsable porcelain paths, `wtPath ===
  * mainPath`, `..`/backslash/absolute path segments, and any fs error during
@@ -23,12 +35,12 @@
  * `git status --porcelain -uall` output as a string; no herdr/git exec here.
  */
 
-import { readFileSync, rmdirSync, unlinkSync } from 'node:fs'
+import { rmdirSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 
 export type ResidueClassification =
   | { kind: 'clean' }
-  | { kind: 'generated-residue'; files: string[] } // absolute wt paths, proven byte-identical
+  | { kind: 'generated-residue'; files: string[] } // absolute wt paths under .pi/plans/
   | { kind: 'user-work'; detail: string }
 
 const RESIDUE_PREFIX = '.pi/plans/'
@@ -80,10 +92,11 @@ function hasUnsafeSegments(p: string): boolean {
 
 /**
  * Classify a dirty worktree's status output. `generated-residue` is returned
- * only when EVERY entry is an untracked `.pi/plans/` file byte-identical to
- * its main-checkout twin; every other combination is `user-work` with a
- * specific detail. `wtPath === mainPath` is user-work (fail-closed — residue
- * must never be "removed" from the main checkout).
+ * when EVERY entry is an untracked `.pi/plans/` file — PMR-YBQ6 policy:
+ * plans are LLM-authored, never user work, so no twin/byte-identity check
+ * applies. Every other combination is `user-work` with a specific detail.
+ * `wtPath === mainPath` is user-work (fail-closed — residue must never be
+ * "removed" from the main checkout).
  */
 export function classifyResidue(input: {
   statusOutput: string // git status --porcelain -uall
@@ -138,33 +151,7 @@ export function classifyResidue(input: {
 
   const files: string[] = []
   for (const entry of entries) {
-    const wtFile = path.join(wtPath, entry.path)
-    const mainFile = path.join(mainPath, entry.path)
-    let wtBytes: Buffer
-    try {
-      wtBytes = readFileSync(wtFile)
-    } catch (err) {
-      return {
-        kind: 'user-work',
-        detail: `cannot read residue file ${entry.path}: ${errMessage(err)}`,
-      }
-    }
-    let mainBytes: Buffer
-    try {
-      mainBytes = readFileSync(mainFile)
-    } catch {
-      return {
-        kind: 'user-work',
-        detail: `residue source missing in main checkout: ${entry.path}`,
-      }
-    }
-    if (!wtBytes.equals(mainBytes)) {
-      return {
-        kind: 'user-work',
-        detail: `residue differs from main checkout: ${entry.path}`,
-      }
-    }
-    files.push(wtFile)
+    files.push(path.join(wtPath, entry.path))
   }
   return { kind: 'generated-residue', files }
 }

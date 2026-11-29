@@ -1,8 +1,10 @@
 // PMR-PB3Z — residue classification module (subtask 1.1): porcelain parsing,
-// byte-identity classification against the main checkout, and guarded removal
-// of proven generated residue. Tests drive the module with fabricated status
-// strings and real mkdtempSync fixture trees — never real worktrees, never
-// the real main checkout, never real plan artifacts.
+// residue classification, and guarded removal of generated residue.
+// PMR-YBQ6 (2026-11-29): any untracked `.pi/plans/` file is discardable
+// residue — plans are LLM-authored, never user work; no twin/byte-identity
+// check. Tests drive the module with fabricated status strings and real
+// mkdtempSync fixture trees — never real worktrees, never the real main
+// checkout, never real plan artifacts.
 
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -115,7 +117,7 @@ test('classifyResidue: byte-identical untracked .pi/plans files are generated-re
   })
 })
 
-test('classifyResidue: changed residue is user-work naming the differing relpath', () => {
+test('classifyResidue: changed residue is still generated-residue (plans are never user work)', () => {
   const { mainDir, wtDir } = makeTrees({
     mainFiles: { '.pi/plans/demo/plan.md': 'original\n' },
     wtFiles: { '.pi/plans/demo/plan.md': 'edited in worktree\n' },
@@ -125,26 +127,41 @@ test('classifyResidue: changed residue is user-work naming the differing relpath
     wtPath: wtDir,
     mainPath: mainDir,
   })
-  assert.equal(result.kind, 'user-work')
-  if (result.kind === 'user-work') {
-    assert.match(result.detail, /\.pi\/plans\/demo\/plan\.md/)
-  }
+  // PMR-YBQ6: no byte-identity/twin check — a diverged plan file under
+  // .pi/plans/ is discardable residue regardless.
+  assert.deepEqual(result, {
+    kind: 'generated-residue',
+    files: [path.join(wtDir, '.pi/plans/demo/plan.md')],
+  })
 })
 
-test('classifyResidue: residue whose source is missing in main is user-work', () => {
+test('classifyResidue: worktree-own plan dir with no twin in main is generated-residue (PMR-YBQ6 regression)', () => {
+  // The regression case from the ticket: a landed worktree containing ONLY
+  // its own in-place-written .pi/plans/<ref>/ dir (never mirrored to the
+  // main checkout) must classify discardable so cleanup proceeds instead of
+  // deferring forever.
   const { mainDir, wtDir } = makeTrees({
     mainFiles: {},
-    wtFiles: { '.pi/plans/demo/plan.md': 'only in worktree\n' },
+    wtFiles: {
+      '.pi/plans/PMR-REF/plan.md': 'only in worktree\n',
+      '.pi/plans/PMR-REF/scout-context.md': 'scout notes\n',
+    },
   })
   const result = classifyResidue({
-    statusOutput: statusLines(['?? .pi/plans/demo/plan.md']),
+    statusOutput: statusLines([
+      '?? .pi/plans/PMR-REF/plan.md',
+      '?? .pi/plans/PMR-REF/scout-context.md',
+    ]),
     wtPath: wtDir,
     mainPath: mainDir,
   })
-  assert.equal(result.kind, 'user-work')
-  if (result.kind === 'user-work') {
-    assert.match(result.detail, /\.pi\/plans\/demo\/plan\.md/)
-  }
+  assert.deepEqual(result, {
+    kind: 'generated-residue',
+    files: [
+      path.join(wtDir, '.pi/plans/PMR-REF/plan.md'),
+      path.join(wtDir, '.pi/plans/PMR-REF/scout-context.md'),
+    ],
+  })
 })
 
 test('classifyResidue: untracked files outside .pi/plans are user-work', () => {

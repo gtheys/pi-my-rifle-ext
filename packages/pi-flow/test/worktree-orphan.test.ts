@@ -379,7 +379,7 @@ test('cleanupOrphanedWorktree: byte-identical .pi/plans residue is removed and t
   })
 })
 
-test('cleanupOrphanedWorktree: changed residue defers before the agent probe and preserves the files', async () => {
+test('cleanupOrphanedWorktree: changed residue is discarded and orphan cleanup proceeds (PMR-YBQ6)', async () => {
   await withPaneId(undefined, async () => {
     const fixture = makeOrphanFixture('pi-flow-orphan-chg-')
     const rel = '.pi/plans/feat-x/plan.md'
@@ -390,43 +390,29 @@ test('cleanupOrphanedWorktree: changed residue defers before the agent probe and
     writeFileSync(path.join(fixture.repo, rel), '# Plan\n\nmain bytes\n')
     writeFileSync(path.join(fixture.wtPath, rel), '# Plan\n\nEDITED\n')
 
-    const { exec, herdrCalls, agentListCalls } = makeOrphanExec({
-      agents: [],
-    })
+    const { exec } = makeOrphanExec({ agents: [] })
     const effects = makeFakeEffects(true)
-    const annotateCalls: string[] = []
-    const annotate = async (_ref: string, body: string) => {
-      annotateCalls.push(body)
-    }
     const summary = await cleanupOrphanedWorktree(
       { exec } as unknown as ExtensionAPI,
       effects,
-      makeInput(fixture, { annotate }),
+      makeInput(fixture),
     )
 
-    assert.equal(summary.action, 'deferred')
-    assert.match(summary.reason, /dirty/)
-    assert.match(summary.reason, /differs from main checkout/)
-    assert.match(
-      summary.reason,
-      /manually/,
-      'deferral names a manual recovery action',
+    assert.equal(
+      summary.action,
+      'removed',
+      `changed plans residue must not defer orphan cleanup: ${summary.reason}`,
     )
     assert.equal(
-      agentListCalls.length,
-      0,
-      'user-work classification defers BEFORE the agent probe',
+      existsSync(fixture.wtPath),
+      false,
+      'orphan directory (incl. diverged residue) removed',
     )
-    assert.equal(herdrCalls.length, 0)
-    assert.equal(effects.declarations.length, 0, 'nothing declared')
     assert.equal(
-      readFileSync(path.join(fixture.wtPath, rel), 'utf8'),
-      '# Plan\n\nEDITED\n',
-      'changed residue is preserved byte-for-byte',
+      readFileSync(path.join(fixture.repo, rel), 'utf8'),
+      '# Plan\n\nmain bytes\n',
+      "the main checkout's .pi/plans bytes are untouched",
     )
-    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
-    assert.equal(annotateCalls.length, 1)
-    assert.match(annotateCalls[0] ?? '', /cleanup deferred/)
   })
 })
 

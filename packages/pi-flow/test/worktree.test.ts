@@ -1810,13 +1810,15 @@ test('cleanupFlowWorktree: byte-identical .pi/plans residue is auto-removed and 
   )
 })
 
-// AIDEV-NOTE: PMR-PB3Z (1.2) — the residue guard matrix below proves the
-// fail-closed half of the classification: anything that is NOT a proven
-// byte-identical mirror defers BEFORE the in-flight agent probe
+// AIDEV-NOTE: PMR-PB3Z (1.2) + PMR-YBQ6 — the residue matrix below proves
+// both halves of the classification: ANY untracked `.pi/plans/` content
+// (byte-identical twin, changed bytes, or no twin at all — plans are
+// LLM-authored, never user work) is discarded and cleanup proceeds, while
+// anything OUTSIDE `.pi/plans/` defers BEFORE the in-flight agent probe
 // (agentListCalls stays empty), preserves the files on disk, and names the
 // dirty kind plus a recovery action.
 
-test('cleanupFlowWorktree: changed residue defers before the agent probe and preserves files', async () => {
+test('cleanupFlowWorktree: changed residue is discarded and cleanup proceeds (PMR-YBQ6)', async () => {
   const mainPath = mkTmpDir('pi-flow-residue-main-')
   const wtPath = mkTmpDir('pi-flow-residue-wt-')
   const rel = '.pi/plans/feat-x/plan.md'
@@ -1825,7 +1827,7 @@ test('cleanupFlowWorktree: changed residue defers before the agent probe and pre
   writeFileSync(path.join(mainPath, rel), 'main bytes\n')
   writeFileSync(path.join(wtPath, rel), 'locally edited bytes\n')
 
-  const { exec, herdrCalls, agentListCalls } = makeCleanupExec({
+  const { exec, herdrCalls } = makeCleanupExec({
     wtPath,
     mainPath,
     residueRelpaths: [rel],
@@ -1841,31 +1843,35 @@ test('cleanupFlowWorktree: changed residue defers before the agent probe and pre
     input,
   )
 
-  assert.equal(summary.action, 'deferred')
-  assert.match(summary.reason, /dirty/)
-  assert.match(summary.reason, /differs from main checkout/)
-  assert.match(summary.reason, /plan\.md/)
-  assert.match(summary.reason, /manually/)
-  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
-  assert.equal(herdrCalls.length, 0, 'no herdr probes or removal')
   assert.equal(
-    readFileSync(path.join(wtPath, rel), 'utf8'),
-    'locally edited bytes\n',
-    'changed residue is preserved byte-for-byte',
+    summary.action,
+    'removed',
+    `changed plans residue must not defer cleanup: ${summary.reason}`,
   )
-  assert.equal(effects.declarations.length, 0)
-  assert.equal(input.annotateCalls.length, 1)
-  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+  assert.equal(
+    existsSync(path.join(wtPath, rel)),
+    false,
+    'the diverged worktree plan file is discarded',
+  )
+  assert.equal(
+    readFileSync(path.join(mainPath, rel), 'utf8'),
+    'main bytes\n',
+    "the main checkout's .pi/plans bytes are untouched",
+  )
+  assert.ok(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    'cleanup proceeds to the herdr worktree removal',
+  )
 })
 
-test('cleanupFlowWorktree: residue with missing main source defers and preserves files', async () => {
+test('cleanupFlowWorktree: worktree-own .pi/plans dir with no twin in main is discarded and cleanup proceeds (PMR-YBQ6 regression)', async () => {
   const mainPath = mkTmpDir('pi-flow-residue-main-')
   const wtPath = mkTmpDir('pi-flow-residue-wt-')
   const rel = '.pi/plans/feat-x/plan.md'
   mkdirSync(path.join(wtPath, '.pi/plans/feat-x'), { recursive: true })
   writeFileSync(path.join(wtPath, rel), 'only in the worktree\n')
 
-  const { exec, herdrCalls, agentListCalls } = makeCleanupExec({
+  const { exec, herdrCalls } = makeCleanupExec({
     wtPath,
     mainPath,
     residueRelpaths: [rel],
@@ -1881,15 +1887,19 @@ test('cleanupFlowWorktree: residue with missing main source defers and preserves
     input,
   )
 
-  assert.equal(summary.action, 'deferred')
-  assert.match(summary.reason, /dirty/)
-  assert.match(summary.reason, /source missing in main checkout/)
-  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
-  assert.equal(herdrCalls.length, 0)
   assert.equal(
-    readFileSync(path.join(wtPath, rel), 'utf8'),
-    'only in the worktree\n',
-    'source-missing residue is preserved',
+    summary.action,
+    'removed',
+    `worktree-own plans dir must not defer cleanup forever: ${summary.reason}`,
+  )
+  assert.equal(
+    existsSync(path.join(wtPath, rel)),
+    false,
+    'the worktree-own plan file is discarded',
+  )
+  assert.ok(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    'cleanup proceeds to the herdr worktree removal',
   )
 })
 
