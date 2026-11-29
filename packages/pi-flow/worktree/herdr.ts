@@ -165,23 +165,38 @@ export function parseWorktrees(root: unknown): HerdrWorktree[] {
   }))
 }
 
-export async function worktreeList(
+async function herdrJson(
   pi: ExtensionAPI,
-  // PMR-YG2N fix round — undefined = process cwd (loop done path).
   cwd: string | undefined,
-): Promise<HerdrWorktree[]> {
-  const result = await pi.exec('herdr', ['worktree', 'list'], { cwd })
+  args: string[],
+  operation: string,
+): Promise<{ parsed: unknown; stdout: string }> {
+  const result = await pi.exec('herdr', args, { cwd })
   if (result.code !== 0) {
     throw new Error(
-      `herdr worktree list failed: ${result.stderr || result.stdout}`,
+      `herdr ${operation} failed: ${result.stderr || result.stdout}`,
     )
   }
   const parsed = parseJson(result.stdout)
   if (parsed === null) {
     throw new Error(
-      `herdr worktree list returned non-JSON: ${result.stdout.slice(-200)}`,
+      `herdr ${operation} returned non-JSON: ${result.stdout.slice(-200)}`,
     )
   }
+  return { parsed, stdout: result.stdout }
+}
+
+export async function worktreeList(
+  pi: ExtensionAPI,
+  // PMR-YG2N fix round — undefined = process cwd (loop done path).
+  cwd: string | undefined,
+): Promise<HerdrWorktree[]> {
+  const { parsed } = await herdrJson(
+    pi,
+    cwd,
+    ['worktree', 'list'],
+    'worktree list',
+  )
   return parseWorktrees(parsed)
 }
 
@@ -282,18 +297,7 @@ export async function agentList(
   // PMR-YG2N fix round — undefined = process cwd (loop done path).
   cwd: string | undefined,
 ): Promise<HerdrAgent[]> {
-  const result = await pi.exec('herdr', ['agent', 'list'], { cwd })
-  if (result.code !== 0) {
-    throw new Error(
-      `herdr agent list failed: ${result.stderr || result.stdout}`,
-    )
-  }
-  const parsed = parseJson(result.stdout)
-  if (parsed === null) {
-    throw new Error(
-      `herdr agent list returned non-JSON: ${result.stdout.slice(-200)}`,
-    )
-  }
+  const { parsed } = await herdrJson(pi, cwd, ['agent', 'list'], 'agent list')
   // AIDEV-NOTE: herdr 0.8.2 emits {result:{agents:[{agent,agent_status,
   // pane_id,workspace_id,cwd,...}]}}. Variants tolerated: name, state, pane.
   return pickArray(parsed, 'agents')
@@ -314,6 +318,23 @@ export async function agentList(
       return agent
     })
     .filter((agent) => agent.name !== '')
+}
+
+// AIDEV-NOTE (PMR-F5HB; extracted PMR-PB3Z 2.2): the flow session's OWN
+// herdr agent must not self-match in-flight guards — when the session runs
+// INSIDE the worktree being cleaned up, its own agent row carries the
+// worktree cwd and would defer cleanup forever. Identify self by pane id:
+// herdr exposes the current pane via HERDR_PANE_ID ('<workspaceId>:<paneId>')
+// and agentList carries pane_id per agent. Shared by cleanupFlowWorktree,
+// pruneFlow, and the orphan cleanup engine (worktree/orphan.ts) so all three
+// guards exclude self identically. '' = unknown self pane (no exclusion).
+export function ownPaneIdFromEnv(): string {
+  const herdrPane = process.env.HERDR_PANE_ID?.trim()
+  let ownPaneId = ''
+  if (herdrPane?.includes(':') === true) {
+    ownPaneId = herdrPane.slice(herdrPane.indexOf(':') + 1)
+  }
+  return ownPaneId
 }
 
 /**
@@ -374,18 +395,12 @@ export async function workspaceList(
   // PMR-YG2N fix round — undefined = process cwd (loop done path).
   cwd: string | undefined,
 ): Promise<HerdrWorkspace[]> {
-  const result = await pi.exec('herdr', ['workspace', 'list'], { cwd })
-  if (result.code !== 0) {
-    throw new Error(
-      `herdr workspace list failed: ${result.stderr || result.stdout}`,
-    )
-  }
-  const parsed = parseJson(result.stdout)
-  if (parsed === null) {
-    throw new Error(
-      `herdr workspace list returned non-JSON: ${result.stdout.slice(-200)}`,
-    )
-  }
+  const { parsed, stdout } = await herdrJson(
+    pi,
+    cwd,
+    ['workspace', 'list'],
+    'workspace list',
+  )
   const workspaces = parseWorkspaces(parsed)
   // AIDEV-NOTE: PMR-PMPF — zero parsed workspaces is only acceptable when
   // the payload carries a recognizable workspaces array (an explicit empty
@@ -394,7 +409,7 @@ export async function workspaceList(
   // no-op, resurrecting the PMR-DMZR silent-dangling bug. Fail loudly.
   if (workspaces.length === 0 && !hasWorkspacesArray(parsed)) {
     throw new Error(
-      `herdr workspace list payload has no recognizable workspaces array — refusing to treat it as zero workspaces: ${result.stdout.slice(-200)}`,
+      `herdr workspace list payload has no recognizable workspaces array — refusing to treat it as zero workspaces: ${stdout.slice(-200)}`,
     )
   }
   return workspaces

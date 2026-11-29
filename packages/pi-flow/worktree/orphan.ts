@@ -1,0 +1,318 @@
+/**
+ * AIDEV-NOTE: PMR-PB3Z (subtask 2.2) — guarded cleanup engine for ORPHANED
+ * flow worktrees: the directory (and usually its merged branch) still exists
+ * on disk, but herdr no longer tracks the worktree. Policy record:
+ *
+ * - Why herdr-based removal cannot serve: removeWorktreeCore removes via
+ *   `herdr worktree remove --workspace <id>`, which needs a herdr workspace
+ *   record — an orphan has none. The only correct removal is a DECLARED
+ *   `git worktree remove <path>` (git's own porcelain: refuses dirty or
+ *   locked worktrees without force, updates .git/worktrees metadata).
+ * - Why cwd-prefix is the join key for the agent guard: with no herdr
+ *   workspace record there is no workspace_id to join on; a live agent whose
+ *   cwd sits inside the orphan path is the only remaining liveness signal.
+ *   Same unknown-means-live policy as cleanupFlowWorktree (ANY matched agent
+ *   defers regardless of agent_status), same PMR-F5HB self-pane exclusion
+ *   via ownPaneIdFromEnv().
+ * - Why recovery text is mandatory: an orphan deferral is the LAST automated
+ *   line — no herdr record exists to inspect, so every deferred/kept-all
+ *   reason must name the exact blocker AND a manual recovery action.
+ *
+ * Guard order mirrors cleanupFlowWorktree: branch capture → residue
+ * classification (1.1/1.2, including the wt≠main invariant) → agent guard →
+ * merged proof (decideAutoBranchDelete) → declared removal → branch
+ * decision, best-effort prune + clearFlowBase → annotation. The engine
+ * NEVER throws, NEVER passes --force, and has no rm -rf / git clean
+ * fallback. Failures before removal keep the worktree; residue removal is
+ * always followed by a fail-closed status check before removal can proceed.
+ */
+
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { EffectJournal } from '../run-state.ts'
+import { clearFlowBase } from '../shared/flow-base.ts'
+import { agentList, type HerdrAgent, ownPaneIdFromEnv } from './herdr.ts'
+import {
+  type CleanupFlowWorktreeSummary,
+  declareWorktreeEffect,
+  ghPrState,
+  mainCheckout,
+} from './index.ts'
+import {
+  decideAutoBranchDelete,
+  describePruneFailure,
+  type PrState,
+} from './remove-guards.ts'
+import { classifyResidue, removeGeneratedResidue } from './residue.ts'
+
+export type OrphanCleanupInput = {
+  ref: string
+  mode: 'work' | 'personal'
+  /** Verified to exist on disk by the orphan binding (sweep 2.1). */
+  path: string
+  /** Note branch; re-derived from the checkout when null (see Step 1). */
+  branch: string | null
+  cwd: string | undefined
+  annotate?: (ref: string, body: string) => Promise<void>
+}
+
+export async function cleanupOrphanedWorktree(
+  pi: ExtensionAPI,
+  effects: EffectJournal,
+  input: OrphanCleanupInput,
+): Promise<CleanupFlowWorktreeSummary> {
+  const wtPath = input.path
+  // AIDEV-NOTE (PMR-W6C4, mirrored from cleanupFlowWorktree): every
+  // non-removed outcome is made human-visible via a best-effort annotation
+  // naming the path and reason — an orphan deferral must never be silent.
+  const annotateOutcome = async (
+    action: CleanupFlowWorktreeSummary['action'],
+    reason: string,
+  ): Promise<CleanupFlowWorktreeSummary> => {
+    if (input.annotate) {
+      try {
+        await input.annotate(
+          input.ref,
+          `worktree cleanup ${action} (${wtPath}): ${reason}`,
+        )
+      } catch {
+        // best-effort
+      }
+    }
+    return { action, reason }
+  }
+  try {
+    // Capture the branch before removal; a missing note branch is derived
+    // from the checkout while its HEAD is still available.
+    let branch: string
+    if (input.branch !== null) {
+      branch = input.branch
+    } else {
+      const derived = await pi.exec(
+        'git',
+        ['rev-parse', '--abbrev-ref', 'HEAD'],
+        { cwd: wtPath },
+      )
+      if (derived.code !== 0) {
+        return annotateOutcome(
+          'deferred',
+          `orphan branch resolution failed: ${derived.stderr || derived.stdout} — remove manually (git worktree remove ${wtPath})`,
+        )
+      }
+      branch = derived.stdout.trim()
+    }
+
+    // Only byte-identical untracked `.pi/plans/` mirrors are removable.
+    // All other dirt defers before the agent probe; equal worktree/main
+    // paths also fail closed in classifyResidue.
+    const status = await pi.exec('git', ['status', '--porcelain', '-uall'], {
+      cwd: wtPath,
+    })
+    if (status.code !== 0) {
+      return annotateOutcome(
+        'deferred',
+        `orphan worktree ${wtPath} is dirty-check-unverifiable: git status failed: ${status.stderr || status.stdout} — inspect the worktree manually; the next sweep retries automatically`,
+      )
+    }
+    // Resolve main only for dirty worktrees and reuse it for merged proof.
+    let resolvedMain: string | undefined
+    if (status.stdout.trim() !== '') {
+      try {
+        resolvedMain = await mainCheckout(pi, input.cwd)
+      } catch (error) {
+        return annotateOutcome(
+          'deferred',
+          `orphan worktree ${wtPath} is dirty and the main checkout is unresolvable: ${(error as Error).message} — resolve the repository state manually; the next sweep retries automatically`,
+        )
+      }
+      const classification = classifyResidue({
+        statusOutput: status.stdout,
+        wtPath,
+        mainPath: resolvedMain,
+      })
+      if (classification.kind === 'user-work') {
+        return annotateOutcome(
+          'deferred',
+          `orphan worktree ${wtPath} is dirty (${classification.detail}) — commit, stash, or clean the worktree manually; the next sweep retries automatically`,
+        )
+      }
+      if (classification.kind === 'generated-residue') {
+        // Removal is bounded to the proven files; the re-status below is the
+        // fail-closed decision — an fs error that leaves the tree dirty (or
+        // an unverifiable re-status) defers instead of proceeding.
+        removeGeneratedResidue(classification.files, wtPath)
+        const recheck = await pi.exec(
+          'git',
+          ['status', '--porcelain', '-uall'],
+          { cwd: wtPath },
+        )
+        if (recheck.code !== 0 || recheck.stdout.trim() !== '') {
+          return annotateOutcome(
+            'deferred',
+            `orphan worktree ${wtPath} is dirty (residue removal incomplete) — remove the remaining files under .pi/plans manually; the next sweep retries automatically`,
+          )
+        }
+      }
+    }
+
+    // Any non-self agent inside the orphan means live, including unknown
+    // states; list failure also defers. Self-pane exclusion prevents the
+    // flow session from pinning its own worktree (PMR-F5HB).
+    let agents: HerdrAgent[]
+    try {
+      agents = await agentList(pi, input.cwd)
+    } catch {
+      return annotateOutcome(
+        'deferred',
+        `herdr agent list unavailable — cannot prove no agent is in-flight in ${wtPath}; the next sweep retries automatically`,
+      )
+    }
+    const ownPaneId = ownPaneIdFromEnv()
+    let liveAgent: HerdrAgent | undefined
+    for (const agent of agents) {
+      if (ownPaneId !== '' && agent.pane === ownPaneId) {
+        continue
+      }
+      if (agent.cwd !== undefined && agent.cwd.startsWith(wtPath) === true) {
+        liveAgent = agent
+        break
+      }
+    }
+    if (liveAgent !== undefined) {
+      let agentState = liveAgent.state
+      if (agentState === '') {
+        agentState = 'unknown'
+      }
+      return annotateOutcome(
+        'deferred',
+        `agent '${liveAgent.name}' (state: ${agentState}) may still be in-flight in ${wtPath} — wait for it to finish or close its pane; the next sweep retries automatically`,
+      )
+    }
+
+    // Personal mode proves ancestry locally; work mode uses PR state.
+    // decideAutoBranchDelete owns the resulting branch verdict.
+    let main: string
+    try {
+      if (resolvedMain !== undefined) {
+        main = resolvedMain
+      } else {
+        main = await mainCheckout(pi, input.cwd)
+      }
+    } catch (error) {
+      return annotateOutcome(
+        'deferred',
+        `cannot resolve main checkout: ${(error as Error).message} — resolve the repository state manually; the next sweep retries automatically`,
+      )
+    }
+    let prState: PrState = 'NO_PR'
+    let localMergedProof = false
+    if (input.mode === 'personal') {
+      const proof = await pi.exec(
+        'git',
+        ['merge-base', '--is-ancestor', branch, 'main'],
+        { cwd: main },
+      )
+      if (proof.code === 0) {
+        localMergedProof = true
+      }
+    } else {
+      prState = await ghPrState(pi, main, branch)
+    }
+    const decision = decideAutoBranchDelete({
+      mode: input.mode,
+      prState,
+      localMergedProof,
+    })
+    if (decision.action === 'keep-all') {
+      return annotateOutcome(
+        'kept-all',
+        `${decision.reason} — recover manually: merge ${branch} into main, then let the next sweep retry; or remove the orphan by hand (git worktree remove ${wtPath})`,
+      )
+    }
+
+    // Declare the exact command before acting (PMR-VDVJ). Plain
+    // `git worktree remove` refuses dirty or locked worktrees; there is no
+    // force or recursive-delete fallback.
+    const command = `git worktree remove ${wtPath}`
+    const declared = await declareWorktreeEffect(
+      effects,
+      input.ref,
+      'worktree-remove',
+      command,
+    )
+    if (!declared.ok) {
+      return annotateOutcome(
+        'deferred',
+        `worktree remove refused: effect declaration failed (${declared.reason}) — the orphan was left intact; restore the effect journal and retry the sweep, or remove it manually with git worktree remove ${wtPath}`,
+      )
+    }
+    const removal = await pi.exec('git', ['worktree', 'remove', wtPath], {
+      cwd: main,
+    })
+    if (removal.code !== 0) {
+      return annotateOutcome(
+        'deferred',
+        `git worktree remove failed for ${wtPath}: ${removal.stderr || removal.stdout} — remove manually (git worktree remove ${wtPath}; if the git metadata is stale, git worktree prune then delete the directory)`,
+      )
+    }
+
+    // Step 6 — branch decision (same vocabulary as removeWorktreeCore):
+    // -D, not -d, because squash merges look unmerged to git's ancestry
+    // check; the delete/keep verdict was already made in Step 4.
+    let branchDeleted = false
+    let branchNote = `branch ${branch} kept`
+    if (decision.action === 'delete') {
+      const del = await pi.exec('git', ['branch', '-D', branch], {
+        cwd: main,
+      })
+      if (del.code === 0) {
+        branchDeleted = true
+        branchNote = `branch ${branch} deleted`
+      } else {
+        branchNote = `branch ${branch} delete failed: ${del.stderr || del.stdout}`
+      }
+    } else if (decision.action === 'keep-branch') {
+      branchNote = `branch ${branch} kept (${decision.reason})`
+    }
+
+    // Best-effort prune — never fails the removal.
+    let pruneNote = 'prune ok'
+    const prune = await pi.exec('git', ['fetch', '--prune'], { cwd: main })
+    if (prune.code !== 0) {
+      pruneNote = describePruneFailure(prune.stderr || prune.stdout)
+    }
+
+    const execFn = (c: string, a: string[], o?: { cwd?: string }) =>
+      pi.exec(c, a, o)
+    try {
+      await clearFlowBase(execFn, main, branch)
+    } catch {
+      // best-effort: stale config keys are harmless
+    }
+
+    let branchWord = 'kept'
+    if (branchDeleted) {
+      branchWord = 'deleted'
+    }
+    if (input.annotate) {
+      try {
+        await input.annotate(
+          input.ref,
+          `worktree removed (orphan) (${wtPath}), branch ${branchWord}: ${branch}`,
+        )
+      } catch {
+        // best-effort
+      }
+    }
+
+    return {
+      action: 'removed',
+      reason: `removed ${wtPath}; ${branchNote}; ${pruneNote}`,
+    }
+  } catch (error) {
+    // Never throw — the sweep's own catch is belt-and-braces.
+    return annotateOutcome(
+      'deferred',
+      `orphan cleanup error (non-fatal): ${(error as Error).message} — inspect ${wtPath} manually; the next sweep retries automatically`,
+    )
+  }
+}

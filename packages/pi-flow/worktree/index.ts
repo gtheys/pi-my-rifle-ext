@@ -40,6 +40,7 @@ import {
   type HerdrWorkspace,
   type HerdrWorktree,
   herdrAvailable,
+  ownPaneIdFromEnv,
   parseJson,
   pickString,
   workspaceClose,
@@ -95,7 +96,10 @@ function resolveEffects(deps?: WorktreeDeps): EffectJournal {
   return createEffectJournal(getAgentDir())
 }
 
-async function declareWorktreeEffect(
+// AIDEV-NOTE: PMR-PB3Z (2.2) — exported for the orphan cleanup engine
+// (worktree/orphan.ts), which declares its `git worktree remove` effect
+// through the same fail-closed seam.
+export async function declareWorktreeEffect(
   effects: EffectJournal,
   ref: string,
   effect: 'worktree-create' | 'worktree-remove' | 'workspace-close',
@@ -114,7 +118,8 @@ async function declareWorktreeEffect(
 }
 
 /** First `worktree <path>` entry of `git worktree list --porcelain`. */
-async function mainCheckout(
+// AIDEV-NOTE: PMR-PB3Z (2.2) — exported for the orphan cleanup engine.
+export async function mainCheckout(
   pi: ExtensionAPI,
   // PMR-YG2N fix round — undefined = process cwd (loop done path).
   cwd: string | undefined,
@@ -535,7 +540,8 @@ async function listFlow(pi: ExtensionAPI, cwd: string): Promise<ToolResult> {
 // checkout does); PR merge state via gh checked BEFORE herdr removal so a
 // refused branch delete leaves the worktree untouched. `git branch -D`
 // (not -d) because squash merges look unmerged to git's ancestry check.
-async function ghPrState(
+// AIDEV-NOTE: PMR-PB3Z (2.2) — exported for the orphan cleanup engine.
+export async function ghPrState(
   pi: ExtensionAPI,
   main: string,
   branch: string,
@@ -910,15 +916,11 @@ export async function cleanupFlowWorktree(
     // AIDEV-NOTE (PMR-F5HB): the flow session's OWN herdr agent must not
     // self-match the in-flight guard — when the session runs INSIDE the flow
     // worktree, its own agent row carries the worktree cwd/workspace and
-    // would defer cleanup forever. Identify self by pane id: herdr exposes
-    // the current pane via HERDR_PANE_ID ('<workspaceId>:<paneId>') and
-    // agentList carries pane_id per agent. Subagent children live on their
-    // own panes and still match (and defer) as before.
-    const herdrPane = process.env.HERDR_PANE_ID?.trim()
-    let ownPaneId = ''
-    if (herdrPane?.includes(':') === true) {
-      ownPaneId = herdrPane.slice(herdrPane.indexOf(':') + 1)
-    }
+    // would defer cleanup forever. Self is identified by pane id via the
+    // shared ownPaneIdFromEnv() (worktree/herdr.ts; PMR-PB3Z 2.2 extraction).
+    // Subagent children live on their own panes and still match (and defer)
+    // as before.
+    const ownPaneId = ownPaneIdFromEnv()
     if (agent !== undefined && ownPaneId !== '' && agent.pane === ownPaneId) {
       agent = undefined
     }
@@ -1155,14 +1157,10 @@ async function pruneFlow(
   }
 
   // AIDEV-NOTE (PMR-F5HB): same self-pane identification as
-  // cleanupFlowWorktree — HERDR_PANE_ID is '<workspaceId>:<paneId>' and
-  // agentList carries pane_id per agent; the session's own agent row must
-  // not pin its workspace via the attach check.
-  const herdrPane = process.env.HERDR_PANE_ID?.trim()
-  let ownPaneId = ''
-  if (herdrPane?.includes(':') === true) {
-    ownPaneId = herdrPane.slice(herdrPane.indexOf(':') + 1)
-  }
+  // cleanupFlowWorktree via the shared ownPaneIdFromEnv()
+  // (worktree/herdr.ts; PMR-PB3Z 2.2 extraction) — the session's own agent
+  // row must not pin its workspace via the attach check.
+  const ownPaneId = ownPaneIdFromEnv()
 
   const wtPaths = new Set(worktrees.map((wt) => wt.path))
   const ref = getActiveFlowRef() ?? 'worktree-ops'
