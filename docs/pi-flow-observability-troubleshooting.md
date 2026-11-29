@@ -1,7 +1,7 @@
 # pi-flow observability: "dashboard shows no data" troubleshooting
 
 Dashboard: `https://chicken.tail4250d0.ts.net:4443/grafana/d/piflow-health/pi-flow-health`
-(not provisioned in the homelab repo; it lives in Grafana's DB, fetch it with `gcx dashboards get piflow-health`).
+(provisioned from the homelab repo at `quadlets/grafana/provisioning/dashboards-piflow/piflow-health.json`; fetch the live state with `gcx dashboards get piflow-health`).
 
 ## Architecture (chicken homelab, podman quadlets in `~/Code/personal/homelab/quadlets`)
 

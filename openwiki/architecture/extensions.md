@@ -438,6 +438,7 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   [`docs/pi-flow-observability.md`](../../docs/pi-flow-observability.md) +
   `pi-flow-observability-troubleshooting.md`, with five checked-in Grafana
   dashboard JSONs (`docs/pi-flow-{runs,health,orchestrator,subagents,adhoc}.dashboard.json`)
+  — refreshed snapshots; the boards are file-provisioned from the homelab repo —
   and the `pi-flow-runs` alert-rule backups (`docs/pi-flow-alerts/`).
 - **Config:** `~/.pi/agent/pi-flow/config.json` — `workRoots` (work-vs-personal
   mode by path prefix), `avenWorkspace` (pin a workspace, skip inference),
