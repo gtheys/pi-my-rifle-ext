@@ -346,6 +346,17 @@ export async function detectLandTestCommand(
   return { detected: null, unreadable }
 }
 
+// AIDEV-NOTE: PMR-5NZB 3.3 / D9 — unstarted-suite evidence check. Only a
+// COMPLETELY empty combined stdout+stderr (after trim) means no test
+// evidence: any real runner prints something, so nothing printed = an
+// unstarted runner (e.g. a provider failure before spawn, PMR-XKVK class),
+// never green. Runner-specific zero-test parsing is deliberately out of
+// scope — deeper detection is not attempted here.
+/** Pure: did the suite run produce ANY output evidence at all? */
+export function suiteRanEvidence(stdout: string, stderr: string): boolean {
+  return `${stdout}${stderr}`.trim().length > 0
+}
+
 /** Pure: bounded tail of the suite output for the refusal message. */
 export function suiteSummary(output: string): string {
   const trimmed = output.trimEnd()
@@ -404,6 +415,15 @@ export async function defaultSuiteRunner(cwd: string): Promise<SuiteRun> {
       timeout: LAND_SUITE_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
     })
+    // AIDEV-NOTE: PMR-5NZB 3.3 / D9 — exit 0 with zero output evidence is an
+    // UNSTARTED suite (PMR-XKVK class), never green. This applies to every
+    // suite flow_land runs, including integration cycles (same runner).
+    if (!suiteRanEvidence(stdout, stderr)) {
+      return {
+        ok: false,
+        summary: `${header}\nsuite produced no output — no evidence any test executed; an unstarted runner (e.g. a provider failure before spawn) is never green (PMR-XKVK)`,
+      }
+    }
     return {
       ok: true,
       summary: `${header}\n${suiteSummary(`${stdout}\n${stderr}`)}`,
