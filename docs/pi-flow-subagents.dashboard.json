@@ -7,9 +7,9 @@
       "grafana.app/folder": "ag3jjknk85xc0b",
       "grafana.app/managedBy": "classic-file-provisioning",
       "grafana.app/managerId": "pi-flow",
-      "grafana.app/sourceChecksum": "59719b50d2f47b4ed34fa5d6ce8a2ef3",
+      "grafana.app/sourceChecksum": "1e6cafbbbac5809efe5890503805c0b7",
       "grafana.app/sourcePath": "/etc/grafana/provisioning/dashboards-piflow/piflow-subagents.json",
-      "grafana.app/sourceTimestamp": "1795424851000",
+      "grafana.app/sourceTimestamp": "1795928369000",
       "grafana.app/updatedBy": "service-account:cfw0ld9gfssu8e",
       "grafana.app/updatedTimestamp": "2026-11-26T09:39:35Z"
     },
@@ -20,7 +20,7 @@
     },
     "name": "piflow-subagents",
     "namespace": "default",
-    "resourceVersion": "1795685975426986",
+    "resourceVersion": "1795928369743006",
     "uid": "2c3cf51d-de7e-41ff-869e-64f985a1e674"
   },
   "spec": {
@@ -35,7 +35,7 @@
           "legacyOptions": {
             "type": "dashboard"
           },
-          "name": "Annotations & Alerts",
+          "name": "Annotations \u0026 Alerts",
           "query": {
             "datasource": {
               "name": "-- Grafana --"
@@ -70,7 +70,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum(sum by (ref) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} >= (time() - $__range_s)))",
+                        "expr": "sum(sum by (ref) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)))",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",
@@ -305,7 +305,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "count(sum by (ref, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} >= (time() - $__range_s)))",
+                        "expr": "count(sum by (ref, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)))",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",
@@ -386,7 +386,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "avg(sum by (ref, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} >= (time() - $__range_s)))",
+                        "expr": "avg(sum by (ref, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)))",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",
@@ -467,7 +467,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "quantile(0.5, sum by (ref, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} >= (time() - $__range_s)))",
+                        "expr": "quantile(0.5, sum by (ref, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)))",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",
@@ -548,7 +548,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum(sum by (ref) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} > (time() - 86400) and push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} <= time())) or vector(0)",
+                        "expr": "sum(sum by (ref) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e (time() - 86400) and push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003c= time())) or vector(0)",
                         "format": "time_series",
                         "instant": false,
                         "interval": "1h",
@@ -627,7 +627,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "label_join(( sum by (ref, role) (label_replace(label_replace(sum by (ref, role, session) ((sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) * on (ref, session) group_left (role) pi_flow_run_role_info{mode=~\"${mode:raw}\"}) or label_replace(sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) unless on (ref, session) pi_flow_run_role_info{mode=~\"${mode:raw}\"}, \"role\", \"$1\", \"agent\", \"^([^:]*).*\")), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\")) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} >= (time() - $__range_s)) ) * on (ref) group_left (title) topk by (ref) (1, pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}), \"ticket\", \" — \", \"ref\", \"title\") or label_replace(( sum by (ref, role) (label_replace(label_replace(sum by (ref, role, session) ((sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) * on (ref, session) group_left (role) pi_flow_run_role_info{mode=~\"${mode:raw}\"}) or label_replace(sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) unless on (ref, session) pi_flow_run_role_info{mode=~\"${mode:raw}\"}, \"role\", \"$1\", \"agent\", \"^([^:]*).*\")), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\")) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} >= (time() - $__range_s)) ) unless on (ref) pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}, \"ticket\", \"$1\", \"ref\", \"(.+)\")",
+                        "expr": "label_join(( sum by (ref, role) (label_replace(label_replace(sum by (ref, role, session) ((sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) * on (ref, session) group_left (role) pi_flow_run_role_info{mode=~\"${mode:raw}\"}) or label_replace(sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) unless on (ref, session) pi_flow_run_role_info{mode=~\"${mode:raw}\"}, \"role\", \"$1\", \"agent\", \"^([^:]*).*\")), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\")) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)) ) * on (ref) group_left (title) topk by (ref) (1, pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}), \"ticket\", \" — \", \"ref\", \"title\") or label_replace(( sum by (ref, role) (label_replace(label_replace(sum by (ref, role, session) ((sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) * on (ref, session) group_left (role) pi_flow_run_role_info{mode=~\"${mode:raw}\"}) or label_replace(sum by (ref, agent, session) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) unless on (ref, session) pi_flow_run_role_info{mode=~\"${mode:raw}\"}, \"role\", \"$1\", \"agent\", \"^([^:]*).*\")), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\")) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)) ) unless on (ref) pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}, \"ticket\", \"$1\", \"ref\", \"(.+)\")",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",
@@ -1233,7 +1233,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "sum by (ref) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} >= (time() - $__range_s))",
+                        "expr": "sum by (ref) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s))",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",

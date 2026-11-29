@@ -7,9 +7,9 @@
       "grafana.app/folder": "ag3jjknk85xc0b",
       "grafana.app/managedBy": "classic-file-provisioning",
       "grafana.app/managerId": "pi-flow",
-      "grafana.app/sourceChecksum": "7ea5bd9302e58ff190fd401f2cd9873c",
+      "grafana.app/sourceChecksum": "0fb7481252db1715e09d71c2a503012d",
       "grafana.app/sourcePath": "/etc/grafana/provisioning/dashboards-piflow/piflow-orchestrator.json",
-      "grafana.app/sourceTimestamp": "1795424851000",
+      "grafana.app/sourceTimestamp": "1795928369000",
       "grafana.app/updatedBy": "service-account:cfw0ld9gfssu8e",
       "grafana.app/updatedTimestamp": "2026-11-26T09:49:52Z"
     },
@@ -20,7 +20,7 @@
     },
     "name": "piflow-orchestrator",
     "namespace": "default",
-    "resourceVersion": "1795686592745988",
+    "resourceVersion": "1795928369622990",
     "uid": "5b95dc2d-d3c4-45ce-901e-cab841cdd4f7"
   },
   "spec": {

@@ -7,20 +7,20 @@
       "grafana.app/folder": "ag3jjknk85xc0b",
       "grafana.app/managedBy": "classic-file-provisioning",
       "grafana.app/managerId": "pi-flow",
-      "grafana.app/sourceChecksum": "99ae9c92579d45e089a1965bd13beaca",
+      "grafana.app/sourceChecksum": "373dfcb2b1cda3b96b3a66c73e595f24",
       "grafana.app/sourcePath": "/etc/grafana/provisioning/dashboards-piflow/piflow-runs.json",
-      "grafana.app/sourceTimestamp": "1795532624000",
-      "grafana.app/updatedBy": "service-account:cfw0ld9gfssu8e",
-      "grafana.app/updatedTimestamp": "2026-11-27T10:25:17Z"
+      "grafana.app/sourceTimestamp": "1795928369000",
+      "grafana.app/updatedBy": "access-policy:service",
+      "grafana.app/updatedTimestamp": "2026-11-29T04:59:29Z"
     },
     "creationTimestamp": "2026-11-23T06:41:52Z",
-    "generation": 17,
+    "generation": 18,
     "labels": {
       "grafana.app/deprecatedInternalID": "3559868436422656"
     },
     "name": "piflow-runs",
     "namespace": "default",
-    "resourceVersion": "1795775117036014",
+    "resourceVersion": "1795928369684989",
     "uid": "49c326b0-dd77-43ff-b3a2-8d47c1081b7f"
   },
   "spec": {

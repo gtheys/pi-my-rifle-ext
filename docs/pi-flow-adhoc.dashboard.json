@@ -7,9 +7,9 @@
       "grafana.app/folder": "ag3jjknk85xc0b",
       "grafana.app/managedBy": "classic-file-provisioning",
       "grafana.app/managerId": "pi-flow",
-      "grafana.app/sourceChecksum": "07c88344871d41d0f64bd715b1e3d398",
+      "grafana.app/sourceChecksum": "d50d5b5a7d82dc11a48d14bb17367855",
       "grafana.app/sourcePath": "/etc/grafana/provisioning/dashboards-piflow/piflow-adhoc.json",
-      "grafana.app/sourceTimestamp": "1795531426000",
+      "grafana.app/sourceTimestamp": "1795928369000",
       "grafana.app/updatedBy": "service-account:cfw0ld9gfssu8e",
       "grafana.app/updatedTimestamp": "2026-11-25T13:10:10Z"
     },
@@ -20,7 +20,7 @@
     },
     "name": "piflow-adhoc",
     "namespace": "default",
-    "resourceVersion": "1795612210899992",
+    "resourceVersion": "1795928369491991",
     "uid": "6aa04b6d-9b86-4313-b518-ad4917ca70e7"
   },
   "spec": {
