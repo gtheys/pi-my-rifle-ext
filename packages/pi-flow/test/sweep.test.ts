@@ -876,13 +876,17 @@ test('sweep scenario 2: done+dirty defers and a second run retries the cleanup',
     assert.equal(markers.length, 1)
     assert.equal(markers[0].outcome, 'deferred')
 
+    // AIDEV-NOTE: PMR-PB3Z (1.2) — cleanup Step 2 now probes with
+    // `status --porcelain -uall`; the filters track that exact contract.
     const statusCallsAfterFirstRun = fx.calls.filter(
-      (c) => c.cwd === fx.wtPathFor(ref) && c.args === 'status --porcelain',
+      (c) =>
+        c.cwd === fx.wtPathFor(ref) && c.args === 'status --porcelain -uall',
     ).length
     assert.equal(statusCallsAfterFirstRun, 1, 'first run attempted cleanup')
     await fx.run()
     const statusCallsAfterSecondRun = fx.calls.filter(
-      (c) => c.cwd === fx.wtPathFor(ref) && c.args === 'status --porcelain',
+      (c) =>
+        c.cwd === fx.wtPathFor(ref) && c.args === 'status --porcelain -uall',
     ).length
     assert.equal(
       statusCallsAfterSecondRun,

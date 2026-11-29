@@ -179,6 +179,7 @@
     "worktree/herdr.ts",
     "worktree/index.ts",
     "worktree/remove-guards.ts",
+    "worktree/residue.ts",
     "worktree/sweep.ts"
   ],
   "pi": {

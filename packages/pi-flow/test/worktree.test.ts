@@ -1446,6 +1446,13 @@ test('worktree remove: force appends --force to the declared command', async () 
 
 // --- cleanupFlowWorktree (PMR-81SX phase 5, subtask 5.3) ---
 
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import type { FlowWorktree } from '../flow/worktree-context.ts'
 import { cleanupFlowWorktree } from '../worktree/index.ts'
 
@@ -1468,6 +1475,17 @@ interface CleanupExecOpts {
   prState?: string
   // Simulate gh being absent entirely (`gh pr view` fails with command-not-found).
   ghMissing?: boolean
+  // AIDEV-NOTE: PMR-PB3Z (subtask 1.2) — real-temp-tree overrides for the
+  // residue scenarios: wtPath/mainPath replace the CLEANUP_WT_PATH /
+  // CLEANUP_MAIN_CWD constants in the herdr/git worktree-list fakes, and
+  // residueRelpaths makes `git status` derive its `?? <rel>` lines from the
+  // REAL temp worktree filesystem (existsSync per relpath), so a later
+  // residue deletion flips the status to clean exactly like real git would.
+  wtPath?: string
+  mainPath?: string
+  residueRelpaths?: string[]
+  // Fail the `git status` probe (exit 1) — Step 2 must defer fail-closed.
+  statusFails?: boolean
 }
 
 // AIDEV-NOTE: routed exec fake serving every command cleanupFlowWorktree /
@@ -1485,10 +1503,15 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
     options?: { cwd?: string },
   ) => Promise<{ code: number; stdout: string; stderr: string }>
   herdrCalls: string[]
+  agentListCalls: string[]
   configCalls: Array<{ args: string; cwd: string | undefined }>
   branchDeleteCalls: Array<{ args: string; cwd: string | undefined }>
 } {
   const herdrCalls: string[] = []
+  // AIDEV-NOTE: PMR-PB3Z (1.2) — agent-list probes are tracked separately
+  // from herdrCalls so defer tests can assert the guard order: user-work /
+  // fail-closed defers must happen BEFORE any `herdr agent list` exec.
+  const agentListCalls: string[] = []
   const configCalls: Array<{ args: string; cwd: string | undefined }> = []
   const branchDeleteCalls: Array<{ args: string; cwd: string | undefined }> = []
   // AIDEV-NOTE: PMR-81SX fix round — the gh fake defaults to NO_PR, the
@@ -1508,9 +1531,27 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
   ): Promise<{ code: number; stdout: string; stderr: string }> => {
     const cwd = options?.cwd
     if (command === 'git' && args[0] === 'status') {
+      if (opts.statusFails === true) {
+        return { code: 1, stdout: '', stderr: 'git status exploded' }
+      }
+      if (
+        opts.residueRelpaths !== undefined &&
+        cwd === (opts.wtPath ?? CLEANUP_WT_PATH)
+      ) {
+        // Status mirrors the real temp worktree fs: a relpath stays dirty
+        // only while its file exists, so post-removal re-status is clean.
+        let residueStatus = ''
+        for (const rel of opts.residueRelpaths) {
+          if (existsSync(path.join(cwd, rel))) {
+            residueStatus += `?? ${rel}\n`
+          }
+        }
+        return { code: 0, stdout: residueStatus, stderr: '' }
+      }
       return { code: 0, stdout: opts.dirty ?? '', stderr: '' }
     }
     if (command === 'herdr' && args[0] === 'agent' && args[1] === 'list') {
+      agentListCalls.push(`herdr ${args.join(' ')}`)
       if (opts.agentListFails === true) {
         return { code: 1, stdout: '', stderr: 'herdr agent list exploded' }
       }
@@ -1532,7 +1573,7 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
           result: {
             worktrees: [
               {
-                path: CLEANUP_WT_PATH,
+                path: opts.wtPath ?? CLEANUP_WT_PATH,
                 branch: CLEANUP_BRANCH,
                 workspace_id: CLEANUP_WORKSPACE_ID,
                 is_linked_worktree: true,
@@ -1546,7 +1587,7 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
       return {
         code: 0,
         stderr: '',
-        stdout: `worktree ${CLEANUP_MAIN_CWD}\nbranch refs/heads/main\n`,
+        stdout: `worktree ${opts.mainPath ?? CLEANUP_MAIN_CWD}\nbranch refs/heads/main\n`,
       }
     }
     if (command === 'git' && args[0] === 'merge-base') {
@@ -1581,7 +1622,7 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
     }
     return { code: 0, stdout: '', stderr: '' }
   }
-  return { exec, herdrCalls, configCalls, branchDeleteCalls }
+  return { exec, herdrCalls, agentListCalls, configCalls, branchDeleteCalls }
 }
 
 function makeCleanupInput(
@@ -1674,6 +1715,252 @@ test('cleanupFlowWorktree: dirty worktree defers before any agent probe or remov
   assert.equal(input.annotateCalls.length, 1)
   assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
   assert.match(input.annotateCalls[0]?.body ?? '', /dirty/)
+})
+
+// AIDEV-NOTE: PMR-PB3Z (subtask 1.2) — acceptance-level regression for the
+// residue path. The worktree/main fixtures are REAL temp trees whose only
+// dirt is a byte-identical untracked .pi/plans/ mirror; the expected end
+// state is `removed` with ONLY the worktree residue deleted and the main
+// checkout byte-identical. This reproduced the old blanket dirty defer
+// (`worktree … is dirty`) before Step 2 learned to classify residue.
+test('cleanupFlowWorktree: byte-identical .pi/plans residue is auto-removed and cleanup proceeds', async () => {
+  const mainPath = mkTmpDir('pi-flow-residue-main-')
+  const wtPath = mkTmpDir('pi-flow-residue-wt-')
+  const rel = '.pi/plans/feat-x/plan.md'
+  const planBytes = '# Plan\n\nresidue mirror bytes\n'
+  mkdirSync(path.join(mainPath, '.pi/plans/feat-x'), { recursive: true })
+  mkdirSync(path.join(wtPath, '.pi/plans/feat-x'), { recursive: true })
+  writeFileSync(path.join(mainPath, rel), planBytes)
+  writeFileSync(path.join(wtPath, rel), planBytes)
+
+  const { exec, herdrCalls } = makeCleanupExec({
+    wtPath,
+    mainPath,
+    residueRelpaths: [rel],
+    mergeBaseOk: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal', {
+    worktree: { ref: 'PMR-CLN', path: wtPath, branch: CLEANUP_BRANCH },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+
+  assert.equal(
+    summary.action,
+    'removed',
+    `byte-identical residue must not defer cleanup: ${summary.reason}`,
+  )
+  assert.equal(
+    existsSync(path.join(wtPath, rel)),
+    false,
+    'the worktree residue file is deleted',
+  )
+  assert.equal(
+    readFileSync(path.join(mainPath, rel), 'utf8'),
+    planBytes,
+    "the main checkout's .pi/plans bytes are untouched",
+  )
+  assert.ok(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    'cleanup proceeds to the herdr worktree removal',
+  )
+})
+
+// AIDEV-NOTE: PMR-PB3Z (1.2) — the residue guard matrix below proves the
+// fail-closed half of the classification: anything that is NOT a proven
+// byte-identical mirror defers BEFORE the in-flight agent probe
+// (agentListCalls stays empty), preserves the files on disk, and names the
+// dirty kind plus a recovery action.
+
+test('cleanupFlowWorktree: changed residue defers before the agent probe and preserves files', async () => {
+  const mainPath = mkTmpDir('pi-flow-residue-main-')
+  const wtPath = mkTmpDir('pi-flow-residue-wt-')
+  const rel = '.pi/plans/feat-x/plan.md'
+  mkdirSync(path.join(mainPath, '.pi/plans/feat-x'), { recursive: true })
+  mkdirSync(path.join(wtPath, '.pi/plans/feat-x'), { recursive: true })
+  writeFileSync(path.join(mainPath, rel), 'main bytes\n')
+  writeFileSync(path.join(wtPath, rel), 'locally edited bytes\n')
+
+  const { exec, herdrCalls, agentListCalls } = makeCleanupExec({
+    wtPath,
+    mainPath,
+    residueRelpaths: [rel],
+    mergeBaseOk: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal', {
+    worktree: { ref: 'PMR-CLN', path: wtPath, branch: CLEANUP_BRANCH },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /dirty/)
+  assert.match(summary.reason, /differs from main checkout/)
+  assert.match(summary.reason, /plan\.md/)
+  assert.match(summary.reason, /manually/)
+  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
+  assert.equal(herdrCalls.length, 0, 'no herdr probes or removal')
+  assert.equal(
+    readFileSync(path.join(wtPath, rel), 'utf8'),
+    'locally edited bytes\n',
+    'changed residue is preserved byte-for-byte',
+  )
+  assert.equal(effects.declarations.length, 0)
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+})
+
+test('cleanupFlowWorktree: residue with missing main source defers and preserves files', async () => {
+  const mainPath = mkTmpDir('pi-flow-residue-main-')
+  const wtPath = mkTmpDir('pi-flow-residue-wt-')
+  const rel = '.pi/plans/feat-x/plan.md'
+  mkdirSync(path.join(wtPath, '.pi/plans/feat-x'), { recursive: true })
+  writeFileSync(path.join(wtPath, rel), 'only in the worktree\n')
+
+  const { exec, herdrCalls, agentListCalls } = makeCleanupExec({
+    wtPath,
+    mainPath,
+    residueRelpaths: [rel],
+    mergeBaseOk: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal', {
+    worktree: { ref: 'PMR-CLN', path: wtPath, branch: CLEANUP_BRANCH },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /dirty/)
+  assert.match(summary.reason, /source missing in main checkout/)
+  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
+  assert.equal(herdrCalls.length, 0)
+  assert.equal(
+    readFileSync(path.join(wtPath, rel), 'utf8'),
+    'only in the worktree\n',
+    'source-missing residue is preserved',
+  )
+})
+
+test('cleanupFlowWorktree: untracked files outside .pi/plans defer before the agent probe', async () => {
+  const mainPath = mkTmpDir('pi-flow-residue-main-')
+  const wtPath = mkTmpDir('pi-flow-residue-wt-')
+  writeFileSync(path.join(wtPath, 'notes.txt'), 'user scratch\n')
+
+  const { exec, herdrCalls, agentListCalls } = makeCleanupExec({
+    wtPath,
+    mainPath,
+    residueRelpaths: ['notes.txt'],
+    mergeBaseOk: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal', {
+    worktree: { ref: 'PMR-CLN', path: wtPath, branch: CLEANUP_BRANCH },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /dirty/)
+  assert.match(summary.reason, /outside \.pi\/plans/)
+  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
+  assert.equal(herdrCalls.length, 0)
+  assert.equal(
+    readFileSync(path.join(wtPath, 'notes.txt'), 'utf8'),
+    'user scratch\n',
+    'untracked non-residue file is preserved',
+  )
+})
+
+test('cleanupFlowWorktree: git status failure defers fail-closed before the agent probe', async () => {
+  const { exec, herdrCalls, agentListCalls, branchDeleteCalls } =
+    makeCleanupExec({ statusFails: true })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal')
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /dirty/)
+  assert.match(summary.reason, /git status failed/)
+  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
+  assert.equal(herdrCalls.length, 0)
+  assert.equal(branchDeleteCalls.length, 0)
+  assert.equal(effects.declarations.length, 0)
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+})
+
+test('cleanupFlowWorktree: residue removal failure defers fail-closed with files preserved', async () => {
+  const mainPath = mkTmpDir('pi-flow-residue-main-')
+  const wtPath = mkTmpDir('pi-flow-residue-wt-')
+  const rel = '.pi/plans/feat-x/plan.md'
+  const planBytes = '# Plan\nmirror\n'
+  mkdirSync(path.join(mainPath, '.pi/plans/feat-x'), { recursive: true })
+  const residueDir = path.join(wtPath, '.pi/plans/feat-x')
+  mkdirSync(residueDir, { recursive: true })
+  writeFileSync(path.join(mainPath, rel), planBytes)
+  writeFileSync(path.join(wtPath, rel), planBytes)
+
+  const { exec, herdrCalls, agentListCalls } = makeCleanupExec({
+    wtPath,
+    mainPath,
+    residueRelpaths: [rel],
+    mergeBaseOk: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal', {
+    worktree: { ref: 'PMR-CLN', path: wtPath, branch: CLEANUP_BRANCH },
+  })
+
+  // A read-only residue dir makes the unlink fail — the re-status must
+  // decide fail-closed (still dirty → deferred), never proceed to removal.
+  const runCleanupWithReadOnlyResidue = async () => {
+    chmodSync(residueDir, 0o555)
+    try {
+      return await cleanupFlowWorktree(
+        { exec } as unknown as ExtensionAPI,
+        effects,
+        input,
+      )
+    } finally {
+      chmodSync(residueDir, 0o755)
+    }
+  }
+  const summary = await runCleanupWithReadOnlyResidue()
+
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /dirty/)
+  assert.match(summary.reason, /residue removal incomplete/)
+  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
+  assert.equal(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    false,
+    'no removal after a failed residue deletion',
+  )
+  assert.equal(
+    readFileSync(path.join(wtPath, rel), 'utf8'),
+    planBytes,
+    'residue file survives the failed removal',
+  )
+  assert.equal(effects.declarations.length, 0)
 })
 
 test('cleanupFlowWorktree: live agent in the worktree workspace defers', async () => {

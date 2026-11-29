@@ -55,6 +55,7 @@ import {
   describePruneFailure,
   type PrState,
 } from './remove-guards.ts'
+import { classifyResidue, removeGeneratedResidue } from './residue.ts'
 
 type ToolResult = {
   content: Array<{ type: 'text'; text: string }>
@@ -352,10 +353,8 @@ function joinAgents(
   return joined
 }
 
-// AIDEV-NOTE: PMR-8JVY — re-bind an existing worktree to the active flow.
-// Resume path: the implement skill reuses the worktree from the ticket's
-// `worktree:` note without calling create, so nothing bound it and the
-// review tool resolved its diff against the session checkout (empty range).
+// AIDEV-NOTE: PMR-8JVY — rebind resumed worktrees so review diffs never
+// resolve against the session checkout and produce an empty range.
 // AIDEV-NOTE: PMR-MQT2 — path is resolved against the session cwd (not the
 // extension host's process.cwd()) and validated against herdr state, like
 // removeFlow's "No Herdr worktree found" guard.
@@ -816,17 +815,68 @@ export async function cleanupFlowWorktree(
     const wtPath = input.worktree.path
     const wtBranch = input.worktree.branch
 
-    // Step 2: dirty guard (cheap short-circuit before the in-flight check;
-    // the removal core has its own guard, this skip happens even earlier).
-    const status = await pi.exec('git', ['status', '--porcelain'], {
+    // AIDEV-NOTE: PMR-PB3Z — Step 2 CLASSIFIES dirt instead of blanket-
+    // deferring (the removal core keeps its own guard; this skip happens
+    // even earlier). Preserved invariant: genuine user work still short-
+    // circuits BEFORE the in-flight agent probe. Auto-removable residue is
+    // ONLY untracked `.pi/plans/` content byte-identical to the main
+    // checkout's mirror (worktree/residue.ts); every status/classification/
+    // removal failure defers fail-closed with a recovery action.
+    const status = await pi.exec('git', ['status', '--porcelain', '-uall'], {
       cwd: wtPath,
     })
+    if (status.code !== 0) {
+      return annotateOutcome(
+        'deferred',
+        `worktree ${wtPath} is dirty-check-unverifiable: git status failed: ${status.stderr || status.stdout} — inspect the worktree manually; the next sweep retries automatically`,
+        wtPath,
+      )
+    }
+    // Resolved lazily when the worktree is dirty; reused by Step 4 so a
+    // residue-classifying cleanup never resolves the main checkout twice.
+    let resolvedMain: string | undefined
     if (status.stdout.trim() !== '') {
-      return annotateOutcome('deferred', `worktree ${wtPath} is dirty`, wtPath)
+      try {
+        resolvedMain = await mainCheckout(pi, input.cwd)
+      } catch (error) {
+        return annotateOutcome(
+          'deferred',
+          `worktree ${wtPath} is dirty and the main checkout is unresolvable: ${(error as Error).message} — resolve the repository state manually; the next sweep retries automatically`,
+          wtPath,
+        )
+      }
+      const classification = classifyResidue({
+        statusOutput: status.stdout,
+        wtPath,
+        mainPath: resolvedMain,
+      })
+      if (classification.kind === 'user-work') {
+        return annotateOutcome(
+          'deferred',
+          `worktree ${wtPath} is dirty (${classification.detail}) — commit, stash, or clean the worktree manually; the next sweep retries automatically`,
+          wtPath,
+        )
+      }
+      if (classification.kind === 'generated-residue') {
+        // Removal is bounded to the proven files; the re-status below is the
+        // fail-closed decision — an fs error that leaves the tree dirty (or
+        // an unverifiable re-status) defers instead of proceeding.
+        removeGeneratedResidue(classification.files, wtPath)
+        const recheck = await pi.exec(
+          'git',
+          ['status', '--porcelain', '-uall'],
+          { cwd: wtPath },
+        )
+        if (recheck.code !== 0 || recheck.stdout.trim() !== '') {
+          return annotateOutcome(
+            'deferred',
+            `worktree ${wtPath} is dirty (residue removal incomplete) — remove the remaining files under .pi/plans manually; the next sweep retries automatically`,
+            wtPath,
+          )
+        }
+      }
     }
 
-    // Step 3: in-flight guard — fail-closed. Any matched agent defers,
-    // regardless of its agent_status string (unknown-means-live policy).
     let agents: HerdrAgent[]
     try {
       agents = await agentList(pi, input.cwd)
@@ -884,10 +934,13 @@ export async function cleanupFlowWorktree(
       )
     }
 
-    // Step 4: main checkout + merge proof / PR state.
     let main: string
     try {
-      main = await mainCheckout(pi, input.cwd)
+      if (resolvedMain !== undefined) {
+        main = resolvedMain
+      } else {
+        main = await mainCheckout(pi, input.cwd)
+      }
     } catch (error) {
       return annotateOutcome(
         'deferred',
@@ -910,7 +963,6 @@ export async function cleanupFlowWorktree(
       prState = await ghPrState(pi, main, wtBranch)
     }
 
-    // Step 5: auto branch-delete decision (phase 3 helper).
     const decision = decideAutoBranchDelete({
       mode: input.mode,
       prState,
@@ -942,8 +994,6 @@ export async function cleanupFlowWorktree(
       return { action: 'kept-all', reason: decision.reason }
     }
 
-    // Step 6: removal via the phase-3 core, with the EXPLICIT flow ref for
-    // the worktree-remove declaration (never the 'worktree-ops' fallback).
     // AIDEV-NOTE: decision injection — the AUTO decision computed in step 5
     // is passed verbatim (branchDecision) so the core's manual NO_PR/
     // GH_MISSING re-derivation never vetoes a personal delete (personal
@@ -969,8 +1019,6 @@ export async function cleanupFlowWorktree(
       )
     }
 
-    // Step 7: post-removal chores — clear the stale flow-base config from the
-    // MAIN checkout (PMR-182S gap), then annotate the outcome.
     const execFn = (c: string, a: string[], o?: { cwd?: string }) =>
       pi.exec(c, a, o)
     try {
