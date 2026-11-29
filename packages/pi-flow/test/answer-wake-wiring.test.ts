@@ -132,10 +132,11 @@ test('BOTH executeFlowAnswer call sites pass the shared makeAnswerDeps(ctx)', ()
 // session/main HEAD — and appends the same code_review command-receipt
 // shape the code_review tool writes through the journalOnly closure. The
 // journal-only route is load-bearing (approved plan correction): the
-// recordRunEvent projection fold dedupes command-receipts by (command,
-// target), so a fix-round re-pass at a NEW head would be silently dropped —
-// the behavioral proof lives in server-writer.test.ts; here we pin the
-// wiring.
+// pre-TX2Y recordRunEvent projection fold deduped command-receipts by
+// (command, target), so a fix-round re-pass at a NEW head would have been
+// silently dropped — PMR-TX2Y fixed the fold key, and the journal-only
+// route remains the answer path's design. The behavioral proof lives in
+// server-writer.test.ts; here we pin the wiring.
 test('makeAnswerDeps wires stampReviewPass to the bound flow worktree HEAD (PMR-5NZB 2.3)', () => {
   const region = makeAnswerDepsRegion()
   assert.match(
@@ -165,7 +166,7 @@ test('makeAnswerDeps wires stampReviewPass to the bound flow worktree HEAD (PMR-
   )
   assert.ok(
     !region.includes('recordRunEvent('),
-    'the stamp must NOT use recordRunEvent — its projection fold dedupes command-receipts by (command, target) and would silently drop a fix-round re-pass at a new head',
+    'the stamp must NOT use recordRunEvent — the pre-TX2Y fold deduped command-receipts by (command, target) and silently dropped a fix-round re-pass at a new head; the journal-only route remains the answer path contract (PMR-TX2Y)',
   )
 })
 

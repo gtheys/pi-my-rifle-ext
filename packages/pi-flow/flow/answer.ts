@@ -91,8 +91,10 @@ export interface AnswerDeps {
   // Dispatcher-owned (index.ts): resolve the BOUND flow worktree (never the
   // session/main HEAD), pin its HEAD as a code_review command-receipt — the
   // same receipt shape the code_review tool writes, appended journal-only
-  // so successive passes at NEW heads all survive (the recordRunEvent
-  // projection fold would dedupe them by (command, target)).
+  // so successive passes at NEW heads all survive (the pre-TX2Y
+  // recordRunEvent projection fold deduped them by (command, target) and
+  // would have dropped a fix-round re-pass; PMR-TX2Y fixed the fold key,
+  // and journal-only remains the answer path's design).
   stampReviewPass?(ref: string): Promise<{ headSha: string } | null>
 }
 
