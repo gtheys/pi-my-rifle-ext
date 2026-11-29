@@ -146,11 +146,16 @@ test('writer.recordJournalOnly never touches the projection', async () => {
 })
 
 // AIDEV-NOTE: PMR-5NZB 2.3 — the answer-time code_review head stamp rides
-// the journalOnly closure BECAUSE of the behavior pinned here: the
-// recordRunEvent projection fold dedupes command-receipts by (command,
-// target), so a fix-round re-pass at a NEW head would be silently dropped.
-// These two tests are the behavioral regression evidence (the source-level
-// wiring pin in answer-wake-wiring.test.ts is not sufficient on its own).
+// the journalOnly closure by design: the answer path appends unconditionally
+// and the daemon owns the projection while alive. The pre-TX2Y
+// recordRunEvent fold deduped command-receipts by (command, target) and
+// would have silently DROPPED a fix-round re-pass at a NEW head; PMR-TX2Y
+// widened the fold key to (command, target, headSha), so the full
+// recordRunEvent path now PRESERVES the re-pass (the second test below is
+// the deliberate regression flip). The stamp's journal-only route remains
+// as the answer path's contract, not because of the drop. These two tests
+// are the behavioral regression evidence (the source-level wiring pin in
+// answer-wake-wiring.test.ts is not sufficient on its own).
 const HEAD_A = 'a'.repeat(40)
 const HEAD_B = 'b'.repeat(40)
 
@@ -190,7 +195,7 @@ test('journal-only seam: two code_review receipts at DIFFERENT heads both surviv
   }
 })
 
-test('contrast: the full recordRunEvent path silently DROPS a re-pass at a new head (why the stamp is journal-only)', async () => {
+test('the full recordRunEvent path now PRESERVES a re-pass at a new head (PMR-TX2Y fold-key fix)', async () => {
   const agentDir = await tmpAgentDir()
   try {
     // Daemon absent → writer.record takes the full recordRunEvent path.
@@ -204,9 +209,12 @@ test('contrast: the full recordRunEvent path silently DROPS a re-pass at a new h
     const journal = await readFile(journalPath, 'utf8')
     assert.ok(journal.includes(HEAD_A), 'the first pass is journaled')
     assert.ok(
-      !journal.includes(HEAD_B),
-      'the (command, target) dedup fold makes recordRunEvent skip the second append — the exact silent-drop the answer stamp must avoid',
+      journal.includes(HEAD_B),
+      'the (command, target, headSha) fold changes the projection, so recordRunEvent appends the re-pass — the silent drop is fixed (PMR-TX2Y)',
     )
+    const events = await readRunEvents(agentDir, 'PMR-WR11')
+    const receipts = (events ?? []).filter((e) => e.kind === 'command-receipt')
+    assert.equal(receipts.length, 2, 'both head-pinned passes survive')
   } finally {
     await rm(agentDir, { recursive: true, force: true })
   }

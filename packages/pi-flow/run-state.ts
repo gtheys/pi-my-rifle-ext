@@ -756,12 +756,19 @@ export function applyEvent(
       if (state === null || state.ref !== event.ref)
         return state as FlowRunState
       const receipts = state.receipts ?? []
-      // AIDEV-NOTE: PMR-4S6V — idempotent by (command, target); re-recording
-      // the same receipt returns the same state so recordRunEvent skips the
-      // second journal append.
+      // AIDEV-NOTE: PMR-TX2Y — idempotent by (command, target, headSha). The
+      // pre-TX2Y (command, target) key silently DROPPED a fix-round re-pass at a
+      // new head: recordRunEvent skips the journal append when this fold returns
+      // unchanged state, so the HEAD_B receipt never reached the journal and
+      // flow_land's durable-receipt route could not adopt it. undefined ===
+      // undefined keeps UNPINNED receipts byte-identical to the old fold.
+      // PMR-4S6V established the fold; PMR-TX2Y only widens the key.
       if (
         receipts.some(
-          (r) => r.command === event.command && r.target === event.target,
+          (r) =>
+            r.command === event.command &&
+            r.target === event.target &&
+            r.headSha === event.headSha,
         )
       )
         return state
