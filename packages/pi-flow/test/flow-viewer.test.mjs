@@ -359,6 +359,135 @@ async function waitFor(predicate, what) {
   throw new Error(`timed out waiting for ${what}`)
 }
 
+// ── watcher-before-first-render ordering regression (PMR-VHEY 2.6) ──
+// AIDEV-NOTE: PMR-VHEY 2.5 PROVED (openwiki/workflows/testing.md, Mechanism 1)
+// that the pane published its initial render BEFORE attaching the journal
+// watchers; an append landing in that gap was permanently invisible to both
+// fs.watch (attached after the modify event) and watchFile (post-registration
+// baseline already contained the appended bytes). This regression pins the
+// ORDER, never timing: a NODE_OPTIONS preload (written by the test itself to
+// the temp dir, same technique as the 2.5 trace-fs.mjs probe) counts journal
+// watcher registrations and records how many existed at the FIRST
+// process.stdout.write. main() and runReplay() are fully synchronous between
+// those two points, so the recorded order is deterministic: 0 pre-fix, >=1
+// post-fix — no timing luck, no sleeps.
+import { existsSync, readFileSync } from 'node:fs'
+
+const ORDER_PRELOAD = [
+  "import fs from 'node:fs'",
+  "import { syncBuiltinESMExports } from 'node:module'",
+  'let journalWatchers = 0',
+  'const origWatch = fs.watch',
+  'fs.watch = function (...args) {',
+  "  if (String(args[0]).endsWith('.journal.jsonl')) journalWatchers += 1",
+  '  return origWatch.apply(this, args)',
+  '}',
+  'const origWatchFile = fs.watchFile',
+  'fs.watchFile = function (path, options, listener) {',
+  "  if (String(path).endsWith('.journal.jsonl')) journalWatchers += 1",
+  '  return origWatchFile.call(this, path, options, listener)',
+  '}',
+  'syncBuiltinESMExports()',
+  'const origWrite = process.stdout.write',
+  'let seenFirstWrite = false',
+  'process.stdout.write = function (chunk, ...rest) {',
+  '  if (!seenFirstWrite) {',
+  '    seenFirstWrite = true',
+  '    try {',
+  '      fs.appendFileSync(',
+  '        process.env.PI_FLOW_VIEWER_ORDER_TRACE,',
+  "        'first-write journalWatchers=' + journalWatchers + '\\n',",
+  '      )',
+  '    } catch {',
+  '      // tracing must never break the pane',
+  '    }',
+  '  }',
+  '  return origWrite.call(this, chunk, ...rest)',
+  '}',
+  '',
+].join('\n')
+
+async function assertWatcherBeforeFirstRender(mode) {
+  const dir = mkdtempSync(join(tmpdir(), 'flow-viewer-order-'))
+  const child = { kill: () => {} }
+  try {
+    const runFile = join(dir, 'PMR-ORDER.json')
+    const journalFile = join(dir, 'PMR-ORDER.journal.jsonl')
+    const startedAt = '2026-11-14T10:00:00Z'
+    writeFileSync(
+      runFile,
+      JSON.stringify({
+        ref: 'PMR-ORDER',
+        completedPhases: [],
+        currentPhase: 'plan',
+        mode: 'exec',
+        startedAt,
+        notes: [],
+        updatedAt: startedAt,
+      }),
+    )
+    // Journal must exist before spawn so fs.watch can attach at all.
+    writeFileSync(
+      journalFile,
+      `${JSON.stringify({ kind: 'note', at: startedAt, ref: 'PMR-ORDER', text: 'seed' })}\n`,
+    )
+    const preloadFile = join(dir, 'order-preload.mjs')
+    writeFileSync(preloadFile, ORDER_PRELOAD)
+    const traceFile = join(dir, 'order-trace.log')
+
+    const env = {
+      ...process.env,
+      PI_FLOW_REF: 'PMR-ORDER',
+      PI_FLOW_RUN_FILE: runFile,
+      HERDR_PANE_ID: 'test-pane-flow-viewer-order',
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import ${preloadFile}`]
+        .filter(Boolean)
+        .join(' '),
+      PI_FLOW_VIEWER_ORDER_TRACE: traceFile,
+    }
+    if (mode === 'replay') {
+      env.PI_FLOW_VIEWER_MODE = 'replay'
+    }
+    const pane = spawn(process.execPath, [PANE_SCRIPT], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    child.kill = () => {
+      if (pane.exitCode === null && pane.signalCode === null) {
+        pane.kill('SIGKILL')
+      }
+    }
+    // Drain both pipes so the child never blocks on a full buffer.
+    pane.stdout.resume()
+    pane.stderr.resume()
+
+    await waitFor(
+      () =>
+        existsSync(traceFile) &&
+        readFileSync(traceFile, 'utf8').includes('first-write'),
+      `order trace first-write (${mode} mode)`,
+    )
+    const trace = readFileSync(traceFile, 'utf8')
+    const match = trace.match(/first-write journalWatchers=(\d+)/)
+    assert.ok(match, `order trace missing first-write line: ${trace}`)
+    assert.ok(
+      Number(match[1]) >= 1,
+      `initial render published before any journal watcher attached (${mode} mode): ${trace}`,
+    )
+  } finally {
+    child.kill()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('live mode: journal watcher attaches before the first published render (PMR-VHEY 2.6)', async () => {
+  await assertWatcherBeforeFirstRender('live')
+})
+
+test('replay mode: journal watcher attaches before the first published render (PMR-VHEY 2.6)', async () => {
+  await assertWatcherBeforeFirstRender('replay')
+})
+
 // ── replayProject (PMR-FEM1, subtask 5.1) ──
 // AIDEV-NOTE: display-only duplicate of run-state.ts projection semantics —
 // the pane is plain .mjs and cannot import the TS module. Only the subset

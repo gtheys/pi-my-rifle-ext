@@ -183,6 +183,36 @@ function main() {
     runReplay(ref, journalFile)
     return
   }
+  // AIDEV-NOTE: fs.watch is safe here because it lives in the pane process,
+  // not Pi's extension process — see pi-interactive-subagents subagent-done.ts
+  // ("fs.watch was removed after it wedged child startup ... Do not re-add
+  // without a startup regression test") and pr-quality/index.ts ("fs.watch
+  // reliability issues"). The watchFile interval polls below are a PERMANENT
+  // fallback, never remove them; fs.watch only buys sub-second latency.
+  // AIDEV-NOTE: PMR-VHEY 2.6 — watchers attach BEFORE the initial renderOnce.
+  // 2.5 proved (openwiki/workflows/testing.md, Mechanism 1) that an append
+  // landing between the first published render and watcher attach was
+  // permanently invisible: fs.watch attached after the modify event, and
+  // watchFile's post-registration baseline already contained the appended
+  // bytes. Attach-first closes the gap; worst case is one extra debounced
+  // render. Pinned by the order-regression tests in flow-viewer.test.mjs.
+  const render = createDebouncedRender(() => renderOnce(ref, runFile, journalFile), DEBOUNCE_MS)
+  watchFile(runFile, { interval: WATCH_INTERVAL_MS }, () => {
+    render()
+  })
+  if (journalFile !== '') {
+    watchFile(journalFile, { interval: WATCH_INTERVAL_MS }, () => {
+      render()
+    })
+    try {
+      watch(journalFile, () => {
+        render()
+      })
+    } catch {
+      // The journal may not exist yet or fs.watch may be unsupported here;
+      // degrade silently to interval-only polling. Never crash the pane.
+    }
+  }
   renderOnce(ref, runFile, journalFile)
   // AIDEV-NOTE: PMR-ZGPY 5.2 replay mode — renders the journal projection at a
 // cursor k instead of the live run-state file. Tail-follow is load()-based
@@ -222,9 +252,10 @@ function runReplay(ref, journalFile) {
     k = Math.min(k, events.length)
   }
 
-  load()
-  renderReplay()
-
+  // AIDEV-NOTE: PMR-VHEY 2.6 — same attach-before-first-render ordering as
+  // live main() (see the PMR-VHEY 2.6 note there): watchers attach first, then
+  // load() + the initial renderReplay(), so an append after the first
+  // published render always hits an attached watcher.
   const render = createDebouncedRender(() => {
     load()
     renderReplay()
@@ -241,6 +272,9 @@ function runReplay(ref, journalFile) {
       // Degrade silently to interval-only polling; never crash the pane.
     }
   }
+
+  load()
+  renderReplay()
 
   if (!shouldEnableKeyloop(process.stdin?.isTTY)) {
     return
@@ -267,29 +301,6 @@ function runReplay(ref, journalFile) {
   })
 }
 
-  // AIDEV-NOTE: fs.watch is safe here because it lives in the pane process,
-  // not Pi's extension process — see pi-interactive-subagents subagent-done.ts
-  // ("fs.watch was removed after it wedged child startup ... Do not re-add
-  // without a startup regression test") and pr-quality/index.ts ("fs.watch
-  // reliability issues"). The watchFile interval polls below are a PERMANENT
-  // fallback, never remove them; fs.watch only buys sub-second latency.
-  const render = createDebouncedRender(() => renderOnce(ref, runFile, journalFile), DEBOUNCE_MS)
-  watchFile(runFile, { interval: WATCH_INTERVAL_MS }, () => {
-    render()
-  })
-  if (journalFile !== '') {
-    watchFile(journalFile, { interval: WATCH_INTERVAL_MS }, () => {
-      render()
-    })
-    try {
-      watch(journalFile, () => {
-        render()
-      })
-    } catch {
-      // The journal may not exist yet or fs.watch may be unsupported here;
-      // degrade silently to interval-only polling. Never crash the pane.
-    }
-  }
 }
 
 // AIDEV-NOTE: trailing-edge debounce shared by all watcher callbacks (fs.watch
