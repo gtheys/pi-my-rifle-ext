@@ -50,6 +50,7 @@
     "flow/binding-heal.ts",
     "flow/cost.ts",
     "flow/cost-rows.ts",
+    "flow/cost-rows-journal.ts",
     "flow/push.ts",
     "flow/reconcile.ts",
     "flow/reconcile-deps.ts",

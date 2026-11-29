@@ -57,6 +57,7 @@ const CLOSURE_ROOTS = [
 const ALLOWED = [
   '../run-state.ts',
   './agent-role.ts',
+  './cost-rows-journal.ts',
   './run-health.ts',
   './push.ts',
   './reconcile-deps.ts',
