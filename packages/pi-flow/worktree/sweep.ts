@@ -67,8 +67,6 @@ export function refsFromRunsDir(names: string[]): string[] {
   return [...refs].sort()
 }
 
-// --- resolveDoneWorktree ---
-
 /**
  * AIDEV-NOTE: PMR-YG2N 3.1 — resolve the worktree a finished flow's done
  * branch should clean up: the live /flow binding first (getFlowWorktree),
@@ -95,13 +93,22 @@ export async function resolveDoneWorktree(
   return undefined
 }
 
-// --- resolveNoteWorktree ---
-
 export type NoteBinding =
   | { kind: 'bound'; worktree: FlowWorktree }
+  | { kind: 'orphan'; path: string; branch: string | null }
   | { kind: 'gone' }
   | { kind: 'none' }
   | { kind: 'unverifiable'; reason: string }
+
+function unverifiableBinding(error: unknown): NoteBinding {
+  let reason: string
+  if (error instanceof Error) {
+    reason = error.message
+  } else {
+    reason = String(error)
+  }
+  return { kind: 'unverifiable', reason }
+}
 
 /**
  * AIDEV-NOTE: PMR-8SFJ — resolve the worktree an aven note recorded for a
@@ -121,16 +128,7 @@ export async function resolveNoteWorktree(
   try {
     stdout = await avenShowFull(ref)
   } catch (error: unknown) {
-    let reason: string
-    if (error instanceof Error) {
-      reason = error.message
-    } else {
-      reason = String(error)
-    }
-    return {
-      kind: 'unverifiable',
-      reason,
-    }
+    return unverifiableBinding(error)
   }
   if (stdout === null) {
     return { kind: 'unverifiable', reason: 'aven show failed' }
@@ -149,16 +147,7 @@ export async function resolveNoteWorktree(
     try {
       list = await worktreeList(pi, cwd)
     } catch (error: unknown) {
-      let reason: string
-      if (error instanceof Error) {
-        reason = error.message
-      } else {
-        reason = String(error)
-      }
-      return {
-        kind: 'unverifiable',
-        reason,
-      }
+      return unverifiableBinding(error)
     }
   }
   let found: HerdrWorktree | null = null
@@ -173,7 +162,11 @@ export async function resolveNoteWorktree(
     }
   }
   if (found === null) {
-    return { kind: 'gone' }
+    // AIDEV-NOTE: PMR-PB3Z 2.1 — the note path exists on disk but herdr no
+    // longer tracks a worktree for it: an orphaned on-disk worktree, not a
+    // gone one. Carries the note's path+branch for the guarded orphan
+    // cleanup engine (routed in by sweepMergedFlowWorktrees, subtask 2.3).
+    return { kind: 'orphan', path: note.path, branch: note.branch }
   }
   return {
     kind: 'bound',
@@ -198,8 +191,6 @@ export function sweepCandidateInput(
   if (seed.input === undefined) return null
   return { mode: seed.input.mode, gitRoot: seed.input.gitRoot }
 }
-
-// --- sweepMergedFlowWorktrees ---
 
 export interface SweepDeps {
   listRefs: () => Promise<string[]>
@@ -306,14 +297,24 @@ export async function sweepMergedFlowWorktrees(
     if (binding.kind === 'unverifiable') {
       continue
     }
+    if (binding.kind === 'orphan') {
+      // AIDEV-NOTE: PMR-PB3Z 2.1 — orphan routing to the guarded cleanup
+      // engine lands in subtask 2.3. Until then, skip WITHOUT a marker (the
+      // same retry-later semantics as 'unverifiable') so the ref is
+      // re-resolved once 2.3 wires the engine; never fall through to the
+      // bound-only cleanupFlowWorktree call below.
+      continue
+    }
     if (binding.kind === 'none' || binding.kind === 'gone') {
       let detail: string
       if (binding.kind === 'none') {
         detail = 'no recorded worktree note'
       } else {
         // AIDEV-NOTE: PMR-YG2N fix round — 'gone' means the note EXISTS but
-        // the worktree it recorded is gone or absent from herdr state; the
-        // old wording ('no existing worktree note') was misleading.
+        // its recorded worktree path is absent from disk; the old wording
+        // ('no existing worktree note') was misleading. PMR-PB3Z 2.1
+        // narrowed the vocabulary: an existing path with no herdr match is
+        // now 'orphan' (skipped above pending 2.3 routing), not 'gone'.
         detail = 'recorded worktree gone or absent from herdr'
       }
       try {

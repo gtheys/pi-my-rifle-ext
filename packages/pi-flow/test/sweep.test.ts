@@ -219,6 +219,9 @@ test('worktree-sweep round-trip: readRunEvents and projection keep it', async ()
 // (routed by mode file) because avenShowFull execs the real binary; herdr
 // goes through a routed pi.exec fake following makeCleanupExec
 // (test/worktree.test.ts:1350+).
+// AIDEV-NOTE: PMR-PB3Z 2.1 — 'gone' means strictly "note path absent on
+// disk"; a path that exists but has no matching herdr worktree (empty list
+// or branch mismatch) resolves as 'orphan' carrying the note path+branch.
 
 import {
   chmodSync,
@@ -395,7 +398,26 @@ test('resolveNoteWorktree: gone when note path does not exist', async () => {
   )
 })
 
-test('resolveNoteWorktree: gone on herdr branch mismatch', async () => {
+test('resolveNoteWorktree: orphan when path exists but absent from herdr list', async () => {
+  await withFakeAven(
+    noteShow([`worktree: ${NOTE_WT_PATH} branch: ${NOTE_BRANCH}`]),
+    'ok',
+    async () => {
+      const binding = await resolveNoteWorktree(
+        { exec: noteExec([]) } as unknown as ExtensionAPI,
+        NOTE_SESSION_CWD,
+        'PMR-1',
+      )
+      assert.deepEqual(binding, {
+        kind: 'orphan',
+        path: NOTE_WT_PATH,
+        branch: NOTE_BRANCH,
+      })
+    },
+  )
+})
+
+test('resolveNoteWorktree: orphan on herdr branch mismatch', async () => {
   await withFakeAven(
     noteShow([`worktree: ${NOTE_WT_PATH} branch: ${NOTE_BRANCH}`]),
     'ok',
@@ -409,7 +431,11 @@ test('resolveNoteWorktree: gone on herdr branch mismatch', async () => {
         NOTE_SESSION_CWD,
         'PMR-1',
       )
-      assert.deepEqual(binding, { kind: 'gone' })
+      assert.deepEqual(binding, {
+        kind: 'orphan',
+        path: NOTE_WT_PATH,
+        branch: NOTE_BRANCH,
+      })
     },
   )
 })
