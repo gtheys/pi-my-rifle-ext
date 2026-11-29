@@ -1,7 +1,9 @@
 # Testing & Flake Stress Matrix
 
 How pi-flow's test suite is gated, how to stress it for timing-sensitive
-flakes, and the classified results of the PMR-VHEY 1.2 full-matrix run.
+flakes, the classified results of the PMR-VHEY 1.2 full-matrix run, and the
+2.5 root-cause investigation of the two recurring waitFor-stall pipelines
+(flow-viewer re-render, daemon projection pickup).
 
 ## Gates
 
@@ -148,3 +150,149 @@ sweep (all 5 real failures above were first guessed "C4"). The guess now
 runs against the failing-tests excerpt of the TAP stream plus stderr only
 (`failureExcerpt` in `scripts/stress.mjs`); re-scoring the 5 captured logs
 yields `unclassified` for all of them.
+
+## 2026-11-29 post-fix matrix + 2.5 waitFor-stall investigation
+
+After the C1 atomic-write fix (commit 001d7b4) the full matrix ran 47/50:
+the same two waitFor signatures recurred (viewer ×1: C-run-06; daemon ×2:
+C-run-08, D-run-09 — logs in `/tmp/pmr-vhey-postfix-failures/`, matrix table
+`matrix-table.log` there). The human expanded scope (subtask 2.5) to
+reproduce and instrument both pipelines. All artifacts cited below live
+under `/tmp/pmr-vhey-25/` (ephemeral, not committed).
+
+### Reproduction commands and outcomes (real `node --test`, bounded)
+
+| # | Command (cwd `packages/pi-flow` unless noted) | Exit | Outcome |
+|---|---|---|---|
+| 1 | `node --test test/flow-viewer.test.mjs` (baseline) | 0 | 31/31 green, ~0.8s |
+| 2 | `node --test test/run-server-integration.test.mjs` (baseline) | 0 | 4/4 green, ~10.7s |
+| 3 | `bun run test:stress -- --target test/flow-viewer.test.mjs --runs 30 --concurrency 6` | 0 | 30/30 green — file-level concurrency alone does NOT reproduce |
+| 4 | `bun run test:stress -- --target test/run-server-integration.test.mjs --runs 12 --concurrency 4` | 0 | 12/12 green — same |
+| 5 | viewer file looped under ONE background gate (`/tmp/pmr-vhey-25/gate-load-loop2.sh`, leg-D load shape) | gate 0; loop 1 | **viewer red at iteration 14**, exact text `Error: timed out waiting for re-render with appended note` (`viewer-r2-14.log`) — matches C-run-06 byte-for-byte |
+| 6 | instrumented viewer probe (`viewer-probe.test.mjs`, trace via `NODE_OPTIONS=--import trace-fs.mjs`) standalone | 0 | green when healthy |
+| 7 | same probe looped under one gate (`viewer-probe-loop.sh`) | loop 1 | **red at iteration 3** (`vprobe-r1-3.log`) — full pipeline trace below |
+| 8 | deterministic daemon poison probe (`node /tmp/pmr-vhey-25/daemon-poison-probe.mjs 750`) | **3** (POISONED) | real daemon + `fsp.stat`-delay preload; projection never reflected the append within 5s — ran twice, poisoned both times (`poison-probe-run2.log`) |
+| 9 | instrumented daemon probe (`daemon-probe.test.mjs`, trace-only `PI_SLOWSTAT_MS=0`) standalone | 0 | green when healthy |
+| 10 | same probe looped under gates (`daemon-probe-loop.sh`, 3 rounds) | round 2 loop 1 | round 1: 11 green; **round 2: red at iteration 5** (`dprobe-r2-5.log`); round 3: 12 green |
+
+Targeted file-level concurrency (rows 3-4) never reproduced either failure;
+reproduction required the full gate as background load — consistent with the
+matrix, where only legs C/D/E (gate-shaped load) ever failed.
+
+### Mechanism 1 — flow-viewer: first render published BEFORE journal watchers attach (PROVEN)
+
+Trace from the instrumented red run (`vprobe-r1-3.log`), pane pid 1090376:
+
+```
+743317 pane  render read journal (83 bytes)          <- initial renderOnce
+743318 pane  fs.watchFile register PMR-V3SM.json     <- run-file poll
+743324 test  initial render observed; appended marker<- append lands HERE
+743327 pane  fs.watchFile register journal           <- 3ms too late
+743327 pane  fs.watch attached journal               <- 3ms too late
+743418..    30s of 1s heartbeats, zero watch events, zero watchFile fires
+```
+
+`main()` in `plugins/herdr/flow-viewer.mjs` calls `renderOnce` (which
+publishes to stdout) and only THEN attaches `watchFile(runFile)`,
+`watchFile(journalFile)` and `fs.watch(journalFile)`. Under gate load the
+pane was preempted for ~9ms mid-`main()` (gap between the two `watchFile`
+registrations); the test's 100ms poll observed the initial render and
+appended inside that preemption window. The append is then invisible to
+BOTH watchers, permanently: `fs.watch` attached after the modify event, and
+`watchFile`'s StatWatcher baseline (first stat, post-registration) already
+contained the appended bytes, so no stat change ever fires. The 1s
+heartbeats prove the child was scheduled and its event loop healthy the
+whole 30s — NOT starvation, NOT a render/observation stall. A later append
+would self-heal the pane; the test appends only once, so it stalls to the
+30s deadline. (Pane stderr `pane_not_found` from the best-effort
+`herdr pane rename` is unrelated noise.)
+
+Smallest fix seam for 2.6: attach the watchers BEFORE the initial
+`renderOnce` in `main()` (same for `runReplay`, which has the same
+render-then-watch order). Then any append after the first observable render
+is guaranteed to hit an attached watcher; worst case is one extra debounced
+render. No assertion, budget, or test change needed.
+
+Red candidate for 2.6 (deterministic, order-pinning): spawn the pane with a
+`NODE_OPTIONS` preload that records the order of (a) journal watcher
+registration and (b) the first `process.stdout.write`; assert (a) precedes
+(b). Red pre-fix (render publishes first), green post-fix, no timing luck.
+The probe preload `/tmp/pmr-vhey-25/trace-fs.mjs` shows the technique.
+
+### Mechanism 2 — daemon: scan-cache signature poisoning (PROVEN)
+
+`scanRuns`' full-path task (`server/daemon.ts`, the `queue.push` closure)
+samples the journal change signature AFTER `reprojectRunDetailed` +
+`maintainPending` — several awaited fs ops after the journal read:
+
+```
+readFile(journal) -> project -> write projection (tmp+rename)
+  -> maintainPending -> sigNow = journalSignature() -> cache.set(ref, sigNow, state)
+```
+
+An append landing between the read and `sigNow` is cached as ALREADY
+projected: `cache.sig` = post-append signature, cached state = pre-append
+projection. Every later 1s poll scan sig-matches and skips the re-read —
+permanent stall, daemon healthy, no errors logged.
+
+In-vivo instrumented capture, NO artificial delay (`dprobe-r2-5.log`,
+daemon pid 1154854):
+
+```
+864398 readFile(journal) bytes=84        <- pre-append
+864399 rename -> PMR-TEST.json           <- seeded projection written
+864400 test  observed projection + appended phase-start (journal now 171B)
+864406 stat(journal) done size=171       <- the task's sigNow: POST-append
+...      20s of 1s poll scans, sig 171 == cached 171 -> re-read skipped
+```
+
+The test's 100ms poll ticked 1ms after the rename, inside the ~7ms
+read→sigNow gap. Per-run poison probability ≈ gap/poll-interval ≈ 5-10%,
+matching the observed matrix rate (1-2 daemon failures per ~20 gate runs
+across the 1.2 and post-fix matrices).
+
+Deterministic probe (exit 3 = poisoned): `daemon-poison-probe.mjs` runs the
+REAL repo daemon with a `NODE_OPTIONS` preload (`slowstat.mjs`) that only
+DELAYS `fsp.stat` on `*.journal.jsonl` by 750ms — widening the existing gap
+so the append (fired as soon as the seeded projection appears) always lands
+inside it. Result both runs: projection stuck at `currentPhase: null`
+forever while the daemon polls happily. Control (no delay) updates within
+~1s. The delay only widens a real window; the cached-sig-vs-stale-state
+logic is unmodified repo behavior.
+
+This also covers the 1.2 matrix's third-test failure
+(`run-server-integration.test.mjs:257`, no-runs-dir pickup): same shape —
+append right after the pickup projection appears, poisoned in the pickup
+task's gap.
+
+Smallest fix seam for 2.7: sample the signature BEFORE `readRunEvents`
+inside the task and cache THAT pre-read signature with the state (or
+equivalently re-stat after and only cache when unchanged). A mid-task
+append then leaves on-disk sig ≠ cached sig, so the next poll re-reads —
+the cache can be stale but never falsely fresh. One-closure change in
+`scanRuns`; no contract, assertion, or budget change.
+
+Red candidate for 2.7 (deterministic): committed test spawning the real
+daemon with a `NODE_OPTIONS` stat-delay preload fixture (the
+`daemon-poison-probe.mjs` recipe, ~750ms), appending after the seeded
+projection appears, asserting the projection reflects the append within the
+existing budget. Red pre-fix (poisoned), green post-fix, no wall-clock
+luck — the injected delay makes the interleaving certain.
+
+### Ruled out by the traces
+
+- **Child CPU starvation** — viewer heartbeats every 1s through the whole
+  30s window; daemon answered every 1s poll scan. Both children were
+  scheduled; their event loops were healthy.
+- **Watcher delivery (daemon)** — irrelevant to the stall: the 1s poll
+  backstop ran and sig-matched; fs.watch loss cannot produce a permanent
+  stall by itself.
+- **Projection writing (daemon)** — the write path worked (rename traced);
+  the stall is the skip logic, not a failed or torn write (C1's atomic
+  rename fix is intact and unrelated).
+- **Test-observation stalls** — in both reds the awaited condition was
+  genuinely never satisfied on disk/stdout (dumped at timeout), while the
+  test process's own timers fired on schedule.
+- **inotify exhaustion** — limits are 524288 watches / 1024 instances
+  (`/proc/sys/fs/inotify/`), usage ~27 instances; and the viewer trace shows
+  `fs.watch` attached successfully.
