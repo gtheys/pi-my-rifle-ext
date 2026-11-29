@@ -1026,3 +1026,10 @@ retry / blocker / worktree-sweep / run-start / `pi_flow_run_role_info` and the w
 5. After any of this, remember the daemon reads config **once at start** and the session reads it **once per pi
    session**: restart the daemon / restart pi after pulling new telemetry code or changing `telemetry.loki` /
    `notify.desktop`, or the render is stale.
+
+**Pre-v2 Pushgateway residue decision:** stale `pi_flow_run_status`, `pi_flow_run_halt_reason`,
+`pi_flow_human_wait_seconds`, `pi_flow_gate_wait_seconds` and free-form pre-registry `pi_flow_step` lines are
+harmless and have no board or alert consumers after the cutover. Let them age out: Pushgateway merges on write, so
+old groups remain until a later per-ref overwrite or a gateway state reset/restart removes them. The terminal purge
+stays scoped to the current run's guarded residue; **do not build a global pi-flow sweep** for this residue. Optional
+manual deletion remains an operator decision outside this ticket and needs no pi-flow procedure.
