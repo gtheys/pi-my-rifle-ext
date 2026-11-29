@@ -830,11 +830,22 @@ test('integrationState: red-terminal requires the red toHead to be an ancestor o
     ancestor: false,
   })
   const divergedResult = await integrationState(diverged.deps, REF, WT)
-  assert.equal(
-    divergedResult.ok,
-    false,
-    'a red terminal diverged from HEAD must hard-refuse, never classify open-rebase',
+  if (divergedResult.ok) {
+    throw new Error(
+      'a red terminal diverged from HEAD must hard-refuse, never classify open-rebase',
+    )
+  }
+  assert.match(divergedResult.reason, /new fix-on-top commit/)
+  assert.match(divergedResult.reason, /never use git commit --amend/)
+  assert.match(
+    divergedResult.reason,
+    /preserve the current work before any reset/,
   )
+  assert.match(
+    divergedResult.reason,
+    /reapply the preserved work as a new commit/,
+  )
+  assert.ok(divergedResult.reason.includes(`git reset --hard ${H1}`))
 
   // A failed ancestry probe is never a silent state — fail-closed.
   const broken = makeHarness({
@@ -893,6 +904,11 @@ test('resume: a red terminal diverged from HEAD hard-refuses — never falls thr
   if (outcome.kind !== 'refused') {
     throw new Error(`expected refused, got ${outcome.kind}`)
   }
+  assert.match(outcome.reason, /new fix-on-top commit/)
+  assert.match(outcome.reason, /never use git commit --amend/)
+  assert.match(outcome.reason, /preserve the current work before any reset/)
+  assert.match(outcome.reason, /reapply the preserved work as a new commit/)
+  assert.ok(outcome.reason.includes(`git reset --hard ${H1}`))
   assert.equal(calls.receipts.length, 0, 'no link may be recorded')
   assert.equal(calls.suites, 0, 'no suite runs for an arbitrary head')
 })

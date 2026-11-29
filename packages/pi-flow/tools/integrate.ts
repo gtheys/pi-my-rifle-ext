@@ -389,12 +389,14 @@ async function deriveIntegration(
     }
     // AIDEV-NOTE: PMR-5NZB 3.2 review P1 — a red terminal whose toHead is
     // NOT an ancestor of HEAD means the worktree head moved OFF the
-    // sanctioned chain (rogue rebase/reset). HARD refusal here: falling
+    // sanctioned chain (rogue rebase/amend/reset). HARD refusal here: falling
     // through would classify the still-unconsumed declaration as
     // open-rebase and the resume arm would link the arbitrary head green.
+    // Recovery preserves diverged work before any reset and reapplies it as a
+    // NEW fix-on-top commit; amending the red commit cannot restore ancestry.
     return {
       ok: false,
-      reason: `the latest integration link is red and its tested head ${latest.toHead} is not an ancestor of the current HEAD ${head} — the worktree head moved off the sanctioned integration chain (rogue rebase or reset). Recover in the flow worktree with git reset --hard ${latest.reviewedHead} (the reviewed head) and re-call flow_land, or collect a fresh code_review pass at the current HEAD`,
+      reason: `the latest integration link is red and its tested head ${latest.toHead} is not an ancestor of the current HEAD ${head} — the worktree head moved off the sanctioned integration chain (rogue rebase, amend, or reset). Recover with a new fix-on-top commit on the red tested head; never use git commit --amend. If the head was already amended or reset, preserve the current work before any reset, then git reset --hard ${latest.toHead} (the red tested head), reapply the preserved work as a new commit, and re-call flow_land. Alternatively, collect a fresh code_review pass at the current HEAD`,
     }
   }
   // open-rebase BEFORE green-terminal: a declaration whose rebase ran past
