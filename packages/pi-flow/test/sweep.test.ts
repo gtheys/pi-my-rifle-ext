@@ -1428,6 +1428,11 @@ test('sweep scenario 14: orphan with a live agent inside defers, removes nothing
     markers = fx.markersFor(ref)
     assert.equal(markers.length, 2, 'deferred is non-terminal: retried')
     assert.equal(markers[1].outcome, 'deferred')
+    assert.equal(
+      fx.annotations.length,
+      1,
+      'identical orphan state stays quiet on the retry (PMR-PB3Z 3.1 dedupe)',
+    )
     assert.equal(fx.gitWorktreeRemoves.length, 0)
     assert.ok(existsSync(wtPath), 'orphan directory kept across runs')
   })

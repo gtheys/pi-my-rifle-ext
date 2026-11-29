@@ -87,9 +87,13 @@ loop-driven flows clean up via the done handler, a `/flow` rerun of a
 harness-completed flow cleans up its bound worktree, and session start or
 flow start sweeps run-journal refs whose flow is done. Deletion only happens
 when the merge is provable (merge-base ancestor of main for personal flows,
-PR MERGED state for work flows); dirty, in-flight, or unproven worktrees are
-never deleted — they are deferred with an aven note and retried by a later
-sweep.
+PR MERGED state for work flows). Untracked `.pi/plans/` residue that is
+byte-identical to the main checkout's mirror is auto-removed so cleanup can
+proceed, and a worktree whose herdr record is gone while its directory
+remains is cleaned up by a guarded orphan path. User dirt, in-flight
+agents, and unproven merges are never deleted — they defer with an aven
+note naming the exact blocker and a recovery action (one note per unchanged
+state) and are retried by a later sweep.
 
 ## Effect contracts
 

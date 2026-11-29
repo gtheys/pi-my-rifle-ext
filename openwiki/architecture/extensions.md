@@ -416,9 +416,12 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   harness-completed flow, and a background sweep at session start / flow
   start over run-journal refs. Deletion only happens when the merge is
   provable (merge-base ancestor of main for personal flows, PR MERGED state
-  for work flows); dirty, in-flight, or unproven worktrees are deferred with
-  an aven note and retried by a later sweep. A manual `NO_PR` veto is
-  respected.
+  for work flows); byte-identical `.pi/plans/` residue is auto-removed so
+  cleanup can proceed, orphaned on-disk worktrees (herdr record gone) get a
+  guarded `git worktree remove`, and everything else (user dirt, in-flight
+  agents, unproven merges) is deferred with one aven note per unchanged
+  state — naming the blocker and a recovery action — and retried by a later
+  sweep (PMR-PB3Z). A manual `NO_PR` veto is respected.
 - **Observability** (`telemetry/`, `flow/vocabulary.ts`, `flow/state-metrics.ts`,
   `flow/cost-autopush.ts`, `flow/reconcile.ts`, `flow/liveness.ts`,
   `adhoc/tracker.ts`): the run journal is the single source of truth rendered

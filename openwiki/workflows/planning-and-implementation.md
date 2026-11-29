@@ -97,8 +97,19 @@ each declaration carries a plain-language undo recipe.
 Flow-created worktrees are **cleaned up automatically** once the merge is
 provable (merge-base ancestor of main / PR MERGED): at flow done, on a
 `/flow` rerun of a completed flow, and via a session-start/flow-start sweep
-over run-journal refs. Unproven or dirty worktrees are deferred with an
-aven note and retried by a later sweep — never deleted silently.
+over run-journal refs. Dirt is classified rather than blanket-deferred:
+untracked `.pi/plans/` residue that is byte-identical to the main
+checkout's mirror is generated content — it is deleted so cleanup can
+proceed — while changed or added residue and any other user work are
+preserved and defer. A worktree whose herdr record is gone but whose
+directory remains (an **orphan**, including when herdr lists no worktrees
+at all) gets a guarded cleanup of its own: residue safety, no live agent,
+and merged proof are re-verified before a declared `git worktree remove`;
+a note path verified absent from disk is a terminal no-op. Every
+non-removable outcome defers with an aven note naming the exact blocker
+and a recovery action; identical repeated deferrals stay quiet (one note
+per unchanged state), a changed state writes a new note, and a cleared
+blocker finishes automatically on a later sweep — never deleted silently.
 
 Mode comes from `workRoots` in `~/.pi/agent/pi-flow/config.json`: git
 toplevel under a prefix → work mode, else personal.

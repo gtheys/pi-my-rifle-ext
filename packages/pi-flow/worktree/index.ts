@@ -751,8 +751,10 @@ export async function removeWorktreeCore(
 
 // AIDEV-NOTE: PMR-81SX — auto-cleanup at flow done (phase 5 of PMR-81SX).
 // Contract: NEVER throws (each fallible step is locally caught; callers also
-// catch as belt-and-braces). Fail-closed defer semantics: dirty worktree,
-// any matched in-flight agent (including unknown agent_status — herdr's state
+// catch as belt-and-braces). Fail-closed defer semantics: USER-WORK dirt
+// (PMR-PB3Z — dirt is classified in Step 2; only byte-identical untracked
+// `.pi/plans/` residue is auto-removed instead of deferring), any matched
+// in-flight agent (including unknown agent_status — herdr's state
 // strings are not enumerated in code, so ANY matched agent defers), or an
 // agentList failure all keep the worktree untouched. Halt/pause never reach
 // this code — only the done path calls it. Merged-proof is RE-DERIVED here
@@ -905,13 +907,18 @@ export async function cleanupFlowWorktree(
       }
     }
 
+    // AIDEV-NOTE: PMR-PB3Z (subtask 3.2) — reason-audit contract: EVERY
+    // non-removable outcome reason below names the exact blocker AND a
+    // recovery action (mirrors the orphan engine's policy in
+    // worktree/orphan.ts). Guard tokens (`dirty`, `in-flight`, `kept`) stay
+    // byte-stable so existing assertions and the 3.1 dedupe keep matching.
     let agents: HerdrAgent[]
     try {
       agents = await agentList(pi, input.cwd)
     } catch {
       return annotateOutcome(
         'deferred',
-        'herdr agent list unavailable — cannot prove no agent is in-flight',
+        'herdr agent list unavailable — cannot prove no agent is in-flight; the next sweep retries automatically',
         wtPath,
       )
     }
@@ -921,7 +928,7 @@ export async function cleanupFlowWorktree(
     } catch (error) {
       return annotateOutcome(
         'deferred',
-        `herdr worktree list failed: ${(error as Error).message}`,
+        `herdr worktree list failed: ${(error as Error).message} — cannot verify the worktree binding; the next sweep retries automatically`,
         wtPath,
       )
     }
@@ -929,7 +936,7 @@ export async function cleanupFlowWorktree(
     if (!target) {
       return annotateOutcome(
         'deferred',
-        `no Herdr worktree found at ${wtPath}`,
+        `no Herdr worktree found at ${wtPath} — the herdr record may be gone while the directory remains; a later sweep re-resolves it automatically, or inspect the worktree manually`,
         wtPath,
       )
     }
@@ -953,7 +960,7 @@ export async function cleanupFlowWorktree(
       }
       return annotateOutcome(
         'deferred',
-        `agent '${agent.name}' (state: ${agentState}) may still be in-flight in ${wtPath}`,
+        `agent '${agent.name}' (state: ${agentState}) may still be in-flight in ${wtPath} — wait for it to finish or close its pane; the next sweep retries automatically`,
         wtPath,
       )
     }
@@ -968,7 +975,7 @@ export async function cleanupFlowWorktree(
     } catch (error) {
       return annotateOutcome(
         'deferred',
-        `cannot resolve main checkout: ${(error as Error).message}`,
+        `cannot resolve main checkout: ${(error as Error).message} — resolve the repository state manually; the next sweep retries automatically`,
         wtPath,
       )
     }
@@ -1042,7 +1049,7 @@ export async function cleanupFlowWorktree(
     if ('error' in removed) {
       return annotateOutcome(
         'deferred',
-        `worktree removal failed: ${removed.error}`,
+        `worktree removal failed: ${removed.error} — inspect the worktree manually; the next sweep retries automatically`,
         wtPath,
       )
     }
@@ -1084,7 +1091,7 @@ export async function cleanupFlowWorktree(
     // Never throw — the loop's own catch is belt-and-braces.
     return annotateOutcome(
       'deferred',
-      `cleanup error (non-fatal): ${(error as Error).message}`,
+      `cleanup error (non-fatal): ${(error as Error).message} — inspect the worktree manually; the next sweep retries automatically`,
       input.worktree?.path,
     )
   }

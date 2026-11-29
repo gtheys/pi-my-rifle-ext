@@ -1486,6 +1486,14 @@ interface CleanupExecOpts {
   residueRelpaths?: string[]
   // Fail the `git status` probe (exit 1) — Step 2 must defer fail-closed.
   statusFails?: boolean
+  // AIDEV-NOTE: PMR-PB3Z (subtask 3.2) — reason-audit failure knobs: each
+  // fails exactly one guard seam so the tests below can pin the enriched
+  // blocker+recovery reason of that specific deferral site.
+  worktreeListFails?: boolean
+  emptyWorktreeList?: boolean
+  mainListFails?: boolean
+  herdrRemoveFails?: boolean
+  statusThrows?: boolean
 }
 
 // AIDEV-NOTE: routed exec fake serving every command cleanupFlowWorktree /
@@ -1531,6 +1539,9 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
   ): Promise<{ code: number; stdout: string; stderr: string }> => {
     const cwd = options?.cwd
     if (command === 'git' && args[0] === 'status') {
+      if (opts.statusThrows === true) {
+        throw new Error('git status exploded')
+      }
       if (opts.statusFails === true) {
         return { code: 1, stdout: '', stderr: 'git status exploded' }
       }
@@ -1564,7 +1575,20 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
     if (command === 'herdr') {
       herdrCalls.push(`herdr ${args.join(' ')}`)
       if (args[1] === 'remove') {
+        if (opts.herdrRemoveFails === true) {
+          return { code: 1, stdout: '', stderr: 'herdr remove exploded' }
+        }
         return { code: 0, stdout: '', stderr: '' }
+      }
+      if (opts.worktreeListFails === true) {
+        return { code: 1, stdout: '', stderr: 'herdr worktree list exploded' }
+      }
+      if (opts.emptyWorktreeList === true) {
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({ result: { worktrees: [] } }),
+        }
       }
       return {
         code: 0,
@@ -1584,6 +1608,9 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
       }
     }
     if (command === 'git' && args[0] === 'worktree') {
+      if (opts.mainListFails === true) {
+        return { code: 1, stdout: '', stderr: 'git worktree list exploded' }
+      }
       return {
         code: 0,
         stderr: '',
@@ -1997,6 +2024,9 @@ test('cleanupFlowWorktree: live agent in the worktree workspace defers', async (
   assert.equal(summary.action, 'deferred')
   assert.match(summary.reason, /in-flight/)
   assert.match(summary.reason, /state: working/)
+  // PMR-PB3Z (3.2) reason audit: the blocker names its recovery action.
+  assert.match(summary.reason, /wait for it to finish or close its pane/)
+  assert.match(summary.reason, /next sweep retries/)
   assert.equal(
     herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
     false,
@@ -2124,6 +2154,8 @@ test('cleanupFlowWorktree: agentList failure defers fail-closed', async () => {
   )
   assert.equal(summary.action, 'deferred')
   assert.match(summary.reason, /agent list unavailable/)
+  // PMR-PB3Z (3.2) reason audit: the blocker names its recovery action.
+  assert.match(summary.reason, /next sweep retries/)
   assert.equal(
     herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
     false,
@@ -2133,6 +2165,132 @@ test('cleanupFlowWorktree: agentList failure defers fail-closed', async () => {
   assert.equal(input.annotateCalls.length, 1)
   assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
   assert.match(input.annotateCalls[0]?.body ?? '', /agent list unavailable/)
+})
+
+// AIDEV-NOTE: PMR-PB3Z (subtask 3.2) — reason-audit regression tests: each
+// remaining bound-engine deferral site names its exact blocker AND a
+// recovery action, and stays fail-closed (no removal, no branch delete, no
+// effect declaration). One test per previously unpinned site.
+test('cleanupFlowWorktree: herdr worktree list failure defers fail-closed with a recovery action (PMR-PB3Z 3.2)', async () => {
+  const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
+    worktreeListFails: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal')
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /herdr worktree list failed/)
+  assert.match(summary.reason, /herdr worktree list exploded/)
+  assert.match(summary.reason, /next sweep retries/)
+  assert.equal(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    false,
+  )
+  assert.equal(branchDeleteCalls.length, 0)
+  assert.equal(effects.declarations.length, 0)
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+})
+
+test('cleanupFlowWorktree: missing herdr record defers with the orphan re-resolution recovery (PMR-PB3Z 3.2)', async () => {
+  const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
+    emptyWorktreeList: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal')
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /no Herdr worktree found/)
+  assert.match(summary.reason, /re-resolves it automatically/)
+  assert.match(summary.reason, /inspect the worktree manually/)
+  assert.equal(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    false,
+  )
+  assert.equal(branchDeleteCalls.length, 0)
+  assert.equal(effects.declarations.length, 0)
+  assert.equal(input.annotateCalls.length, 1)
+})
+
+test('cleanupFlowWorktree: unresolvable main checkout defers fail-closed with a recovery action (PMR-PB3Z 3.2)', async () => {
+  const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
+    mainListFails: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal')
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /cannot resolve main checkout/)
+  assert.match(summary.reason, /git worktree list exploded/)
+  assert.match(summary.reason, /resolve the repository state manually/)
+  assert.match(summary.reason, /next sweep retries/)
+  assert.equal(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    false,
+  )
+  assert.equal(branchDeleteCalls.length, 0)
+  assert.equal(effects.declarations.length, 0)
+  assert.equal(input.annotateCalls.length, 1)
+})
+
+test('cleanupFlowWorktree: removal failure defers with the exact blocker and a recovery action (PMR-PB3Z 3.2)', async () => {
+  const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
+    mergeBaseOk: true,
+    herdrRemoveFails: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal')
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /worktree removal failed/)
+  assert.match(summary.reason, /inspect the worktree manually/)
+  assert.match(summary.reason, /next sweep retries/)
+  assert.ok(
+    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+    'the removal was attempted',
+  )
+  assert.equal(branchDeleteCalls.length, 0, 'branch kept on removal failure')
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+})
+
+test('cleanupFlowWorktree: unexpected cleanup error defers fail-closed with a recovery action (PMR-PB3Z 3.2)', async () => {
+  const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
+    statusThrows: true,
+  })
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal')
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.match(summary.reason, /cleanup error \(non-fatal\)/)
+  assert.match(summary.reason, /git status exploded/)
+  assert.match(summary.reason, /inspect the worktree manually/)
+  assert.match(summary.reason, /next sweep retries/)
+  assert.equal(herdrCalls.length, 0, 'no herdr probe after a thrown error')
+  assert.equal(branchDeleteCalls.length, 0)
+  assert.equal(effects.declarations.length, 0)
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
 })
 
 test('cleanupFlowWorktree: personal + merged-proof removes with the explicit flow ref', async () => {
