@@ -40,7 +40,7 @@ import {
   recordIntegrationReceipt,
 } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
-import type { Exec } from '../shared/diff-base.ts'
+import { EXEC_TIMEOUT_MARKER, type Exec } from '../shared/diff-base.ts'
 import {
   currentBranch,
   refIsAncestor,
@@ -512,14 +512,15 @@ export type MainAdvancementChecker = (
 // timeout the fetch leg (network) can hang the landing gate indefinitely on
 // a black-holed remote or a credential prompt (piped stdio cannot answer a
 // tty prompt). 60s covers dev-scale fetches; a timeout kill rejects into the
-// catch below and fails the gate closed.
+// catch below and fails the gate closed. Callers can override the 60s default
+// through Exec's timeoutMs for workload-specific operations.
 const FLOW_GIT_TIMEOUT_MS = 60_000
 
 const execAsFlowBase: Exec = async (cmd, args, options) => {
   try {
     const { stdout, stderr } = await execFileAsync(cmd, args, {
       cwd: options?.cwd,
-      timeout: FLOW_GIT_TIMEOUT_MS,
+      timeout: options?.timeoutMs ?? FLOW_GIT_TIMEOUT_MS,
     })
     return { stdout, stderr, code: 0 }
   } catch (error: unknown) {
@@ -531,8 +532,12 @@ const execAsFlowBase: Exec = async (cmd, args, options) => {
       message?: string
     }
     let stderr = err.stderr ?? ''
-    if (stderr.length === 0 && err.killed === true) {
-      stderr = 'git subprocess timed out'
+    if (err.killed === true && !stderr.includes(EXEC_TIMEOUT_MARKER)) {
+      if (stderr.length === 0) {
+        stderr = EXEC_TIMEOUT_MARKER
+      } else {
+        stderr = `${EXEC_TIMEOUT_MARKER}\n${stderr}`
+      }
     }
     if (stderr.length === 0) {
       stderr = err.message ?? ''

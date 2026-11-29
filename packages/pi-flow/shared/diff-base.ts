@@ -9,10 +9,14 @@ export interface ExecResult {
   code: number
 }
 
+// AIDEV-NOTE: timeoutMs is the optional per-call override for bounded process
+// runners; callers that omit it retain the runner's own default.
+export const EXEC_TIMEOUT_MARKER = 'git subprocess timed out'
+
 export type Exec = (
   cmd: string,
   args: string[],
-  options?: { cwd?: string },
+  options?: { cwd?: string; timeoutMs?: number },
 ) => Promise<ExecResult>
 
 export interface FlowRange {

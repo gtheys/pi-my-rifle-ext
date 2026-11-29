@@ -56,12 +56,13 @@ import {
   type IntegrationReceiptEvent,
   isIntegrationReceiptEvent,
 } from '../run-state.ts'
-import type { Exec } from '../shared/diff-base.ts'
+import { EXEC_TIMEOUT_MARKER, type Exec } from '../shared/diff-base.ts'
 import { currentBranch, refIsAncestor } from '../shared/flow-base.ts'
 import { isFullSha } from '../validate/gate-target.ts'
 import type { MainAdvancementChecker, SuiteRunner } from './land.ts'
 
 export const DEFAULT_INTEGRATION_BUDGET = 3
+const INTEGRATION_REBASE_TIMEOUT_MS = 10 * 60 * 1000
 
 // AIDEV-NOTE: PMR-5NZB 3.2 — every side effect is injected. recordReceipt is
 // the STRICT recorder (run-state.ts recordIntegrationReceipt): it THROWS on
@@ -735,8 +736,18 @@ export async function runIntegrationCycle(
     }
     const rebase = await deps.exec('git', ['rebase', baseBranch], {
       cwd: worktreePath,
+      timeoutMs: INTEGRATION_REBASE_TIMEOUT_MS,
     })
     if (rebase.code !== 0) {
+      // AIDEV-NOTE: a killed rebase can leave rebase state behind, but that
+      // state does not make the timeout a conflict. Classify the timeout
+      // before probing so recovery aborts the killed rebase before retrying.
+      if (rebase.stderr?.includes(EXEC_TIMEOUT_MARKER) === true) {
+        return {
+          kind: 'rebase-failed',
+          reason: `the integration rebase onto '${baseBranch}' timed out after 10 minutes in ${worktreePath}: ${(rebase.stderr ?? '').trim()}. Run git rebase --abort in the flow worktree to clear any rebase state left by the killed process, then re-call flow_land to retry the integration`,
+        }
+      }
       const mid = await probeMidRebase(deps.exec, worktreePath)
       if (mid === null) {
         return {

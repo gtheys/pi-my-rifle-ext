@@ -116,6 +116,7 @@ interface FakeState {
 interface Calls {
   execs: number
   rebase: number
+  rebaseTimeouts: Array<number | undefined>
   suites: number
   advancement: Array<{ mainRepo: string; branch: string }>
   declarations: Array<{ ref: string; fromHead: string }>
@@ -149,6 +150,7 @@ function makeHarness(
   const calls: Calls = {
     execs: 0,
     rebase: 0,
+    rebaseTimeouts: [],
     suites: 0,
     advancement: [],
     declarations: [],
@@ -189,6 +191,7 @@ function makeHarness(
     if (cmd === 'git' && args[0] === 'rebase') {
       const step = full.rebasePlan[calls.rebase] ?? { code: 0 }
       calls.rebase += 1
+      calls.rebaseTimeouts.push(options?.timeoutMs)
       if (step.code === 0 && step.advancesTo !== undefined) {
         full.head = step.advancesTo
       }
@@ -317,6 +320,29 @@ test('conflicted rebase pauses with resolution instructions and records nothing 
   assert.match(outcome.reason, /CONFLICT/)
   assert.equal(calls.receipts.length, 0, 'a paused rebase records no link')
   assert.equal(calls.suites, 0, 'a paused rebase runs no suite')
+})
+
+test('a timed-out rebase with leftover rebase state requires abort and retry, not conflict-continue guidance', async () => {
+  const { deps, calls } = makeHarness({
+    rebasePlan: [
+      {
+        code: 1,
+        stderr: 'git subprocess timed out',
+        conflicts: true,
+      },
+    ],
+  })
+  const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'rebase-failed') {
+    throw new Error(`expected rebase-failed, got ${outcome.kind}`)
+  }
+  assert.deepEqual(calls.rebaseTimeouts, [600_000])
+  assert.match(outcome.reason, /timed out/)
+  assert.match(outcome.reason, /git rebase --abort/)
+  assert.match(outcome.reason, /re-call flow_land/)
+  assert.doesNotMatch(outcome.reason, /git rebase --continue/)
+  assert.equal(calls.receipts.length, 0)
+  assert.equal(calls.suites, 0)
 })
 
 test('non-conflict rebase failure is an honest rebase-failed with stderr and no cleanup (PMR-5NZB 3.2)', async () => {
