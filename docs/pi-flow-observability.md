@@ -975,8 +975,11 @@ retry / blocker / worktree-sweep / run-start / `pi_flow_run_role_info` and the w
    are already on v2 (the 6.2–6.5 rebuild + 7.1 grep guard proved zero retired-name hits in them). For the boards the
    durable v2 state is the homelab provisioning file (`quadlets/grafana/provisioning/dashboards-piflow/<uid>.json`,
    §10); this repo's backups are refreshed read-only snapshots. If a board has drifted, re-`get` it and diff the live
-   state against both the backup and the homelab source. The alert backups stay `gcx resources`-managed (alerts are
-   never file-provisioned).
+   state against both the backup and the homelab source. Alert management is split: `piflow-retry-budget` and
+   `piflow-worktree-leak` stay `gcx resources`-managed, while `piflow-run-halted` and `piflow-waiting-on-human` are
+   file-provisioned from homelab `quadlets/grafana/provisioning/alerting/piflow.yaml`. That source still carries the
+   retired v1 expressions while live uses v2 — reconcile it to v2 before the next Grafana restart, or re-provisioning
+   can restore dead v1 queries.
 4. A pre-cutover stored Pushgateway group carries only v1 lines and has **no** v2 series to alert on. Reconcile's
    tombstone reads such a body as "already clean" and never re-posts it (§4) — re-push the run's group (a terminal
    `/flow-cost <aven-ref> --push`, or let the next run re-render) so it carries `pi_flow_state*`.
