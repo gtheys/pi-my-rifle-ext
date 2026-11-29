@@ -233,7 +233,9 @@ On-disk layout under `<agentDir>/pi-flow/`: `server.pid`, `server.log`,
 the code it loaded at startup — there is no hot-reload. The `/flow`-start probe
 only kills + respawns on a `SERVER_PROTOCOL_VERSION` mismatch, so ordinary
 changes to the daemon's closure (`server/`, `flow/liveness.ts`,
-`flow/reconcile.ts`, `flow/cost-rows.ts`, `run-state.ts`, `flow/push.ts`) need
+`flow/reconcile.ts`, the `flow/cost-rows*.ts` family (`cost-rows.ts` +
+`cost-rows-journal.ts`, `cost-rows-rows.ts`, `cost-rows-push.ts`),
+`run-state.ts`, `flow/push.ts`) need
 a manual restart to take effect (a stale daemon silently missed the whole
 PMR-8MQH liveness engine once — PMR-7B8M tracks a drift warning). Restarting
 mid-run is safe: the daemon only reads journals, writes projections, and
