@@ -368,6 +368,21 @@ export async function sweepMergedFlowWorktrees(
       continue
     }
     const prior = lastSweepDiagnosis(events)
+    // AIDEV-NOTE: PMR-PB3Z 3.1 — annotation dedupe: the last journaled
+    // diagnosis becomes priorOutcome for both cleanup engines, so an
+    // identical repeated non-terminal state writes no duplicate aven note
+    // (markers below stay per-sweep regardless). The flow-done inline path
+    // passes no prior and always annotates its first diagnosis.
+    let priorOutcome:
+      | { action: CleanupFlowWorktreeSummary['action']; reason: string }
+      | undefined
+    if (prior !== null) {
+      let priorReason = ''
+      if (prior.detail !== undefined) {
+        priorReason = prior.detail
+      }
+      priorOutcome = { action: prior.outcome, reason: priorReason }
+    }
     if (prior !== null && isTerminalSweepOutcome(prior.outcome)) {
       // AIDEV-NOTE: PMR-PB3Z 2.4 — the single terminal-skip exception: a
       // legacy gone-noop (exact old detail, written before the orphan
@@ -436,6 +451,7 @@ export async function sweepMergedFlowWorktrees(
           branch: binding.branch,
           cwd,
           annotate: deps.annotate,
+          priorOutcome,
         })
       } catch {
         continue
@@ -481,6 +497,7 @@ export async function sweepMergedFlowWorktrees(
         worktree: binding.worktree,
         cwd,
         annotate: deps.annotate,
+        priorOutcome,
       })
     } catch {
       continue

@@ -1633,6 +1633,14 @@ function makeCleanupInput(
     // Explicit binding ref override — defaults to matching `ref` so tests
     // only get the ref-mismatch invariant when they ask for it.
     worktreeRef: string
+    // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — priorOutcome drives the
+    // annotation-dedupe tests below (historical: written RED first, when
+    // production ignored the field; green since 3.1 wired the skip into
+    // annotateOutcome and the kept-all note).
+    priorOutcome: {
+      action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+      reason: string
+    }
   }>,
 ): {
   ref: string
@@ -1640,6 +1648,10 @@ function makeCleanupInput(
   worktree: FlowWorktree | undefined
   cwd: string
   annotate: (ref: string, body: string) => Promise<void>
+  priorOutcome?: {
+    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    reason: string
+  }
 } & { annotateCalls: Array<{ ref: string; body: string }> } {
   const annotateCalls: Array<{ ref: string; body: string }> = []
   const annotate = async (ref: string, body: string) => {
@@ -1659,6 +1671,7 @@ function makeCleanupInput(
     worktree,
     cwd: CLEANUP_MAIN_CWD,
     annotate,
+    priorOutcome: overrides?.priorOutcome,
     annotateCalls,
   }
 }
@@ -2347,4 +2360,141 @@ test('cleanupFlowWorktree: binding ref mismatch is a no-op with zero side-effect
   assert.equal(input.annotateCalls.length, 1)
   assert.match(input.annotateCalls[0]?.body ?? '', /cleanup noop/)
   assert.match(input.annotateCalls[0]?.body ?? '', /belongs to flow PMR-CLN/)
+})
+
+// --- PMR-PB3Z (subtask 3.1) — annotation dedupe ---
+//
+// AIDEV-NOTE: PMR-PB3Z (3.1) — these tests pin the annotation-dedupe seam:
+// cleanupFlowWorktree takes an optional priorOutcome {action, reason} (the
+// sweep's last journaled diagnosis) and annotateOutcome — plus the kept-all
+// note — skips the aven note when action AND reason are byte-identical to
+// the prior. Journal markers and the summary return are unaffected; dedupe
+// silences only the note. Historical note: the identical-prior tests were
+// written RED first (production ignored priorOutcome and re-annotated); the
+// changed-reason / changed-action / absent-prior tests passed even then and
+// now guard against over-dedupe.
+
+test('cleanupFlowWorktree: identical priorOutcome skips the deferred annotation (PMR-PB3Z 3.1)', async () => {
+  // First pass captures the byte-stable reason (identical fixture both runs).
+  const firstExec = makeCleanupExec({ dirty: ' M src/foo.ts\n' })
+  const first = makeCleanupInput('personal')
+  const firstSummary = await cleanupFlowWorktree(
+    { exec: firstExec.exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    first,
+  )
+  assert.equal(firstSummary.action, 'deferred')
+  assert.equal(first.annotateCalls.length, 1)
+
+  // Identical prior state — the sweep already wrote this exact note; the
+  // quiet retry must not re-annotate, while the outcome stays unchanged.
+  const { exec } = makeCleanupExec({ dirty: ' M src/foo.ts\n' })
+  const input = makeCleanupInput('personal', {
+    priorOutcome: { action: firstSummary.action, reason: firstSummary.reason },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    input,
+  )
+  assert.equal(
+    summary.action,
+    'deferred',
+    'dedupe silences only the note, never the outcome',
+  )
+  assert.equal(summary.reason, firstSummary.reason)
+  assert.equal(
+    input.annotateCalls.length,
+    0,
+    'byte-identical priorOutcome must suppress the duplicate aven note',
+  )
+})
+
+test('cleanupFlowWorktree: changed priorOutcome reason still annotates', async () => {
+  const { exec } = makeCleanupExec({ dirty: ' M src/foo.ts\n' })
+  const input = makeCleanupInput('personal', {
+    priorOutcome: {
+      action: 'deferred',
+      reason:
+        'worktree /tmp/herdr-wt/feat-x is dirty (a stale prior reason from an earlier state)',
+    },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+})
+
+test('cleanupFlowWorktree: changed priorOutcome action still annotates', async () => {
+  // Capture the real reason, then present it under a DIFFERENT prior action
+  // — the dedupe key is action+reason, so this must annotate.
+  const firstExec = makeCleanupExec({ dirty: ' M src/foo.ts\n' })
+  const first = makeCleanupInput('personal')
+  const firstSummary = await cleanupFlowWorktree(
+    { exec: firstExec.exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    first,
+  )
+  assert.equal(firstSummary.action, 'deferred')
+
+  const { exec } = makeCleanupExec({ dirty: ' M src/foo.ts\n' })
+  const input = makeCleanupInput('personal', {
+    priorOutcome: { action: 'kept-all', reason: firstSummary.reason },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+})
+
+test('cleanupFlowWorktree: absent priorOutcome always annotates the first diagnosis', async () => {
+  const { exec } = makeCleanupExec({ dirty: ' M src/foo.ts\n' })
+  const input = makeCleanupInput('personal')
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    input,
+  )
+  assert.equal(summary.action, 'deferred')
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
+})
+
+test('cleanupFlowWorktree: identical priorOutcome skips the kept-all annotation (PMR-PB3Z 3.1)', async () => {
+  // The kept-all note is written outside annotateOutcome; the dedupe must
+  // route it through the same action+reason comparison.
+  const firstExec = makeCleanupExec({ mergeBaseOk: false })
+  const first = makeCleanupInput('personal')
+  const firstSummary = await cleanupFlowWorktree(
+    { exec: firstExec.exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    first,
+  )
+  assert.equal(firstSummary.action, 'kept-all')
+  assert.equal(first.annotateCalls.length, 1)
+
+  const { exec } = makeCleanupExec({ mergeBaseOk: false })
+  const input = makeCleanupInput('personal', {
+    priorOutcome: { action: firstSummary.action, reason: firstSummary.reason },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec } as unknown as ExtensionAPI,
+    makeFakeEffects(true),
+    input,
+  )
+  assert.equal(summary.action, 'kept-all')
+  assert.equal(summary.reason, firstSummary.reason)
+  assert.equal(
+    input.annotateCalls.length,
+    0,
+    'identical kept-all state must not re-annotate the kept note',
+  )
 })

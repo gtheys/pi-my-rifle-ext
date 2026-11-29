@@ -213,6 +213,12 @@ function makeInput(
   overrides?: Partial<{
     branch: string | null
     annotate: (ref: string, body: string) => Promise<void>
+    // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — priorOutcome drives the orphan
+    // annotation-dedupe tests at the bottom of this file.
+    priorOutcome: {
+      action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+      reason: string
+    }
   }>,
 ): {
   ref: string
@@ -221,6 +227,10 @@ function makeInput(
   branch: string | null
   cwd: string
   annotate: (ref: string, body: string) => Promise<void>
+  priorOutcome?: {
+    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    reason: string
+  }
 } {
   let branch: string | null = ORPHAN_BRANCH
   if (overrides !== undefined && 'branch' in overrides) {
@@ -233,6 +243,7 @@ function makeInput(
     branch,
     cwd: fixture.repo,
     annotate: overrides?.annotate ?? (async () => {}),
+    priorOutcome: overrides?.priorOutcome,
   }
 }
 
@@ -661,5 +672,141 @@ test('cleanupOrphanedWorktree: a failing git worktree remove defers with the exa
       '',
       'branch kept after failed removal',
     )
+  })
+})
+
+// --- PMR-PB3Z (subtask 3.1) — orphan annotation dedupe ---
+//
+// AIDEV-NOTE: PMR-PB3Z (3.1) — the orphan engine shares the dedupe seam
+// with cleanupFlowWorktree: an outcome byte-identical to
+// input.priorOutcome (action AND reason) was already noted by an earlier
+// sweep, so the quiet retry skips the aven note while the summary stays
+// unchanged. The orphan kept-all note goes through annotateOutcome (unlike
+// the bound engine's separate kept-all write), so one seam covers every
+// outcome here.
+
+test('cleanupOrphanedWorktree: identical priorOutcome skips the deferred annotation (PMR-PB3Z 3.1)', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-dedupe-')
+    writeFileSync(path.join(fixture.wtPath, 'scratch.txt'), 'user work\n')
+
+    // First pass captures the byte-stable reason (identical fixture state).
+    const firstExec = makeOrphanExec({ agents: [] })
+    const firstAnnotateCalls: string[] = []
+    const firstSummary = await cleanupOrphanedWorktree(
+      { exec: firstExec.exec } as unknown as ExtensionAPI,
+      makeFakeEffects(true),
+      makeInput(fixture, {
+        annotate: async (_ref, body) => {
+          firstAnnotateCalls.push(body)
+        },
+      }),
+    )
+    assert.equal(firstSummary.action, 'deferred')
+    assert.equal(firstAnnotateCalls.length, 1)
+
+    // Identical prior state — the sweep already wrote this exact note; the
+    // quiet retry must not re-annotate, while the outcome stays unchanged.
+    const { exec } = makeOrphanExec({ agents: [] })
+    const annotateCalls: string[] = []
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      makeFakeEffects(true),
+      makeInput(fixture, {
+        annotate: async (_ref, body) => {
+          annotateCalls.push(body)
+        },
+        priorOutcome: {
+          action: firstSummary.action,
+          reason: firstSummary.reason,
+        },
+      }),
+    )
+    assert.equal(
+      summary.action,
+      'deferred',
+      'dedupe silences only the note, never the outcome',
+    )
+    assert.equal(summary.reason, firstSummary.reason)
+    assert.equal(
+      annotateCalls.length,
+      0,
+      'byte-identical priorOutcome must suppress the duplicate aven note',
+    )
+    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
+  })
+})
+
+test('cleanupOrphanedWorktree: changed priorOutcome reason still annotates', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-dedupe-chg-')
+    writeFileSync(path.join(fixture.wtPath, 'scratch.txt'), 'user work\n')
+
+    const { exec } = makeOrphanExec({ agents: [] })
+    const annotateCalls: string[] = []
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      makeFakeEffects(true),
+      makeInput(fixture, {
+        annotate: async (_ref, body) => {
+          annotateCalls.push(body)
+        },
+        priorOutcome: {
+          action: 'deferred',
+          reason:
+            'orphan worktree /somewhere/else is dirty (a stale prior reason from an earlier state)',
+        },
+      }),
+    )
+    assert.equal(summary.action, 'deferred')
+    assert.equal(annotateCalls.length, 1)
+    assert.match(annotateCalls[0] ?? '', /cleanup deferred/)
+  })
+})
+
+test('cleanupOrphanedWorktree: identical priorOutcome skips the kept-all annotation (PMR-PB3Z 3.1)', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-dedupe-ka-')
+    // A commit that never reached main — merged proof must fail.
+    commit(fixture.wtPath, 'b.txt', 'unmerged feature work')
+
+    // First pass captures the byte-stable kept-all reason.
+    const firstExec = makeOrphanExec({ agents: [] })
+    const firstAnnotateCalls: string[] = []
+    const firstSummary = await cleanupOrphanedWorktree(
+      { exec: firstExec.exec } as unknown as ExtensionAPI,
+      makeFakeEffects(true),
+      makeInput(fixture, {
+        annotate: async (_ref, body) => {
+          firstAnnotateCalls.push(body)
+        },
+      }),
+    )
+    assert.equal(firstSummary.action, 'kept-all')
+    assert.equal(firstAnnotateCalls.length, 1)
+
+    const { exec } = makeOrphanExec({ agents: [] })
+    const annotateCalls: string[] = []
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      makeFakeEffects(true),
+      makeInput(fixture, {
+        annotate: async (_ref, body) => {
+          annotateCalls.push(body)
+        },
+        priorOutcome: {
+          action: firstSummary.action,
+          reason: firstSummary.reason,
+        },
+      }),
+    )
+    assert.equal(summary.action, 'kept-all')
+    assert.equal(summary.reason, firstSummary.reason)
+    assert.equal(
+      annotateCalls.length,
+      0,
+      'identical kept-all state must not re-annotate the kept note',
+    )
+    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
   })
 })

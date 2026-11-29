@@ -662,6 +662,11 @@ interface SweepHarnessOptions {
   refs: RefFixture[]
   sessionGitRoot?: string | null
   dirtyPaths?: string[]
+  // AIDEV-NOTE: PMR-PB3Z (3.1) — LIVE dirty-state map keyed by worktree cwd,
+  // consulted at every `git status` call so a test can change the reported
+  // dirt (or clear it) BETWEEN sweep runs of the same harness. Values are
+  // full porcelain stdout strings, so a reason change is just a new value.
+  dirtyStatusByCwd?: Map<string, string>
   mergeBaseOk?: boolean
   agents?: unknown[]
   emptyHerdr?: boolean
@@ -815,6 +820,12 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
     const cwd = execOptions?.cwd
     calls.push({ command, args: args.join(' '), cwd })
     if (command === 'git' && args[0] === 'status') {
+      if (cwd !== undefined) {
+        const liveDirty = options.dirtyStatusByCwd?.get(cwd)
+        if (liveDirty !== undefined && liveDirty !== '') {
+          return { code: 0, stdout: liveDirty, stderr: '' }
+        }
+      }
       if (cwd !== undefined && dirtyPaths.includes(cwd)) {
         return { code: 0, stdout: ' M src/dirty.ts\n', stderr: '' }
       }
@@ -1768,6 +1779,90 @@ test('resolveDoneWorktree: aven failure (no fixture) never throws, returns undef
       'PMR-RDW3-NO-FIXTURE',
     )
     assert.equal(resolved, undefined)
+  })
+})
+
+// AIDEV-NOTE: PMR-PB3Z (3.1) — annotation dedupe end-to-end: the sweep
+// passes the last journaled diagnosis (lastSweepDiagnosis) as priorOutcome
+// into cleanupFlowWorktree, so an identical repeated deferral writes ONE
+// aven note while markers and cleanup retries continue per sweep; a changed
+// reason writes a second note; a cleared blocker finishes automatically
+// with the removal note and a terminal marker that later sweeps skip before
+// any aven exec. The live dirtyStatusByCwd map flips the reported dirt
+// between runs of ONE harness.
+test('sweep scenario 20: identical deferrals annotate once, changed state re-annotates, cleared blocker removes (PMR-PB3Z 3.1)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const ref = 'PMR-SWO7'
+    const dirtyStatusByCwd = new Map<string, string>()
+    const fx = makeSweepHarness({
+      refs: [defaultRef(ref)],
+      dirtyStatusByCwd,
+      mergeBaseOk: true,
+    })
+    const wtPath = fx.wtPathFor(ref)
+    const statusProbes = () =>
+      fx.calls.filter(
+        (c) =>
+          c.command === 'git' &&
+          c.args === 'status --porcelain -uall' &&
+          c.cwd === wtPath,
+      ).length
+
+    // Run 1 — first diagnosis: one note, one marker.
+    dirtyStatusByCwd.set(wtPath, ' M src/dirty.ts\n')
+    await fx.run()
+    assert.equal(fx.annotations.length, 1)
+    assert.match(fx.annotations[0]?.body ?? '', /cleanup deferred/)
+    assert.equal(fx.markersFor(ref).length, 1)
+    const statusAfterRun1 = statusProbes()
+
+    // Run 2 — identical state: quiet (no duplicate note), but the marker is
+    // still journaled and the cleanup retry still re-ran its status probe.
+    await fx.run()
+    assert.equal(
+      fx.annotations.length,
+      1,
+      'byte-identical state must not write a duplicate aven note',
+    )
+    assert.equal(
+      fx.markersFor(ref).length,
+      2,
+      'journal markers stay per-sweep regardless of note dedupe',
+    )
+    assert.ok(
+      statusProbes() > statusAfterRun1,
+      'the quiet retry still re-attempts cleanup',
+    )
+
+    // Run 3 — changed dirt (2 tracked changes): new reason, second note.
+    dirtyStatusByCwd.set(wtPath, ' M src/dirty.ts\n M src/other.ts\n')
+    await fx.run()
+    assert.equal(fx.annotations.length, 2, 'a changed reason writes a new note')
+    assert.match(fx.annotations[1]?.body ?? '', /cleanup deferred/)
+    assert.equal(fx.markersFor(ref).length, 3)
+
+    // Run 4 — blocker cleared: automatic finish with the removal note and a
+    // terminal removed marker.
+    dirtyStatusByCwd.delete(wtPath)
+    await fx.run()
+    assert.equal(
+      fx.annotations.length,
+      3,
+      'the cleared blocker writes the removal note',
+    )
+    assert.match(fx.annotations[2]?.body ?? '', /removed/)
+    const markers = fx.markersFor(ref)
+    assert.equal(markers[markers.length - 1]?.outcome, 'removed')
+    assert.ok(
+      fx.herdrRemoves.some((c) => c.includes(fx.workspaceFor(ref))),
+      'the bound worktree was removed once the blocker cleared',
+    )
+
+    // Run 5 — terminal marker: skip before any aven exec, no new note.
+    await fx.run()
+    assert.equal(fx.annotations.length, 3, 'terminal ref stays quiet')
+    assert.equal(fx.markersFor(ref).length, 4, 'no marker appended on skip')
+    assert.deepEqual(fx.avenRefs(), [], 'zero aven execs on re-run')
   })
 })
 

@@ -767,6 +767,14 @@ export type CleanupFlowWorktreeInput = {
   // branch; undefined (process cwd) on the loop done path.
   cwd: string | undefined
   annotate?: (ref: string, body: string) => Promise<void>
+  // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — the sweep passes the last journaled
+  // diagnosis (lastSweepDiagnosis, worktree/sweep.ts) as priorOutcome so an
+  // identical repeated state writes no duplicate aven note; the /flow done
+  // inline path passes no prior and always annotates its first diagnosis.
+  priorOutcome?: {
+    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    reason: string
+  }
 }
 
 export type CleanupFlowWorktreeSummary = {
@@ -782,15 +790,29 @@ export async function cleanupFlowWorktree(
   // AIDEV-NOTE (PMR-W6C4): every non-removed outcome is made human-visible
   // via a best-effort annotation naming the path and reason — otherwise a
   // superseded stale worktree is kept with no trace at all, undermining the
-  // no-lingering-worktrees goal. The ONE exception is the trivial
-  // 'no flow worktree bound' noop: nothing exists, and annotating every
-  // worktree-less flow done would spam the ticket.
+  // no-lingering-worktrees goal. Two exceptions: (1) the trivial 'no flow
+  // worktree bound' noop — nothing exists, and annotating every
+  // worktree-less flow done would spam the ticket; (2) PMR-PB3Z (3.1)
+  // dedupe — an outcome byte-identical to input.priorOutcome (action AND
+  // reason) was already noted by an earlier sweep, so the quiet retry skips
+  // the note while the summary/marker stay unchanged (once per identical
+  // state; a changed reason or action annotates again).
+  const isDuplicatePrior = (
+    action: CleanupFlowWorktreeSummary['action'],
+    reason: string,
+  ): boolean => {
+    const prior = input.priorOutcome
+    if (prior === undefined) {
+      return false
+    }
+    return prior.action === action && prior.reason === reason
+  }
   const annotateOutcome = async (
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
     pathForNote: string | undefined,
   ): Promise<CleanupFlowWorktreeSummary> => {
-    if (input.annotate) {
+    if (input.annotate && !isDuplicatePrior(action, reason)) {
       try {
         const pathText = pathForNote ?? 'unknown path'
         await input.annotate(
@@ -986,7 +1008,11 @@ export async function cleanupFlowWorktree(
       if (reviewedAt !== '') {
         note = `${note} — merged-proof/PR state unproven, reviewed-at: ${reviewedAt}`
       }
-      if (input.annotate) {
+      // AIDEV-NOTE: PMR-PB3Z (3.1) — the kept-all note is written outside
+      // annotateOutcome, so it applies the same dedupe comparison itself
+      // (prior action+reason vs 'kept-all'+decision.reason); note text and
+      // reviewed-at behavior are unchanged whenever the note is written.
+      if (input.annotate && !isDuplicatePrior('kept-all', decision.reason)) {
         try {
           await input.annotate(input.ref, note)
         } catch {

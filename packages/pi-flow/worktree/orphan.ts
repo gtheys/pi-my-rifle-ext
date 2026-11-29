@@ -53,6 +53,13 @@ export type OrphanCleanupInput = {
   branch: string | null
   cwd: string | undefined
   annotate?: (ref: string, body: string) => Promise<void>
+  // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — same dedupe seam as
+  // CleanupFlowWorktreeInput: the sweep passes the last journaled diagnosis
+  // so an identical repeated orphan state writes no duplicate aven note.
+  priorOutcome?: {
+    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    reason: string
+  }
 }
 
 export async function cleanupOrphanedWorktree(
@@ -64,11 +71,27 @@ export async function cleanupOrphanedWorktree(
   // AIDEV-NOTE (PMR-W6C4, mirrored from cleanupFlowWorktree): every
   // non-removed outcome is made human-visible via a best-effort annotation
   // naming the path and reason — an orphan deferral must never be silent.
+  // PMR-PB3Z (3.1) dedupe exception (mirrored too): an outcome
+  // byte-identical to input.priorOutcome (action AND reason) was already
+  // noted by an earlier sweep, so the quiet retry skips the note while the
+  // summary/marker stay unchanged. Unlike the bound engine, the orphan
+  // kept-all note already goes through annotateOutcome, so this one seam
+  // covers every outcome.
+  const isDuplicatePrior = (
+    action: CleanupFlowWorktreeSummary['action'],
+    reason: string,
+  ): boolean => {
+    const prior = input.priorOutcome
+    if (prior === undefined) {
+      return false
+    }
+    return prior.action === action && prior.reason === reason
+  }
   const annotateOutcome = async (
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
   ): Promise<CleanupFlowWorktreeSummary> => {
-    if (input.annotate) {
+    if (input.annotate && !isDuplicatePrior(action, reason)) {
       try {
         await input.annotate(
           input.ref,
