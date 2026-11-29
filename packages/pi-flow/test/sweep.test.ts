@@ -222,6 +222,7 @@ test('worktree-sweep round-trip: readRunEvents and projection keep it', async ()
 
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -556,6 +557,13 @@ interface RefFixture {
   gitRoot?: string
   showBody?: string[] | null
   seedEvents?: FlowRunEvent[]
+  // AIDEV-NOTE: PMR-PB3Z (1.3) — real-fs residue fixture: the harness writes
+  // `.pi/plans/<ref>/plan.md` into the wt dir AND a twin into options.mainDir
+  // ('identical' = byte-equal mirror, 'changed' = wt copy diverged). The fake
+  // `git status --porcelain -uall` reports the wt file while it exists on
+  // disk, so the residue removal + re-status in cleanup Step 2 is exercised
+  // against real bytes.
+  residue?: 'identical' | 'changed'
 }
 
 interface CapturedDeclarationShape {
@@ -591,6 +599,10 @@ interface SweepHarnessOptions {
   agents?: unknown[]
   emptyHerdr?: boolean
   failAppend?: boolean
+  // Real temp dir standing in for the main checkout: the fake
+  // `git worktree list` returns it instead of SWEEP_MAIN_CWD and residue
+  // twins are written under it. Required when any ref has a residue fixture.
+  mainDir?: string
 }
 
 function sweepShowBody(ref: string, wtPath: string, branch: string): string[] {
@@ -606,6 +618,7 @@ function sweepShowBody(ref: string, wtPath: string, branch: string): string[] {
 
 function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
   const sessionGitRoot = options.sessionGitRoot ?? SWEEP_GIT_ROOT
+  const mainDir = options.mainDir ?? SWEEP_MAIN_CWD
   const calls: Array<{
     command: string
     args: string
@@ -620,6 +633,7 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
   const branchByRef = new Map<string, string>()
   const wtPathByRef = new Map<string, string>()
   const wsByRef = new Map<string, string>()
+  const residueRelByWtPath = new Map<string, string>()
 
   const worktrees: unknown[] = []
   if (options.emptyHerdr !== true) {
@@ -631,6 +645,32 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
       branchByRef.set(fixture.ref, branch)
       wtPathByRef.set(fixture.ref, wtPath)
       wsByRef.set(fixture.ref, wsId)
+      if (fixture.residue !== undefined) {
+        if (options.mainDir === undefined) {
+          throw new Error(
+            `residue fixture for ${fixture.ref} requires options.mainDir`,
+          )
+        }
+        const residueRel = `.pi/plans/${fixture.ref.toLowerCase()}/plan.md`
+        const mirrorContent = `plan mirror for ${fixture.ref}\n`
+        let wtContent = mirrorContent
+        if (fixture.residue === 'changed') {
+          wtContent = `${mirrorContent}edited in worktree\n`
+        }
+        mkdirSync(
+          path.join(wtPath, '.pi', 'plans', fixture.ref.toLowerCase()),
+          {
+            recursive: true,
+          },
+        )
+        writeFileSync(path.join(wtPath, residueRel), wtContent)
+        mkdirSync(
+          path.join(mainDir, '.pi', 'plans', fixture.ref.toLowerCase()),
+          { recursive: true },
+        )
+        writeFileSync(path.join(mainDir, residueRel), mirrorContent)
+        residueRelByWtPath.set(wtPath, residueRel)
+      }
       worktrees.push({
         path: wtPath,
         branch,
@@ -697,6 +737,17 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
       if (cwd !== undefined && dirtyPaths.includes(cwd)) {
         return { code: 0, stdout: ' M src/dirty.ts\n', stderr: '' }
       }
+      // Residue fixtures report the untracked mirror only while the file
+      // exists on disk, so the post-removal re-status observes a clean tree.
+      if (cwd !== undefined) {
+        const residueRel = residueRelByWtPath.get(cwd)
+        if (
+          residueRel !== undefined &&
+          existsSync(path.join(cwd, residueRel))
+        ) {
+          return { code: 0, stdout: `?? ${residueRel}\n`, stderr: '' }
+        }
+      }
       return { code: 0, stdout: '', stderr: '' }
     }
     if (command === 'herdr' && args[1] === 'agent') {
@@ -721,7 +772,7 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
       return {
         code: 0,
         stderr: '',
-        stdout: `worktree ${SWEEP_MAIN_CWD}\nbranch refs/heads/main\n`,
+        stdout: `worktree ${mainDir}\nbranch refs/heads/main\n`,
       }
     }
     if (command === 'git' && args[0] === 'merge-base') {
@@ -1063,6 +1114,97 @@ test('sweep scenario 10: deterministic ref order; mid-flight ref with a bound no
       0,
       'mid-flight ref not annotated',
     )
+  })
+})
+
+test('sweep scenario 11: residue-only dirt on a done+merged worktree is removed in one sweep (PMR-PB3Z 1.3)', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const mainDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-sweep-main-'))
+    try {
+      const fx = makeSweepHarness({
+        refs: [{ ref: 'PMR-SWR1', labels: DONE_LABELS, residue: 'identical' }],
+        mergeBaseOk: true,
+        mainDir,
+      })
+      await fx.run()
+      const ref = 'PMR-SWR1'
+      const ws = fx.workspaceFor(ref)
+      assert.ok(
+        fx.herdrRemoves.includes(`worktree remove --workspace ${ws}`),
+        'residue-only worktree removed via herdr',
+      )
+      assert.equal(fx.branchDeletes.length, 1, 'merged branch deleted')
+      const markers = fx.markersFor(ref)
+      assert.equal(markers.length, 1)
+      assert.equal(markers[0].outcome, 'removed')
+      assert.equal(fx.annotations.length, 1)
+      assert.match(fx.annotations[0].body, /worktree removed/)
+      // The residue file was deleted from the worktree; the main checkout's
+      // mirror is byte-identical before/after.
+      const residueRel = path.join('.pi', 'plans', 'pmr-swr1', 'plan.md')
+      assert.equal(
+        existsSync(path.join(fx.wtPathFor(ref), residueRel)),
+        false,
+        'residue file removed from the worktree',
+      )
+      assert.equal(
+        readFileSync(path.join(mainDir, residueRel), 'utf8'),
+        'plan mirror for PMR-SWR1\n',
+        'main checkout mirror untouched',
+      )
+      // Terminal: a second sweep never re-enters aven or appends a marker.
+      await fx.run()
+      assert.equal(fx.markersFor(ref).length, 1)
+      assert.deepEqual(
+        fx.avenRefs(),
+        [],
+        'terminal removed marker: zero aven execs on re-run',
+      )
+    } finally {
+      rmSync(mainDir, { recursive: true, force: true })
+    }
+  })
+})
+
+test('sweep scenario 12: changed residue defers, preserves files, and stays non-terminal across runs', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const mainDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-sweep-main-'))
+    try {
+      const fx = makeSweepHarness({
+        refs: [{ ref: 'PMR-SWR2', labels: DONE_LABELS, residue: 'changed' }],
+        mergeBaseOk: true,
+        mainDir,
+      })
+      await fx.run()
+      const ref = 'PMR-SWR2'
+      const residueRel = path.join('.pi', 'plans', 'pmr-swr2', 'plan.md')
+      const wtResidue = path.join(fx.wtPathFor(ref), residueRel)
+      assert.equal(fx.herdrRemoves.length, 0, 'changed residue not removed')
+      assert.equal(fx.branchDeletes.length, 0, 'branch kept')
+      let markers = fx.markersFor(ref)
+      assert.equal(markers.length, 1)
+      assert.equal(markers[0].outcome, 'deferred')
+      assert.match(markers[0].detail ?? '', /dirty/)
+      assert.match(markers[0].detail ?? '', /residue differs/)
+      assert.equal(
+        readFileSync(wtResidue, 'utf8'),
+        'plan mirror for PMR-SWR2\nedited in worktree\n',
+        'changed residue preserved on disk',
+      )
+
+      await fx.run()
+      markers = fx.markersFor(ref)
+      assert.equal(
+        markers.length,
+        2,
+        'deferred marker is non-terminal: second sweep retries',
+      )
+      assert.equal(markers[1].outcome, 'deferred')
+      assert.equal(fx.herdrRemoves.length, 0)
+      assert.ok(existsSync(wtResidue), 'residue file preserved across runs')
+    } finally {
+      rmSync(mainDir, { recursive: true, force: true })
+    }
   })
 })
 
