@@ -19,6 +19,7 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { readAvenLabels } from '../aven/client.ts'
 import { loadConfigWithOrigins } from '../config.ts'
+import { approvalLineage } from '../flow/approval-lineage.ts'
 import {
   type HealResult,
   healFlowBinding,
@@ -31,7 +32,11 @@ import {
   createEffectJournal,
   createReceiptJournal,
   type EffectJournal,
+  type FlowRunEvent,
+  type IntegrationReceiptEvent,
+  isIntegrationReceiptEvent,
   type ReceiptJournal,
+  readRunEvents,
 } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
 import type { Exec } from '../shared/diff-base.ts'
@@ -41,6 +46,7 @@ import {
   resolveBaseSha,
   resolveMergeBase,
 } from '../shared/flow-base.ts'
+import { isFullSha } from '../validate/gate-target.ts'
 import { toolResult } from './result.ts'
 import { productionReviewDeps } from './review-deps.ts'
 
@@ -182,12 +188,13 @@ function mergeOkNote(command: string): string {
 // code_review pins the RESOLVED review worktree HEAD it saw at pass time
 // (the same resolveHead result its durable receipt pins), and an
 // unresolvable HEAD sets NO marker at all (fail-closed). The flow_land
-// CHECK below still adopts on ref match only — the head-checked
-// three-route gate is PMR-5NZB 2.4.
-// AIDEV-NOTE: PMR-R5VB — the marker now has a durable aven-backed
-// alternative: flow_land also accepts a durable 'pass' gate answer for the
-// ref (human-only, via /flow answer <ref> pass), read through the injected
-// readReviewAnswer dep — so the gate can pass cross-session.
+// CHECK (resolveMergeMainHumanGate, PMR-5NZB 2.4) adopts the marker only
+// when its headSha equals the CURRENT HEAD.
+// AIDEV-NOTE: PMR-5NZB 2.4 — the durable alternative is now a head-pinned
+// code_review RECEIPT (tool-written, or stamped at answer time by the
+// human-only /flow answer <ref> pass — PMR-5NZB 2.3); the head-UNPINNED
+// readReviewAnswer adoption route (PMR-R5VB) is REMOVED. The head-checked
+// three-route gate lives in resolveMergeMainHumanGate below.
 // PMR-HYZA: route=merge-main NEVER sets `authorized` — the personal landing
 // is a LOCAL ff-only merge into main in the main checkout, so a git push
 // stays blocked even after flow_land returns ok. Only route=pr (work mode)
@@ -220,13 +227,39 @@ export interface SuiteRun {
 
 export type SuiteRunner = (cwd: string) => Promise<SuiteRun>
 
-// AIDEV-NOTE: PMR-R5VB — durable human-decision read for the merge-main
-// review gate. Injected (production: readGateAnswer(ref, 'review')) so
-// land.ts stays aven-import-free beyond types. Fail-closed by contract:
-// any read failure returns null, which can never fabricate a pass.
-export type ReviewAnswerReader = (
-  ref: string,
-) => Promise<'pass' | 'fail' | null>
+// AIDEV-NOTE: PMR-5NZB 2.4 — run-journal read for the lineage route of the
+// merge-main human gate. Injected (production: readRunEvents on the agent
+// dir) so tests never touch the real journal. FAIL-CLOSED by contract:
+// null means the journal is missing or unreadable, which refuses — a
+// missing journal is never a silent pass (ISC-A-5).
+export type RunEventsReader = (ref: string) => Promise<FlowRunEvent[] | null>
+
+function defaultReadRunEvents(ref: string): Promise<FlowRunEvent[] | null> {
+  return readRunEvents(getAgentDir(), ref)
+}
+
+// AIDEV-NOTE: PMR-5NZB 2.4 — ancestry probe for continuation-eligibility
+// (git merge-base --is-ancestor semantics: equality counts). Injected so
+// tests never run real git; null means the probe failed, which is NEVER
+// continuation-eligible (fail-closed).
+export type AncestorProbe = (
+  ancestor: string,
+  descendant: string,
+) => Promise<boolean | null>
+
+async function defaultIsAncestor(
+  ancestor: string,
+  descendant: string,
+): Promise<boolean | null> {
+  const result = await refIsAncestor(
+    execAsFlowBase,
+    landingSuiteCwd(),
+    ancestor,
+    descendant,
+  )
+  if (!result.ok) return null
+  return result.value
+}
 
 export const DEFAULT_LAND_TEST_COMMAND = ['bun', 'run', 'test'] as const
 
@@ -619,6 +652,158 @@ export async function defaultResolveLandingBranch(): Promise<string | null> {
   }
 }
 
+// AIDEV-NOTE: PMR-5NZB 2.4 — the merge-main human gate: EXACTLY three
+// adoption routes, each tying the human's pass to the exact current HEAD or
+// to a lineage chain rooted at a passed HEAD (ISC-8/12):
+//   1. in-session marker {ref, headSha} — valid only when headSha equals the
+//      current resolveHead() (a moved HEAD falls through to routes 2/3);
+//   2. durable code_review receipt with exact headSha equality (written by
+//      the code_review tool OR stamped at answer time by the human-only
+//      /flow answer <ref> pass — same receipt shape, PMR-5NZB 2.3);
+//   3. approvalLineage over the run journal: the current HEAD descends from
+//      a code_review-passed root through sanctioned, suite-green integration
+//      links.
+// The head-UNPINNED /flow answer adoption route (PMR-R5VB readReviewAnswer)
+// is REMOVED (D5). A route-3 miss that is continuation-eligible yields the
+// typed provisional 'continuation' outcome — the merge-main continuity step
+// (PMR-5NZB 3.4) finishes or refuses it; every other miss refuses, naming
+// all legitimate routes and the rogue-rebase recovery.
+
+export type MergeMainHumanGate =
+  | { kind: 'passed'; note: string }
+  | { kind: 'continuation' }
+  | { kind: 'refused'; reason: string }
+
+export interface MergeMainHumanGateDeps {
+  marker: { ref: string; headSha: string } | null
+  resolveHead: () => Promise<string | null>
+  hasPassReceipt: (ref: string, head: string) => Promise<boolean>
+  readEvents: RunEventsReader
+  isAncestor: AncestorProbe
+}
+
+// AIDEV-NOTE: PMR-5NZB 2.4 — heads of the code_review PASS receipts for the
+// ref, oldest-first (journal order). Fail-closed field checks:
+// readRunEvents casts JSON.parse output, so a hand-edited/forged line must
+// not fabricate a pass root — only status 'ok' receipts whose headSha is a
+// full lowercase 40-hex SHA (isFullSha, the same guard the integration-link
+// validator uses) count. A non-ok or malformed-SHA line is not a pass and
+// can never root a lineage.
+function codeReviewPassHeads(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): string[] {
+  const heads: string[] = []
+  for (const event of events) {
+    if (event.kind !== 'command-receipt') continue
+    if (event.ref !== ref) continue
+    if (event.command !== 'code_review') continue
+    if (event.target !== ref) continue
+    if (event.status !== 'ok') continue
+    if (typeof event.headSha !== 'string' || !isFullSha(event.headSha)) {
+      continue
+    }
+    heads.push(event.headSha)
+  }
+  return heads
+}
+
+// AIDEV-NOTE: PMR-5NZB 2.4 — continuation-eligibility (interim, D6/D8): the
+// LATEST integration link for the ref is red (suiteOk:false) AND its toHead
+// is an ancestor of (or equal to) the current HEAD — the chain is open, so
+// the HEAD may be the sanctioned post-red-fix continuation. The other open
+// arm — a declared rebase-flow effect without a green link — lands with the
+// rebase-flow effect kind in PMR-5NZB 3.1; until then nothing writes
+// integration receipts in production, so this path is exercised by tests
+// only. A failed ancestor probe (null) is NEVER eligible — fail-closed. A
+// green terminal with extra commits on top is unreviewed work: not eligible,
+// hard refusal.
+async function continuationEligible(
+  events: readonly FlowRunEvent[],
+  ref: string,
+  head: string,
+  isAncestor: AncestorProbe,
+): Promise<boolean> {
+  let latest: IntegrationReceiptEvent | null = null
+  for (const event of events) {
+    if (!isIntegrationReceiptEvent(event)) continue
+    if (event.ref !== ref) continue
+    latest = event
+  }
+  if (latest === null) return false
+  if (latest.suiteOk) return false
+  const ancestor = await isAncestor(latest.toHead, head)
+  if (ancestor === null) return false
+  return ancestor
+}
+
+export async function resolveMergeMainHumanGate(
+  deps: MergeMainHumanGateDeps,
+  ref: string,
+): Promise<MergeMainHumanGate> {
+  const head = await deps.resolveHead()
+  // Route 1 — in-session marker, head-checked (PMR-5NZB 2.2 shape).
+  const marker = deps.marker
+  if (
+    marker !== null &&
+    marker.ref === ref &&
+    head !== null &&
+    marker.headSha === head
+  ) {
+    return { kind: 'passed', note: '' }
+  }
+  // Route 2 — durable head-pinned code_review receipt (tool-written or
+  // answer-stamped; exact headSha equality, unchanged from PMR-XTQQ 5.2).
+  if (head !== null) {
+    if (await deps.hasPassReceipt(ref, head)) {
+      return {
+        kind: 'passed',
+        note: ' Human code-review pass adopted from the code_review receipt (HEAD unchanged) — no fresh pass was needed.',
+      }
+    }
+  }
+  // Route 3 — approval lineage over the run journal. Fail-closed both ways:
+  // an unresolvable HEAD or a missing/unreadable journal refuses, never a
+  // silent pass (ISC-A-5).
+  if (head === null) {
+    return {
+      kind: 'refused',
+      reason: `the worktree HEAD is unresolvable, so no human-pass route can be tied to the current HEAD (fail-closed) — fix the worktree's git state, then re-call flow_land and collect the pass via the code_review tool or /flow answer ${ref} pass`,
+    }
+  }
+  const events = await deps.readEvents(ref)
+  if (events === null) {
+    return {
+      kind: 'refused',
+      reason: `the run journal for ${ref} is missing or unreadable — the approval lineage cannot be verified (fail-closed: a missing journal is never a pass). Collect the pass via the code_review tool or /flow answer ${ref} pass, then re-call flow_land`,
+    }
+  }
+  const passRootHeads = codeReviewPassHeads(events, ref)
+  const lineage = approvalLineage({
+    events,
+    ref,
+    currentHead: head,
+    passRootHeads,
+  })
+  if (lineage.ok) {
+    return {
+      kind: 'passed',
+      note: ` Human code-review pass adopted via the integration lineage rooted at the reviewed HEAD ${lineage.root} — the current HEAD descends from it through sanctioned, suite-green integration links (no fresh pass was needed).`,
+    }
+  }
+  if (await continuationEligible(events, ref, head, deps.isAncestor)) {
+    return { kind: 'continuation' }
+  }
+  let reviewed = '<reviewed head>'
+  if (passRootHeads.length > 0) {
+    reviewed = passRootHeads[passRootHeads.length - 1]
+  }
+  return {
+    kind: 'refused',
+    reason: `the human code-review gate has not passed for the current HEAD (${head}). The legitimate routes are: (1) an in-session code_review pass at the current HEAD (call the code_review tool with ref=${ref}); (2) a durable code_review pass receipt pinned to the current HEAD — the code_review tool writes one, and the human-only /flow answer ${ref} pass writes one too while the flow worktree is bound (head-pinned at answer time); (3) a suite-green integration lineage from a human-passed HEAD to the current HEAD, recorded by flow_land's sanctioned integration. If the branch was rebased after the human pass, recover in the flow worktree with git reset --hard ${reviewed} and re-call flow_land, or collect a fresh code_review pass`,
+  }
+}
+
 export function registerLandTool(
   pi: ExtensionAPI,
   state: LandingState,
@@ -627,9 +812,6 @@ export function registerLandTool(
   activeRef: () => string | null,
   // AIDEV-NOTE: PMR-05HX — injected so tests never run a real suite.
   runSuite: SuiteRunner,
-  // AIDEV-NOTE: PMR-R5VB — durable aven answer reader for the merge-main
-  // human-review gate (null = absent or read failure -> marker-only).
-  readReviewAnswer: ReviewAnswerReader,
   receipts: ReceiptJournal = createReceiptJournal(getAgentDir()),
   // AIDEV-NOTE: PMR-4S6V — receipts adopt only when the worktree HEAD is
   // unchanged since the committed transition (PMR-05HX: never land work
@@ -658,6 +840,12 @@ export function registerLandTool(
   // keep earlier positional call sites (tests, index.ts) working. Absent =
   // production defaultHealBinding above.
   healBinding?: (ref: string) => Promise<HealResult>,
+  // AIDEV-NOTE: PMR-5NZB 2.4 — lineage-route seams for the merge-main human
+  // gate, added LAST positionally (same convention as healBinding). Both
+  // fail-closed: a null journal read or a null ancestry probe refuses,
+  // never passes.
+  readEvents: RunEventsReader = defaultReadRunEvents,
+  isAncestor: AncestorProbe = defaultIsAncestor,
 ): void {
   let effectiveReceipts = receipts
   if (writer !== undefined) {
@@ -681,7 +869,7 @@ export function registerLandTool(
       // the defaultSuiteRunner doc comment. Agents read this string to
       // predict which command the gate runs.
       'Call flow_land AFTER flow_phase_complete(phase="validate") and BEFORE git push / gh pr create — direct landing commands are blocked until it returns ok.',
-      'For route=merge-main (personal), collect the human pass first — via the code_review tool (in-session) or the human-only /flow answer <ref> pass (durable, accepted cross-session) — flow_land refuses until one of them has passed for the ref. After ok, flow_land resolves the main checkout and landing branch itself and returns the EXACT pinned merge command — run that command verbatim. NEVER push.',
+      'For route=merge-main (personal), collect the human pass first — via the code_review tool (in-session, head-pinned at pass time) or the human-only /flow answer <ref> pass while the flow worktree is bound (durable, head-pinned at answer time) — flow_land refuses until a pass tied to the exact current HEAD exists for the ref (or a suite-green integration lineage from a passed HEAD). After ok, flow_land resolves the main checkout and landing branch itself and returns the EXACT pinned merge command — run that command verbatim. NEVER push.',
       'flow_land runs the test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. The run summary names the command and its source (config, detected signal, or bun default), so refusals are explainable. A red suite refuses the landing with the failing output. Never claim tests are green to skip it; the gate does not read claims.',
       'A refusal carries the gate reason (missing review-passed label, blockers in the artifact, missing human code-review pass, red test suite); fix the cause, do not retry the call.',
     ],
@@ -792,53 +980,54 @@ export function registerLandTool(
           healSuiteWarning = `${healBase}; the suite ran in ${process.cwd()} instead. Recovery: run ${heal.recovery} to re-arm the flow binding.`
         }
       }
-      // AIDEV-NOTE: PMR-C6AK — the merge-main human pass has durable twins
-      // (PMR-XTQQ/5.2 + PMR-R5VB): when the in-memory marker is absent
-      // (session reopen or resetLandingState — it clears ONLY the marker,
-      // never the journal), a pass is adopted from either durable source:
-      // a code_review receipt pinned to the CURRENT HEAD (command=
-      // 'code_review', target=ref; exact headSha equality only — a moved
-      // HEAD is work the gate's human pass never saw), or the human-only
-      // /flow answer <ref> pass record (readReviewAnswer dep, fail-closed).
-      // In-memory match short-circuits.
-      // AIDEV-NOTE: PMR-5NZB 2.2 — the marker is head-shaped, but the match
-      // here is deliberately still ref-only; checking marker.headSha against
-      // the CURRENT HEAD (route 1 of the three-route gate) is PMR-5NZB 2.4.
-      let humanGateAdopted: 'receipt' | 'answer' | false = false
-      const humanMarker = state.humanReviewPassed
-      if (
-        params.route === 'merge-main' &&
-        (humanMarker === null || humanMarker.ref !== params.ref)
-      ) {
-        const head = await resolveHead()
-        if (head !== null) {
-          const pass = await effectiveReceipts.find({
-            ref: params.ref,
-            command: 'code_review',
-            target: params.ref,
-            headSha: head,
-          })
-          if (pass !== null) humanGateAdopted = 'receipt'
-        }
-        if (!humanGateAdopted) {
-          const durable = await readReviewAnswer(params.ref)
-          if (durable === 'pass') humanGateAdopted = 'answer'
-        }
-        if (!humanGateAdopted) {
+      // AIDEV-NOTE: PMR-C6AK — the merge-main human pass check lives here
+      // (PMR-T8ZG wrote the marker). PMR-5NZB 2.4 — exactly three
+      // head-checked adoption routes (resolveMergeMainHumanGate above):
+      // head-matching in-session marker, head-pinned code_review receipt
+      // (tool-written or answer-stamped), or a suite-green integration
+      // lineage rooted at a passed HEAD. The head-unpinned /flow answer
+      // route (PMR-R5VB) is REMOVED — a durable answer lands only via its
+      // answer-time-stamped receipt (PMR-5NZB 2.3).
+      let humanGateNote = ''
+      if (params.route === 'merge-main') {
+        const humanGate = await resolveMergeMainHumanGate(
+          {
+            marker: state.humanReviewPassed,
+            resolveHead,
+            hasPassReceipt: async (ref, head) => {
+              const pass = await effectiveReceipts.find({
+                ref,
+                command: 'code_review',
+                target: ref,
+                headSha: head,
+              })
+              return pass !== null
+            },
+            readEvents,
+            isAncestor,
+          },
+          params.ref,
+        )
+        if (humanGate.kind === 'refused') {
           return toolResult(
-            `flow_land refused landing ${params.ref} via merge-main: the human code-review gate has not passed — call the code_review tool with ref=${params.ref} and collect the human's pass (in-session), or have the human run /flow answer ${params.ref} pass (human-only; accepted cross-session)`,
+            `flow_land refused landing ${params.ref} via merge-main: ${humanGate.reason}`,
             { ok: false, reason: 'human code-review gate not passed' },
             { isError: true },
           )
         }
-      }
-      let humanGateNote = ''
-      if (humanGateAdopted === 'receipt') {
-        humanGateNote =
-          ' Human code-review pass adopted from the code_review receipt (HEAD unchanged) — no fresh pass was needed.'
-      } else if (humanGateAdopted === 'answer') {
-        humanGateNote =
-          ' Human code-review pass adopted from the human-only /flow answer pass — no fresh pass was needed.'
+        // AIDEV-NOTE: PMR-5NZB 2.4 seam for Phase 3.4 — a continuation-
+        // eligible head (an OPEN integration: the latest link is red and an
+        // ancestor of HEAD) must be finished or refused by the merge-main
+        // continuity step (resumeIntegration). Until 3.4 wires it, refuse
+        // here: the provisional state must NEVER reach authorization.
+        if (humanGate.kind === 'continuation') {
+          return toolResult(
+            `flow_land refused landing ${params.ref} via merge-main: the current HEAD sits on an OPEN integration — the latest integration link recorded a failing suite, and the continuation finisher is not wired in this build (PMR-5NZB Phase 3). Recover in the flow worktree with git reset --hard <reviewed head> and re-call flow_land, or collect a fresh code_review pass at the current HEAD`,
+            { ok: false, reason: 'integration continuation pending' },
+            { isError: true },
+          )
+        }
+        humanGateNote = humanGate.note
       }
       const labels = await readAvenLabels(params.ref)
       const decision = landDecision(labels, params.artifact ?? null)

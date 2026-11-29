@@ -39,7 +39,6 @@ import {
   readAvenLabels,
   readAvenSnapshot,
   readFreshBlockers,
-  readGateAnswer,
   readJiraRef,
   readPlanState,
   removeAvenLabel,
@@ -1506,22 +1505,17 @@ export default function (
   pi.on('tool_execution_end', askEmitter.onToolFinalized)
 
   registerPhaseCompleteTool(pi, undefined, writer)
-  // AIDEV-NOTE: PMR-R5VB — merge-main's human-review gate also accepts the
-  // durable aven answer (human-only /flow answer <ref> pass); the read is
-  // fail-closed (null on failure -> marker-only evaluation).
+  // AIDEV-NOTE: PMR-5NZB 2.4 — the head-unpinned durable-answer route
+  // (PMR-R5VB readReviewAnswer) is REMOVED: a human-only /flow answer
+  // <ref> pass lands exclusively through the head-pinned code_review
+  // receipt the dispatcher stamps at answer time (stampReviewPass above).
+  // The lineage-route seams (readEvents/isAncestor) stay at their
+  // fail-closed production defaults.
   registerLandTool(
     pi,
     landingState,
     () => loop.activeRef(),
     defaultSuiteRunner,
-    // AIDEV-NOTE: PMR-R5VB — readGateAnswer's AnswerChoice also allows
-    // 'approve'/'reject' (other gates); narrow to this gate's vocabulary.
-    async (ref) => {
-      const answer = await readGateAnswer(ref, 'review')
-      if (answer === 'pass') return 'pass' as const
-      if (answer === 'fail') return 'fail' as const
-      return null
-    },
     undefined,
     undefined,
     writer,

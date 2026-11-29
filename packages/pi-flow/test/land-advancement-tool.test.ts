@@ -125,6 +125,9 @@ function landHarness(options?: {
     return { ok: true, summary: 'ok' }
   }
   const landing = options?.landing ?? createLandingState()
+  // PMR-5NZB 2.4: merge-main needs a human pass — the in-session marker
+  // route, head-pinned to the same HEAD the resolveHead fake returns.
+  landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   const effects = memEffects()
   let execute: LandExecute | undefined
   const mockPi = {
@@ -137,8 +140,6 @@ function landHarness(options?: {
     landing,
     () => null,
     countingSuite,
-    // merge-main needs a human pass: the durable aven answer route.
-    async () => 'pass',
     options?.receipts ?? memReceipts(),
     async () => 'aaa111',
     undefined,
@@ -146,6 +147,11 @@ function landHarness(options?: {
     options?.resolveMainRepo ?? (async () => '/repo'),
     async () => 'flow-branch',
     options?.checker ?? okChecker,
+    undefined,
+    // Hermetic lineage-route seams (never consulted while the marker
+    // matches, but never the real journal either).
+    async () => [],
+    async () => false,
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return { execute, suiteRuns: () => suiteRunCount, effects }

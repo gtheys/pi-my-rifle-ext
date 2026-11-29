@@ -70,7 +70,6 @@ function landExecute(
     landingState,
     activeRef,
     runSuite,
-    async () => null,
     undefined,
     undefined,
     undefined,

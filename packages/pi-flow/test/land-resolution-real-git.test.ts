@@ -204,6 +204,12 @@ function resolutionHarness(options: { repo: string }): {
     return { ok: true, summary: 'ok' }
   }
   const landing = createLandingState()
+  // PMR-5NZB 2.4: merge-main needs a human pass — the in-session marker
+  // route, head-pinned to the same real HEAD the resolveHead fake returns.
+  landing.humanReviewPassed = {
+    ref: REF,
+    headSha: git(options.repo, 'rev-parse', 'HEAD'),
+  }
   const effects = memEffects()
   let execute: LandExecute | undefined
   const mockPi = {
@@ -216,14 +222,21 @@ function resolutionHarness(options: { repo: string }): {
     landing,
     () => REF,
     countingSuite,
-    // merge-main needs a human pass: the durable aven answer route.
-    async () => 'pass',
     memReceipts(),
     async () => git(options.repo, 'rev-parse', 'HEAD'),
     undefined,
     effects,
     // resolveMainRepo / resolveLandingBranch / checkMainAdvancement are
-    // intentionally NOT injected (see file header).
+    // intentionally NOT injected (see file header) — explicit undefined
+    // keeps the defaults while the lineage seams below take their slots.
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    // Hermetic lineage-route seams (never consulted while the marker
+    // matches, but never the real journal either).
+    async () => [],
+    async () => false,
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return {

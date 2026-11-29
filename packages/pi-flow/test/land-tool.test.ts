@@ -1,8 +1,11 @@
 // Tests for the flow_land tool (PMR-C6AK): route=merge-main requires the
-// human code-review marker (LandingState.humanReviewPassed naming the ref —
-// head-shaped {ref, headSha} since PMR-5NZB 2.2; the land-side check stays
-// ref-only until the three-route gate of PMR-5NZB 2.4) recorded by the
-// code_review tool; route=pr is unchanged. Uses a fake `aven` on PATH
+// human code-review gate to pass for the ref. PMR-5NZB 2.4 — the gate has
+// EXACTLY three head-checked routes: (1) the in-session marker
+// {ref, headSha} matching the current HEAD; (2) a durable code_review
+// receipt pinned to the current HEAD (tool-written OR stamped by
+// /flow answer <ref> pass at answer time — the unpinned answer adoption
+// route is REMOVED); (3) a suite-green integration lineage rooted at a
+// passed HEAD. route=pr is unchanged. Uses a fake `aven` on PATH
 // (same pattern as aven-workspace-cwd.test.ts) to satisfy the review-passed
 // label gate.
 import assert from 'node:assert/strict'
@@ -10,7 +13,11 @@ import { chmodSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { readAvenLabels, setAvenSessionCwd } from '../index.ts'
-import type { SuiteRunner } from '../tools/land.ts'
+import type {
+  AncestorProbe,
+  RunEventsReader,
+  SuiteRunner,
+} from '../tools/land.ts'
 import { createLandingState, registerLandTool } from '../tools/land.ts'
 import { mkTmpDir } from './tmpdir.ts'
 
@@ -37,12 +44,16 @@ const landingState = createLandingState()
 
 const greenSuite: SuiteRunner = async () => ({ ok: true, summary: 'ok' })
 
-type ReadReviewAnswer = (ref: string) => Promise<'pass' | 'fail' | null>
+// PMR-5NZB 2.4 — hermetic defaults for the lineage-route seams: an EMPTY
+// journal (no events) and a never-ancestor probe, so the route-3 read never
+// touches the real agent dir or real git in these tests.
+const emptyEvents = async () => []
+const neverAncestor = async () => false
 
 function landExecute(
   runSuite: SuiteRunner = greenSuite,
-  readReviewAnswer: ReadReviewAnswer = async () => null,
-  resolvers?: {
+  options?: {
+    resolveHead?: () => Promise<string | null>
     resolveMainRepo?: () => Promise<string | null>
     resolveLandingBranch?: () => Promise<string | null>
   },
@@ -58,17 +69,21 @@ function landExecute(
     landingState,
     () => null,
     runSuite,
-    readReviewAnswer,
     undefined,
-    undefined,
+    // PMR-5NZB 2.4: the marker is head-checked, so these tests pin a
+    // resolvable HEAD matching the marker headSha they set ('aaa111').
+    options?.resolveHead ?? (async () => 'aaa111'),
     undefined,
     memEffects(),
-    resolvers?.resolveMainRepo ?? (async () => '/repo'),
-    resolvers?.resolveLandingBranch ?? (async () => 'flow-branch'),
+    options?.resolveMainRepo ?? (async () => '/repo'),
+    options?.resolveLandingBranch ?? (async () => 'flow-branch'),
     // PMR-1KAE: permissive main-advancement fake — these tests exercise the
     // other gates, not the staleness detection (covered in
     // land-advancement-*.test.ts).
     async () => ({ ok: true }),
+    undefined,
+    emptyEvents,
+    neverAncestor,
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return execute
@@ -94,42 +109,78 @@ test('merge-main is refused without the human code-review marker', async () => {
   })
 })
 
-test('merge-main succeeds on the durable aven answer pass even with no marker (PMR-R5VB)', async () => {
+test('merge-main adopts the answer-stamped code_review receipt — the ONLY way a /flow answer pass lands (PMR-5NZB 2.4)', async () => {
+  // The unpinned readReviewAnswer adoption route is REMOVED (D5): a durable
+  // /flow answer <ref> pass lands exclusively through the head-pinned
+  // code_review command-receipt the dispatcher stamps at answer time
+  // (PMR-5NZB 2.3) — the exact receipt shape seeded here.
   landingState.humanReviewPassed = null
-  const execute = landExecute(greenSuite, async (ref) => {
-    assert.equal(ref, 'PMR-ABC1')
-    return 'pass'
+  const receipts = memReceipts()
+  receipts.entries.push({
+    ref: 'PMR-ABC1',
+    command: 'code_review',
+    target: 'PMR-ABC1',
+    headSha: 'aaa111',
   })
+  const harness = landHarness({ receipts })
   await withFakeAven(async () => {
-    const result = await execute('d1', { ref: 'PMR-ABC1', route: 'merge-main' })
+    const result = await harness.execute('d1', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
     assert.equal(result.isError, undefined)
     assert.match(result.content[0].text, /merge --ff-only/)
-  })
-})
-
-test('merge-main succeeds on the in-session marker even when the durable read returns null (PMR-R5VB)', async () => {
-  landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
-  let durableReads = 0
-  const execute = landExecute(greenSuite, async () => {
-    durableReads += 1
-    return null
-  })
-  await withFakeAven(async () => {
-    const result = await execute('d2', { ref: 'PMR-ABC1', route: 'merge-main' })
-    assert.equal(result.isError, undefined)
-    assert.equal(
-      durableReads,
-      0,
-      'marker hit must short-circuit the durable read',
+    assert.match(
+      result.content[0].text,
+      /pass adopted from the code_review receipt/,
     )
   })
 })
 
-test('merge-main is refused with neither marker nor durable pass — refusal names BOTH routes', async () => {
-  landingState.humanReviewPassed = null
-  const execute = landExecute(greenSuite, async () => null)
+test('merge-main succeeds on a head-matching in-session marker without consulting receipts or the journal (route 1 short-circuit)', async () => {
+  landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
+  let receiptFinds = 0
+  let eventReads = 0
+  const receipts = memReceipts()
+  const countingFind = receipts.find.bind(receipts)
+  receipts.find = async (query) => {
+    receiptFinds += 1
+    return countingFind(query)
+  }
+  const harness = landHarness({
+    receipts,
+    landing: landingState,
+    readEvents: async () => {
+      eventReads += 1
+      return []
+    },
+  })
   await withFakeAven(async () => {
-    const result = await execute('d3', { ref: 'PMR-ABC1', route: 'merge-main' })
+    const result = await harness.execute('d2', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, undefined)
+    // The marker route passed, so the human gate consulted neither the
+    // durable receipt store nor the run journal for a pass. (The flow_land
+    // suite-receipt lookup further down is a different query and may run.)
+    assert.equal(
+      receiptFinds,
+      1,
+      'only the flow_land suite-receipt lookup may run — no code_review pass lookup',
+    )
+    assert.equal(eventReads, 0, 'route 1 never reads the run journal')
+  })
+})
+
+test('merge-main is refused with no pass anywhere — the refusal names ALL THREE routes (PMR-5NZB 2.4)', async () => {
+  landingState.humanReviewPassed = null
+  const harness = landHarness({ landing: landingState })
+  await withFakeAven(async () => {
+    const result = await harness.execute('d3', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
     assert.equal(result.isError, true)
     assert.match(
       result.content[0].text,
@@ -137,19 +188,28 @@ test('merge-main is refused with neither marker nor durable pass — refusal nam
     )
     assert.match(result.content[0].text, /code_review tool/)
     assert.match(result.content[0].text, /\/flow answer PMR-ABC1 pass/)
+    assert.match(result.content[0].text, /integration lineage/)
   })
 })
 
-test('merge-main is refused when the durable aven answer is fail (PMR-R5VB)', async () => {
-  landingState.humanReviewPassed = null
-  const execute = landExecute(greenSuite, async () => 'fail')
+test('marker-head-mismatch: a marker pinned to an older HEAD does NOT pass — the reset-or-re-review recovery is named (PMR-5NZB 2.4, ISC-9)', async () => {
+  landingState.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
+  const harness = landHarness({
+    landing: landingState,
+    resolveHead: async () => 'bbb222',
+  })
   await withFakeAven(async () => {
-    const result = await execute('d4', { ref: 'PMR-ABC1', route: 'merge-main' })
+    const result = await harness.execute('d4', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
     assert.equal(result.isError, true)
     assert.match(
       result.content[0].text,
       /human code-review gate has not passed/,
     )
+    assert.match(result.content[0].text, /reset --hard/)
+    assert.equal(harness.suiteRuns(), 0)
   })
 })
 
@@ -196,7 +256,6 @@ test('schema rejects route push-main (PMR-HYZA)', async () => {
     landingState,
     () => null,
     greenSuite,
-    async () => null,
   )
   assert.equal(
     Value.Check(parameters as never, { ref: 'PMR-ABC1', route: 'merge-main' }),
@@ -401,6 +460,7 @@ import { DEFAULT_RECIPES } from '../flow/effect-gate.ts'
 import type {
   EffectDeclareInput,
   EffectJournal,
+  FlowRunEvent,
   ReceiptJournal,
   ReceiptQuery,
 } from '../run-state.ts'
@@ -459,13 +519,14 @@ interface LandHarness {
 
 function landHarness(options?: {
   runSuite?: SuiteRunner
-  readReviewAnswer?: ReadReviewAnswer
   receipts?: ReceiptJournal & { entries: ReceiptQuery[] }
   resolveHead?: () => Promise<string | null>
   landing?: ReturnType<typeof createLandingState>
   effects?: EffectJournal
   resolveMainRepo?: () => Promise<string | null>
   resolveLandingBranch?: () => Promise<string | null>
+  readEvents?: RunEventsReader
+  isAncestor?: AncestorProbe
 }): LandHarness {
   let suiteRunCount = 0
   const countingSuite: SuiteRunner =
@@ -487,7 +548,6 @@ function landHarness(options?: {
     landing,
     () => null,
     countingSuite,
-    options?.readReviewAnswer ?? (async () => null),
     receipts,
     options?.resolveHead ?? (async () => 'aaa111'),
     undefined,
@@ -498,6 +558,11 @@ function landHarness(options?: {
     // receipt/adoption/human-gate machinery, not the staleness detection
     // (covered in land-advancement-*.test.ts).
     async () => ({ ok: true }),
+    undefined,
+    // PMR-5NZB 2.4: hermetic lineage-route seams (empty journal, never
+    // ancestor) unless a test injects its own.
+    options?.readEvents ?? emptyEvents,
+    options?.isAncestor ?? neverAncestor,
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return { execute, suiteRuns: () => suiteRunCount, receipts }
@@ -683,7 +748,6 @@ test('receipt adoption: receipts and resolveHead are optional (defaults wired)',
     createLandingState(),
     () => null,
     greenSuite,
-    async () => null,
   )
   assert.equal(registered, true)
 })
@@ -809,6 +873,324 @@ test('human gate: route=pr is unaffected by the merge-main gate and code_review 
 })
 
 // ---------------------------------------------------------------------------
+// PMR-5NZB 2.4 — the lineage route (route 3) and its fail-closed edges.
+// Full 40-hex SHAs: isIntegrationReceiptEvent rejects anything shorter.
+// ---------------------------------------------------------------------------
+
+const ROOT_HEAD = 'a'.repeat(40)
+const MID_HEAD = 'b'.repeat(40)
+const NEW_HEAD = 'c'.repeat(40)
+
+function passReceiptEvent(head: string): FlowRunEvent {
+  return {
+    kind: 'command-receipt',
+    at: new Date().toISOString(),
+    ref: 'PMR-ABC1',
+    command: 'code_review',
+    target: 'PMR-ABC1',
+    headSha: head,
+    status: 'ok',
+  }
+}
+
+function integrationEvent(input: {
+  link: 'rebase' | 'continuation'
+  fromHead: string
+  toHead: string
+  suiteOk: boolean
+  attempt?: number
+}): FlowRunEvent {
+  return {
+    kind: 'integration-receipt',
+    at: new Date().toISOString(),
+    ref: 'PMR-ABC1',
+    link: input.link,
+    reviewedHead: ROOT_HEAD,
+    fromHead: input.fromHead,
+    toHead: input.toHead,
+    suiteOk: input.suiteOk,
+    attempt: input.attempt ?? 1,
+  }
+}
+
+test('lineage adoption: a suite-green integration chain from a passed HEAD lands with no fresh pass (route 3, ISC-8)', async () => {
+  const events: FlowRunEvent[] = [
+    passReceiptEvent(ROOT_HEAD),
+    integrationEvent({
+      link: 'rebase',
+      fromHead: ROOT_HEAD,
+      toHead: NEW_HEAD,
+      suiteOk: true,
+    }),
+  ]
+  const harness = landHarness({
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g1', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /integration lineage/)
+    assert.match(result.content[0].text, new RegExp(ROOT_HEAD))
+    assert.match(result.content[0].text, /merge --ff-only/)
+    assert.equal(harness.suiteRuns(), 1)
+  })
+})
+
+test('marker-head-match passes even when the run journal is missing — route 1 never needs the journal', async () => {
+  const landing = createLandingState()
+  landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
+  const harness = landHarness({
+    landing,
+    readEvents: async () => null,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g2', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /merge --ff-only/)
+  })
+})
+
+test('a missing run journal fails closed — never a silent pass (ISC-A-5)', async () => {
+  const harness = landHarness({ readEvents: async () => null })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g3', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /missing or unreadable/)
+    assert.equal(harness.suiteRuns(), 0)
+  })
+})
+
+test('continuation-eligible head (red link, ancestor of HEAD) yields the provisional state — refused at the Phase-3 seam, NEVER authorized', async () => {
+  const events: FlowRunEvent[] = [
+    passReceiptEvent(ROOT_HEAD),
+    integrationEvent({
+      link: 'rebase',
+      fromHead: ROOT_HEAD,
+      toHead: MID_HEAD,
+      suiteOk: false,
+    }),
+  ]
+  const landing = createLandingState()
+  const harness = landHarness({
+    landing,
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+    isAncestor: async (ancestor, descendant) =>
+      ancestor === MID_HEAD && descendant === NEW_HEAD,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g4', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /continuation/)
+    assert.equal(
+      landing.mergeAuthorized,
+      null,
+      'a provisional continuation must never reach merge authorization',
+    )
+    assert.equal(harness.suiteRuns(), 0)
+  })
+})
+
+test('a red terminal AT the current HEAD is continuation-eligible too (provisional, refused at the seam)', async () => {
+  const events: FlowRunEvent[] = [
+    passReceiptEvent(ROOT_HEAD),
+    integrationEvent({
+      link: 'rebase',
+      fromHead: ROOT_HEAD,
+      toHead: NEW_HEAD,
+      suiteOk: false,
+    }),
+  ]
+  const harness = landHarness({
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+    // git merge-base --is-ancestor exits 0 for equality — mirror that.
+    isAncestor: async (ancestor, descendant) => ancestor === descendant,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g5', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /continuation/)
+  })
+})
+
+test('a green terminal with extra commits on top is an unrelated HEAD — hard refusal naming the reviewed root (ISC-9)', async () => {
+  const events: FlowRunEvent[] = [
+    passReceiptEvent(ROOT_HEAD),
+    integrationEvent({
+      link: 'rebase',
+      fromHead: ROOT_HEAD,
+      toHead: MID_HEAD,
+      suiteOk: true,
+    }),
+  ]
+  const harness = landHarness({
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+    isAncestor: async () => true,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g6', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content[0].text,
+      /human code-review gate has not passed/,
+    )
+    assert.match(result.content[0].text, /reset --hard/)
+    assert.match(
+      result.content[0].text,
+      new RegExp(ROOT_HEAD),
+      'the recovery names the reviewed head to reset to',
+    )
+    assert.equal(harness.suiteRuns(), 0)
+  })
+})
+
+test('a rogue rebase after the pass (no lineage at all) refuses with the reset-or-re-review recovery (ISC-9)', async () => {
+  const events: FlowRunEvent[] = [passReceiptEvent(ROOT_HEAD)]
+  const harness = landHarness({
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g7', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /reset --hard/)
+    assert.match(result.content[0].text, new RegExp(ROOT_HEAD))
+    assert.match(result.content[0].text, /fresh code_review pass/)
+  })
+})
+
+// PMR-5NZB 2.4 review hardening — pass-root hygiene. readRunEvents casts
+// JSON.parse output, so the journal can contain lines the FlowRunEvent type
+// would reject. Only status 'ok' receipts with a full lowercase 40-hex
+// headSha may root a lineage; forged lines below mirror that leniency.
+function forgedPassReceiptEvent(input: {
+  headSha: string
+  status: string
+}): FlowRunEvent {
+  return {
+    kind: 'command-receipt',
+    at: new Date().toISOString(),
+    ref: 'PMR-ABC1',
+    command: 'code_review',
+    target: 'PMR-ABC1',
+    headSha: input.headSha,
+    status: input.status,
+  } as unknown as FlowRunEvent
+}
+
+test('a NON-OK pass receipt cannot root a lineage — an otherwise valid chain is refused (fail-closed)', async () => {
+  const events: FlowRunEvent[] = [
+    forgedPassReceiptEvent({ headSha: ROOT_HEAD, status: 'error' }),
+    integrationEvent({
+      link: 'rebase',
+      fromHead: ROOT_HEAD,
+      toHead: NEW_HEAD,
+      suiteOk: true,
+    }),
+  ]
+  const harness = landHarness({
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g8', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content[0].text,
+      /human code-review gate has not passed/,
+    )
+    assert.equal(harness.suiteRuns(), 0)
+  })
+})
+
+test('a MALFORMED pass-root SHA (uppercase / short) cannot root a lineage — an otherwise valid chain is refused (fail-closed)', async () => {
+  const events: FlowRunEvent[] = [
+    // Uppercase 40-hex: not a full lowercase SHA (isFullSha rejects), and
+    // never equal to the chain's lowercase root.
+    forgedPassReceiptEvent({
+      headSha: ROOT_HEAD.toUpperCase(),
+      status: 'ok',
+    }),
+    // Short SHA: the pre-hardening length>0 check would have accepted it.
+    forgedPassReceiptEvent({ headSha: 'aaa111', status: 'ok' }),
+    integrationEvent({
+      link: 'rebase',
+      fromHead: ROOT_HEAD,
+      toHead: NEW_HEAD,
+      suiteOk: true,
+    }),
+  ]
+  const harness = landHarness({
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g9', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content[0].text,
+      /human code-review gate has not passed/,
+    )
+    assert.equal(harness.suiteRuns(), 0)
+  })
+})
+
+test('a valid status-ok full-SHA pass receipt still roots the lineage (positive control beside the forged cases)', async () => {
+  const events: FlowRunEvent[] = [
+    forgedPassReceiptEvent({ headSha: ROOT_HEAD, status: 'error' }),
+    passReceiptEvent(ROOT_HEAD),
+    integrationEvent({
+      link: 'rebase',
+      fromHead: ROOT_HEAD,
+      toHead: NEW_HEAD,
+      suiteOk: true,
+    }),
+  ]
+  const harness = landHarness({
+    resolveHead: async () => NEW_HEAD,
+    readEvents: async () => events,
+  })
+  await withFakeAven(async () => {
+    const result = await harness.execute('g10', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /integration lineage/)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // PMR-VDVJ phase 4 — merge-main exact-command contract: both success paths
 // (receipt adoption + fresh suite) resolve the main checkout / landing
 // branch, pin command = git -C '<mainRepo>' merge --ff-only <branch>,
@@ -889,10 +1271,12 @@ test('merge-main ok (adoption path, human marker) pins the exact command, declar
 test('merge-main ok (fresh suite path) pins the exact command and sets mergeAuthorized', async () => {
   const effects = memEffects()
   const landing = createLandingState()
+  // PMR-5NZB 2.4: the human gate is head-checked, so the fresh-suite path
+  // needs a RESOLVABLE head matching the marker; the empty receipt store
+  // keeps the flow_land suite-receipt adoption from hitting.
   const harness = landHarness({
     landing,
     effects,
-    resolveHead: async () => null, // no head -> no receipt adoption
   })
   await withFakeAven(async () => {
     landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
@@ -1029,7 +1413,6 @@ test('merge-main default resolvers are exec-backed (defaults wired)', () => {
     createLandingState(),
     () => null,
     greenSuite,
-    async () => null,
   )
   assert.equal(registered, true)
 })
