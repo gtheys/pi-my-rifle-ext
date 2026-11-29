@@ -534,6 +534,13 @@ costs the other.
   Only two v2 states page: `waiting_human` and `halted`. `waiting_machine` (a retry budget, a subagent still in
   flight, a deviation gate re-run) is a Grafana/Loki concern, never a notification; `running`/`done`/`stale` are
   silent. Gate order is **state → config → import**, so a disabled or non-paging event never touches the module system.
+- **Gate scope (PMR-5N7T):** the switch is **session-scoped** — re-read at `session_start` and `/flow` start only.
+  A session started before a config flip keeps its previous in-memory gate until restart. The config → resolver →
+  gate wiring is pinned end-to-end by `packages/pi-flow/test/notify-killswitch.test.ts`.
+- **Competing producers (PMR-5N7T):** pi-desktop-notify's own `ui_prompt_start` and `agent_end` hooks are independent
+  of this switch and use its config plus the persisted `/notify` toggle. A fully silent desktop check therefore needs
+  both pi-flow's `notify.desktop.enabled=false` and pi-desktop-notify's desktop channel, `notifyOnPrompt`, or master
+  toggle off.
 - **Plumbing:** dynamic `import('@gtheys/pi-desktop-notify/notify')` (the **optional** subpath export — absent/broken
   package → one journal note, channel off for the session, never a load-time crash, never a throw into the loop).
   pi-desktop-notify's OWN config then governs which channels (desktop / herdr / ntfy) actually fire; pi-flow only
@@ -544,6 +551,14 @@ costs the other.
   prose never enters a notification.
 - **Independent from Grafana alerting** (the second channel) — pausing/muting the desktop channel does not touch the
   alert rules and vice versa; the alert rules are paused/muted in Grafana, never from pi-flow.
+
+**PMR-MSFG negative leg, re-traced (PMR-5N7T, 2026-11-29).** The original FAIL recorded a desktop notification at
+the 07:11:07Z `waiting_human`/`human_ask_pending` ask despite `notify.desktop.enabled=false`. The ntfy mirror instead
+shows the positive-leg page at 07:04:50Z and a pre-restart `halted` page at 07:09:02Z, but no page for the 07:11:07Z
+ask or 07:13:33Z halt. The config flip's mtime is 07:08:39Z, so the stale pre-flip session emitted the 07:09:02Z page
+23 seconds later, supporting the conclusion that this page was misattributed to the ask. No pi-desktop-notify hook
+messages appear in the same cache window. The accepted live evidence shows that the pi-flow gate held; the original
+observation remains recorded here rather than rewritten.
 
 ## 8. Tempo step spans (the rules that keep them correct)
 
@@ -868,6 +883,10 @@ Tempo's 14 d retention removes the traces.
 - Candidate defect (record-only, from the PMR-MSFG verification): the Loki stream carries an extra
   `service_name="pi-flow"` label, so the observed stream label set is not perfectly closed — revisit when Loki labelling is
   next touched.
+- ~~Desktop-notification negative leg FAILED on PMR-MSFG (2026-11-29).~~ **Resolved by PMR-5N7T:** the accepted ntfy
+  evidence shows no pi-flow page for the flipped ask; the visible page is consistent with the pre-restart session's
+  earlier halt. See §7 for the timeline and the independent pi-desktop-notify switches. Per-event config reloading
+  remains a possible design change, not a fix required for the observed failure.
 
 ## Incident 2026-11-07 (evening): TP-1VFZ had no plan/implement/orchestrator cost
 
