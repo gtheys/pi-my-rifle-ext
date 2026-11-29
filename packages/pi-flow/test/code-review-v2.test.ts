@@ -28,13 +28,23 @@ const REF = 'PMR-ABC1'
 async function withFakeAvenPath(fn: () => Promise<void>): Promise<void> {
   const previousPath = process.env.PATH ?? ''
   process.env.PATH = `${AVEN_FAKE_DIR}:${previousPath}`
+  // AIDEV-NOTE: PMR-5NZB — the execute path derives the flow mode via
+  // loadConfig(<worktree>), which reads the GLOBAL pi-flow config under
+  // getAgentDir(); isolate PI_CODING_AGENT_DIR so the derived mode never
+  // depends on the developer machine's real workRoots.
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = CR_AGENT_DIR
   try {
     await fn()
   } finally {
     if (previousPath === '') delete process.env.PATH
     else process.env.PATH = previousPath
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
   }
 }
+
+const CR_AGENT_DIR = mkTmpDir('pi-flow-cr-v2-agent-')
 
 type MockExec = (
   cmd: string,
@@ -75,6 +85,26 @@ function gateExec(commentsStdout: string): MockExec {
     }
     if (cmd === 'git' && args.includes('--abbrev-ref')) {
       return { code: 0, stdout: 'feat/PMR-ABC1-alpha-gate\n', stderr: '' }
+    }
+    // AIDEV-NOTE: PMR-5NZB — the opener now derives the flow mode
+    // (rev-parse --show-toplevel + loadConfig) and resolves the range via
+    // the shared resolvers: config exits 1 (unbound -> legacy 'main'
+    // fallback), rev-parse HEAD / rev-list serve resolveFlowRange.
+    if (
+      cmd === 'git' &&
+      args[0] === 'rev-parse' &&
+      args[1] === '--show-toplevel'
+    ) {
+      return { code: 0, stdout: `${CR_WT_DIR}\n`, stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') {
+      return { code: 0, stdout: 'head456\n', stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'config') {
+      return { code: 1, stdout: '', stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'rev-list') {
+      return { code: 0, stdout: '2\n', stderr: '' }
     }
     if (cmd === 'git' && args.includes('merge-base')) {
       return { code: 0, stdout: 'abc123\n', stderr: '' }

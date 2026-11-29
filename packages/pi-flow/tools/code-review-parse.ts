@@ -5,7 +5,14 @@
 // injected ReviewDeps — tools/code-review.ts owns registration + wiring.
 
 import { resolve } from 'node:path'
+import { MODE_PROFILE } from '../mode-profile.ts'
+import { type FlowRangeResult, resolveFlowRange } from '../shared/diff-base.ts'
 import { readFlowBase } from '../shared/flow-base.ts'
+import {
+  resolveStableRange,
+  stableRefusalText,
+} from '../shared/stable-range.ts'
+import type { WorkMode } from '../work-mode.ts'
 import { type PersonalType, personalBranch } from '../worktree/branch.ts'
 import type { HerdrWorktree } from '../worktree/herdr.ts'
 import { extractResult, parseJson, pickString } from '../worktree/herdr.ts'
@@ -392,44 +399,72 @@ export type OpenTuicrResult =
   | { ok: false; reason: string; command: string }
 
 /**
- * Open tuicr for the human: merge-base for the branch scope, a focused
- * herdr tab at the worktree (parse result.root_pane.pane_id), then
- * `herdr pane run <pane> tuicr tui -r <base>..HEAD` (text + Enter in one
+ * Open tuicr for the human: resolve the review range, open a focused herdr
+ * tab at the worktree (parse result.root_pane.pane_id), then
+ * `herdr pane run <pane> tuicr tui -r <range>` (text + Enter in one
  * call — plain send-text does NOT submit). Fail-closed: any failure returns
  * the manual command so the human can open it and the agent re-calls.
  */
 export async function openTuicrReview(
   ref: string,
   worktreePath: string,
+  mode: WorkMode,
   deps: Pick<ReviewDeps, 'exec'>,
 ): Promise<OpenTuicrResult> {
-  // AIDEV-NOTE: PMR-7N3D — range against the RECORDED flow base branch
-  // (rebase-aware: merge-base moves with a mid-flow rebase), not a
-  // hardcoded 'main', which swept unrelated commits into the human's pane
-  // for flows based on develop/staging. Unbound worktrees keep the legacy
-  // 'main' behavior — fail-open on purpose: this opens the human's review
-  // pane, it is not a gate, so a missing binding must not block it.
-  let baseBranch = 'main'
-  const recorded = await readFlowBase(deps.exec, worktreePath)
-  if (recorded.ok) {
-    baseBranch = recorded.value.branch
-  }
-  const baseResult = await deps.exec(
-    'git',
-    ['-C', worktreePath, 'merge-base', baseBranch, 'HEAD'],
-    {},
-  )
-  if (baseResult.code !== 0) {
-    const detail = baseResult.stderr || baseResult.stdout
-    return {
-      ok: false,
-      reason: `git merge-base ${baseBranch} HEAD failed in ${worktreePath}: ${detail}`,
-      command: `cd ${worktreePath} && tuicr tui`,
+  // AIDEV-NOTE: PMR-5NZB — the pane range IS the range the human's
+  // code_review pass pins: the code_review PASS is the human gate that
+  // unlocks landing (the pane itself is only the viewing surface). The
+  // range policy is mode-keyed data (MODE_PROFILE[mode].baseResolution,
+  // PMR-T22H) and every range comes from the shared resolvers — no
+  // hand-rolled merge-base remains:
+  //   personal ('recorded-sha-integrity'): the ONE shared stable-range
+  //     resolver (shared/stable-range.ts, PMR-R4AP) — the recorded
+  //     creation-time flowbasesha, integrity-probed; diverged / no-sha /
+  //     corrupt-sha refuse FAIL-CLOSED with the manual command (the pane
+  //     must never show a moving-base range the gates would refuse).
+  //   work ('recorded-sha'): the recorded flowbasesha (legacy fallback: the
+  //     recorded branch) via resolveFlowRange — byte-consistent with the
+  //     work gates, NO integrity probe.
+  //   unbound (no flowbase config): the legacy 'main' fallback — fail-open
+  //     on purpose for non-flow contexts.
+  // AIDEV-NOTE: PMR-7N3D (REPLACED by PMR-5NZB — kept as history) — the
+  // pane used to range against merge-base(<recorded branch>, HEAD) computed
+  // here at open time, re-anchoring to a moving base after a mid-flow
+  // rebase, and the comment called the pane "not a gate" — misleading: the
+  // code_review PASS on this range is exactly the human gate.
+  const manual = `cd ${worktreePath} && tuicr tui`
+  let resolved: FlowRangeResult
+  if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
+    const stable = await resolveStableRange(deps.exec, worktreePath)
+    if (stable.ok) {
+      resolved = stable
+    } else if (stable.kind === 'no-binding') {
+      resolved = await resolveFlowRange(deps.exec, worktreePath, 'main', 'main')
+    } else {
+      return {
+        ok: false,
+        reason: stableRefusalText(stable, 'code_review'),
+        command: manual,
+      }
+    }
+  } else {
+    const base = await readFlowBase(deps.exec, worktreePath)
+    if (base.ok) {
+      resolved = await resolveFlowRange(
+        deps.exec,
+        worktreePath,
+        base.value.branch,
+        base.value.sha ?? base.value.branch,
+      )
+    } else {
+      resolved = await resolveFlowRange(deps.exec, worktreePath, 'main', 'main')
     }
   }
-  const base = baseResult.stdout.trim()
-  const range = `${base}..HEAD`
-  const manual = `cd ${worktreePath} && tuicr tui -r ${range}`
+  if (!resolved.ok) {
+    return { ok: false, reason: resolved.reason, command: manual }
+  }
+  const range = resolved.value.range
+  const manualRange = `cd ${worktreePath} && tuicr tui -r ${range}`
 
   const tabResult = await deps.exec(
     'herdr',
@@ -448,7 +483,7 @@ export async function openTuicrReview(
     return {
       ok: false,
       reason: `herdr tab create failed: ${tabResult.stderr || tabResult.stdout}`,
-      command: manual,
+      command: manualRange,
     }
   }
   const root: unknown = extractResult(JSON.parse(tabResult.stdout) as unknown)
@@ -457,7 +492,7 @@ export async function openTuicrReview(
     return {
       ok: false,
       reason: `herdr tab create returned no root_pane.pane_id: ${tabResult.stdout.slice(0, 200)}`,
-      command: manual,
+      command: manualRange,
     }
   }
 
@@ -470,8 +505,8 @@ export async function openTuicrReview(
     return {
       ok: false,
       reason: `herdr pane run tuicr failed: ${runResult.stderr || runResult.stdout}`,
-      command: manual,
+      command: manualRange,
     }
   }
-  return { ok: true, paneId, command: manual }
+  return { ok: true, paneId, command: manualRange }
 }

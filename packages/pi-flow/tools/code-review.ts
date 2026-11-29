@@ -30,6 +30,7 @@ import {
   type ReceiptJournal,
 } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
+import type { WorkMode } from '../work-mode.ts'
 import {
   openTuicrReview,
   parseAskAnswer,
@@ -37,6 +38,7 @@ import {
   routeReviewFail,
   routeReviewPass,
 } from './code-review-parse.ts'
+import { deriveGateMode } from './deviation.ts'
 import { defaultResolveHead } from './land.ts'
 import { toolResult } from './result.ts'
 import { productionReviewDeps } from './review-deps.ts'
@@ -202,7 +204,25 @@ export function registerCodeReviewTool(
       }
       const worktree = heal.worktree
 
-      const open = await openTuicrReview(params.ref, worktree.path, deps)
+      // AIDEV-NOTE: PMR-5NZB/PMR-K74M — the opener's range policy is
+      // mode-keyed (personal: stable-range integrity refusal; work:
+      // recorded sha, no probe), so derive the mode from the RESOLVED
+      // review worktree through the deviation gate's seam — never the
+      // session cwd. A derivation failure is fail-closed: no pane opens on
+      // an unclassified tree.
+      let mode: WorkMode
+      try {
+        mode = await deriveGateMode(deps.exec, worktree.path)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        return toolResult(
+          `code_review: cannot derive the flow mode — ${reason}. The tuicr pane was NOT opened. Fix the pi-flow config and re-call.`,
+          { ok: false, reason: 'mode derivation failed' },
+          { isError: true },
+        )
+      }
+
+      const open = await openTuicrReview(params.ref, worktree.path, mode, deps)
       if (open.ok) {
         ctx.ui.notify(
           `Opened tuicr for ${params.ref} in a herdr tab. Manual fallback: ${open.command}`,

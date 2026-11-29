@@ -358,160 +358,333 @@ for (const failing of ['/repo', '/session']) {
 
 // --- openTuicrReview: exec-injected open sequence ---
 
-// AIDEV-NOTE: PMR-7N3D — openTuicrReview now reads the recorded flowbase
-// branch via readFlowBase before the merge-base call, so these exec maps
-// may carry the readFlowBase argv (rev-parse --abbrev-ref HEAD +
-// config branch.<feature>.flowbase, shapes as in test/flow-base.test.ts).
-// Without a binding, readFlowBase fails and the opener keeps the legacy
-// 'main' fallback (calls[0] here is the failed rev-parse).
-test('openTuicrReview: tab create + pane run asserted verbatim', async () => {
+// AIDEV-NOTE: PMR-5NZB — the opener takes the flow MODE (derived by the
+// caller from the resolved worktree, PMR-K74M) and resolves every range
+// through the shared resolvers: personal → resolveStableRange (recorded
+// creation-time flowbasesha + integrity probe, fail-closed on
+// diverged/no-sha/corrupt-sha), work → readFlowBase + resolveFlowRange
+// (recorded sha ?? branch, NO integrity probe — byte-consistent with the
+// work gates), unbound → the legacy 'main' fallback via resolveFlowRange.
+// No hand-rolled `git -C <path> merge-base` remains, so these fakes key on
+// the {cwd}-opts call shapes of shared/flow-base.ts + shared/diff-base.ts.
+
+const OPENER_BASE_SHA = 'base0000000000000000000000000000000000a1'
+const OPENER_HEAD_SHA = 'head0000000000000000000000000000000000b2'
+const OPENER_MOVED_SHA = 'moved000000000000000000000000000000000c3'
+
+interface OpenerMap {
+  /** rev-parse --abbrev-ref HEAD stdout (default 'feat/x'). */
+  branch?: string
+  /** branch.<branch>.flowbase value; undefined = unset (exit 1). */
+  flowbase?: string
+  /** branch.<branch>.flowbasesha value; undefined = unset (exit 1). */
+  flowbasesha?: string
+  /** rev-parse --verify <sha>^{commit} fails (corrupt sha). */
+  verifyFails?: boolean
+  /** merge-base HEAD <flowbase branch> (the integrity probe). */
+  probeMergeBase?: string
+  /** merge-base HEAD <baseRef> (range resolution). */
+  rangeMergeBase?: string
+  /** rev-parse HEAD stdout. */
+  head?: string
+  /** rev-list --count stdout. */
+  count?: string
+  /** every merge-base call fails. */
+  mergeBaseFails?: boolean
+  /** herdr tab create fails. */
+  tabFails?: boolean
+}
+
+function openerDeps(map: OpenerMap): {
+  deps: { exec: MockExec }
+  calls: Array<{ cmd: string; args: string[]; opts: unknown }>
+} {
   const calls: Array<{ cmd: string; args: string[]; opts: unknown }> = []
-  const deps = {
-    exec: async (cmd: string, args: string[], opts?: { cwd?: string }) => {
-      calls.push({ cmd, args, opts })
-      if (args[2] === 'merge-base') {
-        return { code: 0, stdout: 'abc123\n', stderr: '' }
+  const exec: MockExec = async (cmd, args, opts) => {
+    calls.push({ cmd, args, opts })
+    if (
+      cmd === 'git' &&
+      args[0] === 'rev-parse' &&
+      args[1] === '--abbrev-ref'
+    ) {
+      return { code: 0, stdout: `${map.branch ?? 'feat/x'}\n`, stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === '--verify') {
+      if (map.verifyFails === true) {
+        return { code: 128, stdout: '', stderr: 'fatal: bad object' }
       }
-      if (args[0] === 'tab') {
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            result: { root_pane: { pane_id: 'w1:p9' } },
-          }),
-          stderr: '',
+      return { code: 0, stdout: `${map.flowbasesha ?? ''}\n`, stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') {
+      return { code: 0, stdout: `${map.head ?? OPENER_HEAD_SHA}\n`, stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'config') {
+      const key = args[1] ?? ''
+      if (key.endsWith('.flowbasesha')) {
+        if (map.flowbasesha === undefined) {
+          return { code: 1, stdout: '', stderr: '' }
         }
+        return { code: 0, stdout: `${map.flowbasesha}\n`, stderr: '' }
       }
-      return { code: 0, stdout: '', stderr: '' }
-    },
+      if (key.endsWith('.flowbase')) {
+        if (map.flowbase === undefined) {
+          return { code: 1, stdout: '', stderr: '' }
+        }
+        return { code: 0, stdout: `${map.flowbase}\n`, stderr: '' }
+      }
+      return { code: 1, stdout: '', stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'merge-base') {
+      if (map.mergeBaseFails === true) {
+        return { code: 128, stdout: '', stderr: 'fatal: not a repo' }
+      }
+      // The integrity probe targets the flowbase BRANCH while a sha is
+      // recorded; range resolution targets the recorded sha (or the branch
+      // for legacy/unbound fallbacks).
+      if (
+        map.probeMergeBase !== undefined &&
+        map.flowbasesha !== undefined &&
+        args[2] === map.flowbase
+      ) {
+        return { code: 0, stdout: `${map.probeMergeBase}\n`, stderr: '' }
+      }
+      const resolved = map.rangeMergeBase ?? map.flowbasesha ?? 'abc123'
+      return { code: 0, stdout: `${resolved}\n`, stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'rev-list') {
+      return { code: 0, stdout: `${map.count ?? '3'}\n`, stderr: '' }
+    }
+    if (cmd === 'herdr' && args[0] === 'tab') {
+      if (map.tabFails === true) {
+        return { code: 1, stdout: '', stderr: 'herdr: no socket' }
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({ result: { root_pane: { pane_id: 'w1:p9' } } }),
+        stderr: '',
+      }
+    }
+    return { code: 0, stdout: '', stderr: '' }
   }
-  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', deps)
+  return { deps: { exec }, calls }
+}
+
+test('openTuicrReview: personal bound opens the recorded flowbasesha range', async () => {
+  const { deps, calls } = openerDeps({
+    flowbase: 'main',
+    flowbasesha: OPENER_BASE_SHA,
+    probeMergeBase: OPENER_BASE_SHA,
+  })
+  const result = await openTuicrReview(
+    'PMR-ABC1',
+    '/repo/.wt/a',
+    'personal',
+    deps,
+  )
   assert.equal(result.ok, true)
   if (result.ok) {
     assert.equal(result.paneId, 'w1:p9')
-    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui -r abc123..HEAD')
+    assert.equal(
+      result.command,
+      `cd /repo/.wt/a && tuicr tui -r ${OPENER_BASE_SHA}..HEAD`,
+    )
   }
-  assert.deepEqual(calls[0], {
-    cmd: 'git',
-    args: ['rev-parse', '--abbrev-ref', 'HEAD'],
-    opts: { cwd: '/repo/.wt/a' },
-  })
-  assert.deepEqual(calls[1], {
-    cmd: 'git',
-    args: ['-C', '/repo/.wt/a', 'merge-base', 'main', 'HEAD'],
-    opts: {},
-  })
-  assert.deepEqual(calls[2], {
-    cmd: 'herdr',
-    args: [
-      'tab',
-      'create',
-      '--cwd',
-      '/repo/.wt/a',
-      '--label',
-      'review PMR-ABC1',
-      '--focus',
-    ],
-    opts: {},
-  })
-  assert.deepEqual(calls[3], {
-    cmd: 'herdr',
-    args: ['pane', 'run', 'w1:p9', 'tuicr', 'tui', '-r', 'abc123..HEAD'],
-    opts: {},
-  })
+  // The full call sequence: readFlowBase -> sha verify -> integrity probe
+  // against the flowbase BRANCH -> range resolution against the recorded
+  // sha -> herdr tab + pane run. Every git call carries {cwd} — no
+  // hand-rolled `git -C <path> merge-base` remains.
+  const cwd = { cwd: '/repo/.wt/a' }
+  assert.deepEqual(calls, [
+    { cmd: 'git', args: ['rev-parse', '--abbrev-ref', 'HEAD'], opts: cwd },
+    { cmd: 'git', args: ['config', 'branch.feat/x.flowbase'], opts: cwd },
+    { cmd: 'git', args: ['config', 'branch.feat/x.flowbasesha'], opts: cwd },
+    {
+      cmd: 'git',
+      args: ['rev-parse', '--verify', `${OPENER_BASE_SHA}^{commit}`],
+      opts: cwd,
+    },
+    { cmd: 'git', args: ['merge-base', 'HEAD', 'main'], opts: cwd },
+    { cmd: 'git', args: ['merge-base', 'HEAD', OPENER_BASE_SHA], opts: cwd },
+    { cmd: 'git', args: ['rev-parse', 'HEAD'], opts: cwd },
+    {
+      cmd: 'git',
+      args: ['rev-list', '--count', `${OPENER_BASE_SHA}..HEAD`],
+      opts: cwd,
+    },
+    {
+      cmd: 'herdr',
+      args: [
+        'tab',
+        'create',
+        '--cwd',
+        '/repo/.wt/a',
+        '--label',
+        'review PMR-ABC1',
+        '--focus',
+      ],
+      opts: {},
+    },
+    {
+      cmd: 'herdr',
+      args: [
+        'pane',
+        'run',
+        'w1:p9',
+        'tuicr',
+        'tui',
+        '-r',
+        `${OPENER_BASE_SHA}..HEAD`,
+      ],
+      opts: {},
+    },
+  ])
 })
 
-test('openTuicrReview: ranges against the recorded flowbase branch', async () => {
-  const calls: Array<{ cmd: string; args: string[] }> = []
-  const deps = {
-    exec: async (cmd: string, args: string[]) => {
-      calls.push({ cmd, args })
-      if (args[0] === 'rev-parse') {
-        return { code: 0, stdout: 'feat/x\n', stderr: '' }
-      }
-      if (args[0] === 'config' && args[1] === 'branch.feat/x.flowbase') {
-        return { code: 0, stdout: 'develop\n', stderr: '' }
-      }
-      if (args[2] === 'merge-base') {
-        return { code: 0, stdout: 'abc123\n', stderr: '' }
-      }
-      if (args[0] === 'tab') {
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            result: { root_pane: { pane_id: 'w1:p9' } },
-          }),
-          stderr: '',
-        }
-      }
-      return { code: 0, stdout: '', stderr: '' }
-    },
-  }
-  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', deps)
-  assert.equal(result.ok, true)
-  const mergeBase = calls.find((c) => c.args.includes('merge-base'))
-  assert.ok(mergeBase)
-  assert.deepEqual(mergeBase.args, [
-    '-C',
+test('openTuicrReview: personal diverged refuses fail-closed with the manual command', async () => {
+  const { deps, calls } = openerDeps({
+    flowbase: 'main',
+    flowbasesha: OPENER_BASE_SHA,
+    // the integrity probe sees a moved merge-base (mid-flow rebase)
+    probeMergeBase: OPENER_MOVED_SHA,
+  })
+  const result = await openTuicrReview(
+    'PMR-ABC1',
     '/repo/.wt/a',
-    'merge-base',
-    'develop',
-    'HEAD',
-  ])
+    'personal',
+    deps,
+  )
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.match(result.reason, /stable review range refused \(diverged\)/)
+    assert.match(result.reason, /STOP and ask the human/)
+    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui')
+  }
+  // fail-closed: no herdr tab was opened
+  assert.ok(!calls.some((c) => c.cmd === 'herdr'))
+})
+
+test('openTuicrReview: personal missing flowbasesha refuses (no-sha)', async () => {
+  const { deps, calls } = openerDeps({ flowbase: 'main' })
+  const result = await openTuicrReview(
+    'PMR-ABC1',
+    '/repo/.wt/a',
+    'personal',
+    deps,
+  )
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.match(result.reason, /stable review range refused \(no-sha\)/)
+    assert.match(result.reason, /creation-time SHA is missing/)
+    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui')
+  }
+  assert.ok(!calls.some((c) => c.cmd === 'herdr'))
+})
+
+test('openTuicrReview: personal unresolvable flowbasesha refuses (corrupt-sha)', async () => {
+  const { deps, calls } = openerDeps({
+    flowbase: 'main',
+    flowbasesha: OPENER_BASE_SHA,
+    verifyFails: true,
+  })
+  const result = await openTuicrReview(
+    'PMR-ABC1',
+    '/repo/.wt/a',
+    'personal',
+    deps,
+  )
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.match(result.reason, /stable review range refused \(corrupt-sha\)/)
+    assert.match(result.reason, /does not resolve/)
+    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui')
+  }
+  assert.ok(!calls.some((c) => c.cmd === 'herdr'))
+})
+
+test('openTuicrReview: work bound opens the recorded sha WITHOUT the integrity probe', async () => {
+  const { deps, calls } = openerDeps({
+    flowbase: 'main',
+    flowbasesha: OPENER_BASE_SHA,
+    // a probe, if one ran, would see a moved merge-base — work mode must
+    // not care (no personal integrity refusal on the work gates' range)
+    probeMergeBase: OPENER_MOVED_SHA,
+    rangeMergeBase: OPENER_BASE_SHA,
+  })
+  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', 'work', deps)
+  assert.equal(result.ok, true)
   if (result.ok) {
-    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui -r abc123..HEAD')
+    assert.equal(
+      result.command,
+      `cd /repo/.wt/a && tuicr tui -r ${OPENER_BASE_SHA}..HEAD`,
+    )
+  }
+  // no integrity probe: merge-base was never called against the base BRANCH
+  assert.ok(
+    !calls.some(
+      (c) =>
+        c.cmd === 'git' && c.args[0] === 'merge-base' && c.args[2] === 'main',
+    ),
+  )
+})
+
+test('openTuicrReview: work legacy worktree (no sha) ranges against the recorded branch', async () => {
+  const { deps } = openerDeps({
+    flowbase: 'develop',
+    rangeMergeBase: 'base123',
+  })
+  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', 'work', deps)
+  assert.equal(result.ok, true)
+  if (result.ok) {
+    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui -r base123..HEAD')
   }
 })
 
-test('openTuicrReview: unbound worktree (no flowbase config) keeps main', async () => {
-  const calls: Array<{ cmd: string; args: string[] }> = []
-  const deps = {
-    exec: async (cmd: string, args: string[]) => {
-      calls.push({ cmd, args })
-      if (args[0] === 'rev-parse') {
-        return { code: 0, stdout: 'feat/x\n', stderr: '' }
-      }
-      if (args[2] === 'merge-base') {
-        return { code: 0, stdout: 'abc123\n', stderr: '' }
-      }
-      if (args[0] === 'tab') {
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            result: { root_pane: { pane_id: 'w1:p9' } },
-          }),
-          stderr: '',
-        }
-      }
-      // config branch.feat/x.flowbase unset -> readFlowBase fails
-      if (args[0] === 'config') {
-        return { code: 1, stdout: '', stderr: '' }
-      }
-      return { code: 0, stdout: '', stderr: '' }
-    },
-  }
-  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', deps)
-  assert.equal(result.ok, true)
-  const mergeBase = calls.find((c) => c.args.includes('merge-base'))
-  assert.ok(mergeBase)
-  assert.deepEqual(mergeBase.args, [
-    '-C',
+for (const mode of ['personal', 'work'] as const) {
+  test(`openTuicrReview: unbound worktree keeps the legacy main fallback (${mode})`, async () => {
+    const { deps, calls } = openerDeps({ rangeMergeBase: 'abc123' })
+    const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', mode, deps)
+    assert.equal(result.ok, true)
+    if (result.ok) {
+      assert.equal(
+        result.command,
+        'cd /repo/.wt/a && tuicr tui -r abc123..HEAD',
+      )
+    }
+    const mergeBase = calls.find(
+      (c) => c.cmd === 'git' && c.args[0] === 'merge-base',
+    )
+    assert.ok(mergeBase)
+    assert.deepEqual(mergeBase.args, ['merge-base', 'HEAD', 'main'])
+    assert.deepEqual(mergeBase.opts, { cwd: '/repo/.wt/a' })
+  })
+}
+
+test('openTuicrReview: empty range refuses with the manual command', async () => {
+  const { deps } = openerDeps({
+    rangeMergeBase: 'same000',
+    head: 'same000',
+  })
+  const result = await openTuicrReview(
+    'PMR-ABC1',
     '/repo/.wt/a',
-    'merge-base',
-    'main',
-    'HEAD',
-  ])
+    'personal',
+    deps,
+  )
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.match(result.reason, /empty range/)
+    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui')
+  }
 })
 
 test('openTuicrReview: tab create failure is fail-closed with manual command', async () => {
-  const deps = {
-    exec: async (_cmd: string, args: string[]) => {
-      if (args[2] === 'merge-base') {
-        return { code: 0, stdout: 'abc123\n', stderr: '' }
-      }
-      return { code: 1, stdout: '', stderr: 'herdr: no socket' }
-    },
-  }
-  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', deps)
+  const { deps } = openerDeps({ rangeMergeBase: 'abc123', tabFails: true })
+  const result = await openTuicrReview(
+    'PMR-ABC1',
+    '/repo/.wt/a',
+    'personal',
+    deps,
+  )
   assert.equal(result.ok, false)
   if (!result.ok) {
     assert.match(result.reason, /herdr: no socket/)
@@ -519,12 +692,19 @@ test('openTuicrReview: tab create failure is fail-closed with manual command', a
   }
 })
 
-test('openTuicrReview: missing merge-base fails closed', async () => {
-  const deps = {
-    exec: async () => ({ code: 128, stdout: '', stderr: 'fatal: not a repo' }),
-  }
-  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', deps)
+test('openTuicrReview: unresolvable merge-base fails closed', async () => {
+  const { deps } = openerDeps({ mergeBaseFails: true })
+  const result = await openTuicrReview(
+    'PMR-ABC1',
+    '/repo/.wt/a',
+    'personal',
+    deps,
+  )
   assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.match(result.reason, /merge-base/)
+    assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui')
+  }
 })
 
 // --- ask routing ---
@@ -703,8 +883,31 @@ async function withFakeAvenPath(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-test('execute: ask_user_question unavailable fails closed (no marker, no note)', async () => {
+// AIDEV-NOTE: PMR-5NZB — the execute path derives the flow mode via
+// loadConfig(<worktree>), which reads the GLOBAL pi-flow config under
+// getAgentDir(); isolate PI_CODING_AGENT_DIR so the derived mode never
+// depends on the developer machine's real workRoots.
+const CR_AGENT_DIR = mkTmpDir('pi-flow-cr-agent-')
+
+async function withIsolatedAgentDir(fn: () => Promise<void>): Promise<void> {
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = CR_AGENT_DIR
+  try {
+    await fn()
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previous
+  }
+}
+
+async function withGateEnv(fn: () => Promise<void>): Promise<void> {
   await withFakeAvenPath(async () => {
+    await withIsolatedAgentDir(fn)
+  })
+}
+
+test('execute: ask_user_question unavailable fails closed (no marker, no note)', async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { execute, landingState } = codeReviewExecute(exec)
     const result = await execute(
@@ -769,8 +972,28 @@ function gateExec(tuicr: { listStdout: string; commentsStdout: string }): {
     if (cmd === 'git' && args.includes('--abbrev-ref')) {
       return { code: 0, stdout: 'feat/PMR-ABC1-alpha-gate\n', stderr: '' }
     }
+    // AIDEV-NOTE: PMR-5NZB — the opener now derives the flow mode
+    // (rev-parse --show-toplevel + loadConfig) and resolves the range via
+    // the shared resolvers: config exits 1 (unbound -> legacy 'main'
+    // fallback), merge-base/rev-parse HEAD/rev-list serve resolveFlowRange.
+    if (
+      cmd === 'git' &&
+      args[0] === 'rev-parse' &&
+      args[1] === '--show-toplevel'
+    ) {
+      return { code: 0, stdout: `${CR_WT_DIR}\n`, stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') {
+      return { code: 0, stdout: 'head456\n', stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'config') {
+      return { code: 1, stdout: '', stderr: '' }
+    }
     if (cmd === 'git' && args.includes('merge-base')) {
       return { code: 0, stdout: 'abc123\n', stderr: '' }
+    }
+    if (cmd === 'git' && args[0] === 'rev-list') {
+      return { code: 0, stdout: '2\n', stderr: '' }
     }
     if (cmd === 'herdr' && args[0] === 'tab') {
       return {
@@ -791,7 +1014,7 @@ function gateExec(tuicr: { listStdout: string; commentsStdout: string }): {
 }
 
 test('execute: pass via blocking ask records marker and note', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { execute, landingState } = codeReviewExecute(exec)
     const result = await execute(
@@ -813,7 +1036,7 @@ test('execute: pass via blocking ask records marker and note', async () => {
 // records a headSha-pinned code_review receipt; resolveHead failure degrades
 // to the in-memory marker only.
 test('execute: pass via blocking ask records code_review receipt with headSha', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { journal, recorded } = fakeReceipts()
     const { execute, landingState } = codeReviewExecute(exec, {
@@ -847,7 +1070,7 @@ test('execute: pass via blocking ask records code_review receipt with headSha', 
 // no-binding path those differ and flow_land's exact-equality adoption
 // could accept across a moved HEAD elsewhere.
 test('execute: pass pins receipt headSha to the resolved review worktree HEAD', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { journal, recorded } = fakeReceipts()
     const seenCwds: string[] = []
@@ -883,7 +1106,7 @@ test('execute: pass pins receipt headSha to the resolved review worktree HEAD', 
 })
 
 test('execute: pass still records in-memory marker when resolveHead returns null', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { journal, recorded } = fakeReceipts()
     const { execute, landingState } = codeReviewExecute(exec, {
@@ -906,7 +1129,7 @@ test('execute: pass still records in-memory marker when resolveHead returns null
 })
 
 test('execute: pass still records in-memory marker when resolveHead throws', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { execute, landingState } = codeReviewExecute(exec, {
       resolveHead: async () => {
@@ -928,7 +1151,7 @@ test('execute: pass still records in-memory marker when resolveHead throws', asy
 })
 
 test('execute: fail with tuicr comments routes back to /implement', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec, calls } = gateExec({
       listStdout: JSON.stringify([
         { slug: 'rev-1', updated_at: '2026-11-05T10:00:00+00:00' },
@@ -958,7 +1181,7 @@ test('execute: fail with tuicr comments routes back to /implement', async () => 
 })
 
 test('execute: fail with empty comments falls back to free-text findings', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { execute } = codeReviewExecute(exec)
     const asked: string[] = []
@@ -986,7 +1209,7 @@ test('execute: fail with empty comments falls back to free-text findings', async
 })
 
 test('execute: unclear ask answer directs re-call via blocking gate', async () => {
-  await withFakeAvenPath(async () => {
+  await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
     const { execute } = codeReviewExecute(exec)
     const result = await execute(

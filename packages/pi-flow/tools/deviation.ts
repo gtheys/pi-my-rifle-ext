@@ -150,7 +150,14 @@ export async function resolveDeviationCwd(
 // toplevel (a work-repo worktree can sit outside the session checkout).
 // A derivation failure (e.g. malformed pi-flow config) is a fail-closed
 // error result in execute, never a silent params.mode fallback.
-async function deriveGateMode(exec: Exec, cwd: string): Promise<WorkMode> {
+// AIDEV-NOTE: PMR-5NZB — exported for the code_review tuicr opener
+// (tools/code-review.ts): the opener's range policy is mode-keyed too, so
+// it derives the mode from the RESOLVED review worktree through this same
+// seam — one derivation, never the session cwd, never LLM input.
+export async function deriveGateMode(
+  exec: Exec,
+  cwd: string,
+): Promise<WorkMode> {
   const { stdout } = await exec('git', ['rev-parse', '--show-toplevel'], {
     cwd,
   })
