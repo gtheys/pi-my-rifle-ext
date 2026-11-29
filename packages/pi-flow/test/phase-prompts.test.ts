@@ -150,6 +150,40 @@ test('implement: plan route keeps the Subtask: trailer mandate byte-identical (P
   assert.ok(result.prompt.includes(SUBTASK_TRAILER_RULE))
 })
 
+// AIDEV-NOTE: PMR-DF9B — empty verification evidence-marker commits (no diff;
+// the marker only records that a test command ran) must be typed accurately:
+// `chore:` — or `docs:` only when documentation actually changed — never
+// `test:` merely because a test command ran. PMR-MSFG landed 13 misleading
+// `test:` markers; history stays, future prompts must not repeat it. The rule
+// lives in commonRules, so it must show up in every implement route.
+test('implement: every route directs empty verification commits to an accurate type (PMR-DF9B)', async () => {
+  for (const [, labels] of IMPLEMENT_ROUTES) {
+    const result = await buildPhasePrompt('implement', { ...BASE, labels })
+    assert.equal(result.kind, 'send')
+    if (result.kind !== 'send') continue
+    assert.match(
+      result.prompt,
+      /never `test:` merely because a test command ran/,
+    )
+    assert.match(result.prompt, /`chore:`/)
+    assert.match(
+      result.prompt,
+      /`docs:` only if documentation actually changed/,
+    )
+  }
+})
+
+test('implement: plan route keeps the Subtask: trailer mandate alongside the no-diff commit rule (PMR-DF9B)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned', 'plan'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.ok(result.prompt.includes(SUBTASK_TRAILER_RULE))
+  assert.match(result.prompt, /never `test:` merely because a test command ran/)
+})
+
 test('validate: personal oneshot label names ticket description as spec source', async () => {
   const result = await buildPhasePrompt('validate', {
     ...BASE,

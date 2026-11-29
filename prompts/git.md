@@ -79,6 +79,9 @@ conventional subjects — omit brackets entirely.
 - `perf:` — performance improvement
 - `test:` — adding or correcting tests
 
+<!-- AIDEV-NOTE: PMR-DF9B — keep in sync with packages/pi-flow/implement/prompt.ts commonRules. Empty verification evidence-marker commits (no diff) are not `test:`; PMR-MSFG landed 13 misleading ones. -->
+**Empty verification commits:** when a commit only records that a test command ran (no diff), use `chore:` — or `docs:` only if documentation actually changed. Never `test:` merely because a test command ran.
+
 ### Scope
 
 Pick the most meaningful scope based on what the commit touches. Optional but recommended.
