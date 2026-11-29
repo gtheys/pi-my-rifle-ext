@@ -97,6 +97,8 @@ interface FakeState {
   midRebase: boolean
   /** The --git-path probe itself fails (fail-closed paths). */
   probeFails: boolean
+  /** The injected directory probe fails (fail-closed paths). */
+  directoryProbeFails: boolean
   /** Branch checked out in the MAIN checkout (base-target validation). */
   mainBranch: string
   /** branch.<flow>.flowbase config in the worktree: value, unset, or error. */
@@ -137,6 +139,7 @@ function makeHarness(
     head: H0,
     midRebase: false,
     probeFails: false,
+    directoryProbeFails: false,
     mainBranch: BASE,
     flowbaseConfig: null,
     rebasePlan: [],
@@ -182,12 +185,6 @@ function makeHarness(
       if (full.flowbaseConfig === null) return { stdout: '', code: 1 }
       return { stdout: `${full.flowbaseConfig}\n`, code: 0 }
     }
-    if (cmd === 'test' && args[0] === '-d') {
-      if (args[1] === '/fake/git/rebase-merge' && full.midRebase) {
-        return { stdout: '', code: 0 }
-      }
-      return { stdout: '', code: 1 }
-    }
     if (cmd === 'git' && args[0] === 'rebase') {
       const step = full.rebasePlan[calls.rebase] ?? { code: 0 }
       calls.rebase += 1
@@ -232,6 +229,11 @@ function makeHarness(
   }
   const deps: IntegrationDeps = {
     exec,
+    probeDirectory: async (path) => {
+      if (full.directoryProbeFails) return null
+      if (path === '/fake/git/rebase-merge' && full.midRebase) return true
+      return false
+    },
     runSuite: async () => {
       const result = full.suitePlan[calls.suites] ?? {
         ok: true,
@@ -1070,6 +1072,17 @@ test('runIntegrationCycle: a failed mid-rebase probe refuses fail-closed (P2)', 
   if (outcome.kind !== 'refused') {
     throw new Error(`expected refused, got ${outcome.kind}`)
   }
+  assert.equal(calls.declarations.length, 0)
+  assert.equal(calls.rebase, 0)
+})
+
+test('runIntegrationCycle: a failed directory probe refuses fail-closed', async () => {
+  const { deps, calls } = makeHarness({ directoryProbeFails: true })
+  const outcome = await runIntegrationCycle(deps, REF, MAIN_REPO, BASE, WT)
+  if (outcome.kind !== 'refused') {
+    throw new Error(`expected refused, got ${outcome.kind}`)
+  }
+  assert.match(outcome.reason, /cannot probe the rebase state/)
   assert.equal(calls.declarations.length, 0)
   assert.equal(calls.rebase, 0)
 })

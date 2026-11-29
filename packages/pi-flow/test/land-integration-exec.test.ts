@@ -28,6 +28,7 @@ import type {
 } from '../run-state.ts'
 import { effectDeclarationId } from '../run-state.ts'
 import type { Exec } from '../shared/diff-base.ts'
+import type { DirectoryProbe } from '../tools/integrate.ts'
 import type {
   AncestorProbe,
   MainAdvancementResult,
@@ -302,12 +303,6 @@ function integrationHarness(options?: HarnessOptions): Harness {
       // branch.<flow>.flowbase unset (exit 1) — legacy-tolerated.
       return { stdout: '', code: 1 }
     }
-    if (cmd === 'test' && args[0] === '-d') {
-      if (args[1] === '/fake/git/rebase-merge' && state.midRebase) {
-        return { stdout: '', code: 0 }
-      }
-      return { stdout: '', code: 1 }
-    }
     if (cmd === 'git' && args[0] === 'rebase') {
       rebaseCwds.push(execOptions?.cwd ?? '')
       const step = state.rebasePlan.shift() ?? { code: 0 }
@@ -336,6 +331,10 @@ function integrationHarness(options?: HarnessOptions): Harness {
       stderr: `unmatched: ${cmd} ${args.join(' ')}`,
       code: 128,
     }
+  }
+  const integrationProbeDirectory: DirectoryProbe = async (path) => {
+    if (path === '/fake/git/rebase-merge' && state.midRebase) return true
+    return false
   }
   // Mirrors the production journal: a strict write is visible to the next
   // readEvents (the re-call lineage route depends on it).
@@ -378,6 +377,7 @@ function integrationHarness(options?: HarnessOptions): Harness {
     // PMR-5NZB 3.4 — the integration seams (last positional).
     integrationExec,
     recordIntegrationStrict,
+    integrationProbeDirectory,
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return {

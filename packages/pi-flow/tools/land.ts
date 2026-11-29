@@ -49,9 +49,11 @@ import {
 } from '../shared/flow-base.ts'
 import { isFullSha } from '../validate/gate-target.ts'
 import {
+  type DirectoryProbe,
   type IntegrationDeps,
   type IntegrationOutcome,
   openRebaseDeclaration,
+  probeDirectoryWithStat,
   resumeIntegration,
   runIntegrationCycle,
 } from './integrate.ts'
@@ -1198,10 +1200,13 @@ export function registerLandTool(
   // so no real git runs. recordIntegrationStrict is the STRICT
   // gate-blocking recorder (run-state recordIntegrationReceipt): a throw
   // refuses the integration, never a silent pass (ISC-A-5).
+  // integrationProbeDirectory is the portable filesystem boundary for the
+  // rebase-state probe; production uses stat, tests inject their fake state.
   integrationExec: Exec = execAsFlowBase,
   recordIntegrationStrict: (event: IntegrationReceiptEvent) => Promise<void> = (
     event,
   ) => recordIntegrationReceipt(getAgentDir(), event),
+  integrationProbeDirectory: DirectoryProbe = probeDirectoryWithStat,
 ): void {
   let effectiveReceipts = receipts
   if (writer !== undefined) {
@@ -1419,6 +1424,7 @@ export function registerLandTool(
           integrationExec,
           makeIntegrationDeps: (worktreePath, baseBranch) => ({
             exec: integrationExec,
+            probeDirectory: integrationProbeDirectory,
             runSuite,
             declareRebase: async (ref, fromHead) =>
               effects.declare({

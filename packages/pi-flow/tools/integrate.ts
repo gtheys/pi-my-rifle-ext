@@ -1,7 +1,8 @@
 // AIDEV-NOTE: PMR-5NZB 3.2 — the integration CORE: the pure state machine
 // behind flow_land's sanctioned post-approval integration (merge-main only;
 // the flow_land wiring is 3.4). PURE + INJECTED: every side effect — git
-// (exec), the suite, the fail-closed rebase-flow effect declaration, the
+// (exec), directory existence (probeDirectory), the suite, the fail-closed
+// rebase-flow effect declaration, the
 // STRICT integration-receipt write, HEAD resolution, the advancement
 // recheck, and the journal read — is a dep, so the machine is unit-testable
 // without git/fs and can never touch the main checkout (the rebase runs
@@ -49,6 +50,8 @@
 //   suite refuses and records nothing (the receipt pins the bytes the suite
 //   actually ran against).
 
+import { stat } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { approvalLineage } from '../flow/approval-lineage.ts'
 import {
   type FlowRunEvent,
@@ -72,6 +75,8 @@ const INTEGRATION_REBASE_TIMEOUT_MS = 10 * 60 * 1000
 // (adoption evidence at the integrated head); its failures never block.
 export interface IntegrationDeps {
   exec: Exec
+  /** FAIL-CLOSED: null = directory existence could not be determined. */
+  probeDirectory: DirectoryProbe
   runSuite: SuiteRunner
   /** Fail-closed rebase-flow effect declaration (PMR-VDVJ pattern). */
   declareRebase: (
@@ -88,6 +93,32 @@ export interface IntegrationDeps {
   readEvents: (ref: string) => Promise<FlowRunEvent[] | null>
   /** Injectable clock for receipt timestamps (tests pin it). */
   now?: () => string
+}
+
+export type DirectoryProbe = (
+  path: string,
+  cwd: string,
+) => Promise<boolean | null>
+
+function isAbsentPathError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return false
+  }
+  return error.code === 'ENOENT' || error.code === 'ENOTDIR'
+}
+
+// AIDEV-NOTE: the production directory seam resolves git's potentially
+// relative --git-path output against the same worktree cwd formerly used by
+// `test -d`. stat follows symlinks; absent paths and non-directories are
+// false, while permission and all other stat failures remain fail-closed.
+export const probeDirectoryWithStat: DirectoryProbe = async (path, cwd) => {
+  try {
+    const stats = await stat(resolve(cwd, path))
+    return stats.isDirectory()
+  } catch (error) {
+    if (isAbsentPathError(error)) return false
+    return null
+  }
 }
 
 export type IntegrationOutcome =
@@ -272,24 +303,24 @@ function chainRootFor(
   return { ok: true, root: lineage.root }
 }
 
-// AIDEV-NOTE: PMR-5NZB 3.2 — rebase-in-progress probe, exec-only (no fs in
-// this module): resolve the worktree-private rebase-merge / rebase-apply
-// state dirs via git and test their existence. null = probe failure, which
-// every caller treats as fail-closed.
+// AIDEV-NOTE: PMR-5NZB 3.2 — rebase-in-progress probe: resolve the
+// worktree-private rebase-merge / rebase-apply state dirs via git and inspect
+// them through the injected directory seam. null = probe failure, which every
+// caller treats as fail-closed.
 async function probeMidRebase(
-  exec: Exec,
+  deps: IntegrationDeps,
   cwd: string,
 ): Promise<boolean | null> {
   for (const dir of ['rebase-merge', 'rebase-apply'] as const) {
-    const gitPath = await exec('git', ['rev-parse', '--git-path', dir], {
+    const gitPath = await deps.exec('git', ['rev-parse', '--git-path', dir], {
       cwd,
     })
     if (gitPath.code !== 0) return null
     const path = gitPath.stdout.trim()
     if (path === '') return null
-    const probe = await exec('test', ['-d', path], { cwd })
-    if (probe.code === 0) return true
-    if (probe.code !== 1) return null
+    const probe = await deps.probeDirectory(path, cwd)
+    if (probe === null) return null
+    if (probe) return true
   }
   return false
 }
@@ -337,7 +368,7 @@ async function deriveIntegration(
 ): Promise<
   { ok: true; value: DerivedIntegration } | { ok: false; reason: string }
 > {
-  const mid = await probeMidRebase(deps.exec, worktreePath)
+  const mid = await probeMidRebase(deps, worktreePath)
   if (mid === null) {
     return {
       ok: false,
@@ -684,7 +715,7 @@ export async function runIntegrationCycle(
   // otherwise journal a spurious rebase-flow declaration anchored at the
   // mid-rebase HEAD (an intermediate commit, not the pre-rebase head) — a
   // poisoned anchor that dead-ends the later open-rebase resume.
-  const midEntry = await probeMidRebase(deps.exec, worktreePath)
+  const midEntry = await probeMidRebase(deps, worktreePath)
   if (midEntry === null) {
     return {
       kind: 'refused',
@@ -748,7 +779,7 @@ export async function runIntegrationCycle(
           reason: `the integration rebase onto '${baseBranch}' timed out after 10 minutes in ${worktreePath}: ${(rebase.stderr ?? '').trim()}. Run git rebase --abort in the flow worktree to clear any rebase state left by the killed process, then re-call flow_land to retry the integration`,
         }
       }
-      const mid = await probeMidRebase(deps.exec, worktreePath)
+      const mid = await probeMidRebase(deps, worktreePath)
       if (mid === null) {
         return {
           kind: 'refused',
