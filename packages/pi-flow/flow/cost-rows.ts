@@ -6,16 +6,25 @@
 // (row assembly), and './cost-rows-push.ts' (Prometheus exposition) — and the
 // MODULE CONTRACT below covers the whole family. Three properties, all
 // load-bearing:
-//   1. NODE-ONLY. cost-rows.ts and its siblings cost-rows-journal.ts,
-//      cost-rows-rows.ts, and cost-rows-push.ts may import ONLY node built-ins,
-//      '../run-state.ts' (types), './agent-role.ts', './cost-rows-journal.ts',
+//   1. NODE-ONLY. The set below is the SHARED façade allowlist — the union
+//      of edges the cost-rows family may draw on. cost-rows.ts and its
+//      siblings cost-rows-journal.ts, cost-rows-rows.ts, and
+//      cost-rows-push.ts may import ONLY node built-ins, '../run-state.ts'
+//      (types), './agent-role.ts', './cost-rows-journal.ts',
 //      './cost-rows-push.ts', './cost-rows-rows.ts', './run-health.ts',
 //      './push.ts', './reconcile-deps.ts', and the package subpaths
 //      '@gtheys/pi-interactive-subagents/usage' and '/assignments' — NEVER the
 //      package root, and never '@earendil-works/pi-coding-agent' (no pi
-//      extension runtime in the daemon process). Locked textually by
-//      test/cost-rows-node-only.test.ts; the daemon dependency contract is
-//      server/daemon.ts:8-19.
+//      extension runtime in the daemon process). The textual guard in
+//      test/cost-rows-node-only.test.ts enforces stricter per-root rules
+//      than this union: cost-rows.ts itself is checked against the full
+//      shared list, while each sibling is checked against its own exact,
+//      narrower ROOT_ALLOWLISTS entry derived from its actual imports
+//      (journal = run-state types only; rows = rollup deps; push =
+//      body-builder deps). That per-root narrowing is intentional — do not
+//      widen a sibling's entry to the shared list to silence a failure; a
+//      new edge here is a contract change needing its own justification.
+//      The daemon dependency contract is server/daemon.ts:8-19.
 //   2. DAEMON-REACHABLE. Nothing in the family touches fs, env, timers, or
 //      the network. Every function is a pure projection of its arguments, so
 //      the daemon can rebuild identical rows/bodies from a journal dump
