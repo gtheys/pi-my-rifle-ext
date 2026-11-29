@@ -3,11 +3,15 @@
 // when built and re-checked in the worktree, while the same pin verified from
 // the session checkout reports the misleading 'stale' verdict ("HEAD moved")
 // — the exact field failure from PMR-1KAE validate, kept as contrast.
-// AIDEV-NOTE: PMR-7N3D — also pins the flow-base override seam
-// (resolveBranchRefForReview) on a REBASED personal flow: personal returns
-// the rebase-aware merge-base vs the LOCAL flowbase branch (the new main
-// tip), work returns the recorded flowbasesha (stale by design — ISC-4),
-// and the resolved SHA carries through the PMR-6EEW gate pin unchanged.
+// AIDEV-NOTE: PMR-5NZB — also pins the flow-base override seam
+// (resolveBranchRefForReview) on a REBASED personal flow: personal now
+// REFUSES fail-closed — the stable-range integrity probe
+// merge-base(HEAD, flowbase) === flowbasesha fails after a mid-flow rebase
+// — work returns the recorded flowbasesha (unchanged — ISC-4), and the
+// resolved SHA carries through the PMR-6EEW gate pin. Unbound personal
+// reviews keep the legacy requested branch; a missing flowbasesha refuses.
+// (Amends the PMR-7N3D merge-base-tip contract, which this policy
+// replaced.)
 // Template: test/flow-base-real-git.test.ts; rebase sandbox script shared
 // with test/base-resolution-rebase-real-git.test.ts.
 import assert from 'node:assert/strict'
@@ -171,41 +175,100 @@ test('real git: commit review of the worktree HEAD verifies non-stale through th
   }
 })
 
-test('real git: rebased flow base — personal merge-base tip, work recorded sha, pin carries it (PMR-7N3D)', async () => {
+test('real git: rebased flow base — personal refuses (integrity), work recorded sha, pin carries it (PMR-5NZB)', async () => {
   const { repo, wt, shaA } = await setupFlow()
   // Another flow lands on main (touches other.txt), then our branch is
-  // rebased onto the moved main — the PMR-1KAE guided procedure that
-  // silently staled the recorded flowbasesha pin.
+  // rebased onto the moved main — the mid-flow rebase that used to move
+  // the review base silently (PMR-7N3D policy, replaced by PMR-5NZB).
   commit(repo, 'other.txt', 'unrelated-main-commit')
-  const mainTip = git(repo, 'rev-parse', 'main')
   git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'rebase', '-q', 'main')
 
-  // Personal: rebase-aware local merge-base vs the recorded flowbase
-  // BRANCH — the new main tip, so the review spread carries only the
-  // flow's own commits (ISC-2). Local-only: never <base>@{upstream}
-  // (PMR-MH1Y/DQ7Z).
+  // Personal: the rebase breaks the stable-range integrity probe
+  // (merge-base(HEAD, flowbase) !== flowbasesha) → fail-closed refusal
+  // naming the integrity failure and the human recovery — never a
+  // moving-base review.
   const personal = await resolveBranchRefForReview(
     makeRealPi(),
     'main',
     wt,
     'personal',
   )
-  assert.equal(personal, mainTip)
+  assert.equal(personal.kind, 'refuse')
+  if (personal.kind === 'refuse') {
+    assert.match(personal.reason, /integrity check failed/)
+    assert.match(personal.reason, /STOP and ask the human/)
+  }
 
   // Work: the recorded sha still anchors — deliberately unchanged (ISC-4).
   const work = await resolveBranchRefForReview(makeRealPi(), 'main', wt, 'work')
-  assert.equal(work, shaA)
+  assert.equal(work.kind, 'resolved')
+  if (work.kind !== 'resolved') {
+    assert.fail('work mode must resolve the recorded sha')
+  }
+  assert.equal(work.sha, shaA)
 
   // PMR-6EEW pin path: the resolved SHA plumbed as target.branch carries
   // through buildReviewGatePin as the pin's baseSha — no re-resolution
   // drift downstream.
   const pin = await buildReviewGatePin(
     exec,
-    { type: 'baseBranch', branch: personal },
+    { type: 'baseBranch', branch: work.sha },
     wt,
   )
   assert.ok(pin, 'pin built')
   if (pin) {
-    assert.equal(pin.baseSha, mainTip)
+    assert.equal(pin.baseSha, shaA)
   }
+})
+
+test('real git: unrebased personal flow resolves the recorded creation-time sha (PMR-5NZB)', async () => {
+  const { wt, shaA } = await setupFlow()
+  // No rebase, no main advance: the stable-range probe passes and the
+  // personal review pins exactly the creation-time flowbasesha (ISC-1).
+  const result = await resolveBranchRefForReview(
+    makeRealPi(),
+    'main',
+    wt,
+    'personal',
+  )
+  assert.deepEqual(result, { kind: 'resolved', sha: shaA })
+})
+
+test('real git: unbound personal review keeps the legacy requested branch (non-flow)', async () => {
+  const { repo } = await setupFlow()
+  // The session checkout sits on `main` with no branch.main.flowbase
+  // recorded — a plain non-flow branch review. Unbound is NOT a refusal:
+  // the legacy requested branch flows through unchanged.
+  const result = await resolveBranchRefForReview(
+    makeRealPi(),
+    'main',
+    repo,
+    'personal',
+  )
+  assert.deepEqual(result, { kind: 'legacy', ref: 'main' })
+})
+
+test('real git: flow worktree without flowbasesha — personal refuses, work legacy (PMR-5NZB)', async () => {
+  const { wt } = await setupFlow()
+  // Legacy/damaged worktree: the base branch is recorded but the
+  // creation-time SHA is missing.
+  git(wt, 'config', '--unset', 'branch.feat/x.flowbasesha')
+
+  // Personal: fail-closed refusal with the recovery text.
+  const personal = await resolveBranchRefForReview(
+    makeRealPi(),
+    'main',
+    wt,
+    'personal',
+  )
+  assert.equal(personal.kind, 'refuse')
+  if (personal.kind === 'refuse') {
+    assert.match(personal.reason, /creation-time SHA is missing/)
+    assert.match(personal.reason, /STOP and ask the human/)
+  }
+
+  // Work: byte-for-byte the pre-PMR-5NZB behavior — sha ?? requestedBranch
+  // → the requested branch (ISC-4).
+  const work = await resolveBranchRefForReview(makeRealPi(), 'main', wt, 'work')
+  assert.deepEqual(work, { kind: 'legacy', ref: 'main' })
 })

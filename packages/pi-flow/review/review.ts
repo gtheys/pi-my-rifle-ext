@@ -67,12 +67,12 @@ import {
   createEventWriter,
   type EventWriter,
 } from '../server/writer.ts'
-import {
-  type Exec,
-  getMergeBase,
-  resolveFlowRange,
-} from '../shared/diff-base.ts'
+import { type Exec, getMergeBase } from '../shared/diff-base.ts'
 import { readFlowBase } from '../shared/flow-base.ts'
+import {
+  resolveStableRange,
+  stableRefusalText,
+} from '../shared/stable-range.ts'
 import {
   type ResolvedWorktree,
   resolveReviewWorktree,
@@ -326,34 +326,53 @@ export async function buildReviewGatePin(
   return built
 }
 
-// AIDEV-NOTE: PMR-R4AP/PMR-7N3D — mode-keyed flow review base, extracted
+// AIDEV-NOTE: PMR-R4AP/PMR-5NZB — mode-keyed flow review base, extracted
 // as an exported seam so real-git tests drive both modes without Pi config.
 // In a flow worktree the review base is NOT whatever branch name the agent
 // typed or origin/<branch>: work mode keeps the SHA recorded at worktree
 // create (same value deviation_review uses); personal mode resolves the
-// REBASE-AWARE base — merge-base of HEAD and the LOCAL recorded flowbase
-// branch — through the ONE shared local-only resolver (resolveFlowRange),
-// so the review and deviation gates agree by construction (PMR-R4AP).
-// Returns a resolved SHA (never a branch NAME): downstream consumers
-// (buildReviewGatePin, buildReviewPrompt, buildSemReviewInstructions —
-// which omits cwd, isEmptyBranchRange, the ocr args) each call
-// getMergeBase(exec, target.branch, …); a raw SHA has no
-// `<sha>@{upstream}`, so they all land on local `merge-base HEAD <sha>` ==
-// the resolved SHA — no per-consumer plumbing needed. Substituting the
-// branch NAME instead would re-resolve through the base's upstream ref —
-// the PMR-MH1Y/DQ7Z regression, forbidden in personal mode (it never
-// pushes, upstream lags local main and sweeps unrelated commits in).
-// Resolution failure falls back to the legacy refs so the
-// isEmptyBranchRange refusal in the tool execute still produces the
-// friendly empty-range error.
+// STABLE range through the ONE shared resolver (shared/stable-range.ts) —
+// the recorded creation-time flowbasesha, integrity-probed by
+// merge-base(HEAD, <local flowbase branch>) === flowbasesha — so the
+// review and deviation gates agree by construction (PMR-R4AP).
+// Returns a typed result, never a bare string:
+// - 'resolved' carries a SHA (never a branch NAME): downstream consumers
+//   (buildReviewGatePin, buildReviewPrompt, buildSemReviewInstructions —
+//   which omits cwd, isEmptyBranchRange, the ocr args) each call
+//   getMergeBase(exec, target.branch, …); a raw SHA has no
+//   `<sha>@{upstream}`, so they all land on local `merge-base HEAD <sha>`
+//   == the resolved SHA — no per-consumer plumbing needed. Substituting
+//   the branch NAME instead would re-resolve through the base's upstream
+//   ref — the PMR-MH1Y/DQ7Z regression, forbidden in personal mode (it
+//   never pushes, upstream lags local main and sweeps unrelated commits
+//   in).
+// - 'legacy' carries the requested branch for unbound (non-flow) reviews
+//   and for legacy work-mode worktrees without a recorded sha — unchanged
+//   behavior; the isEmptyBranchRange refusal in the tool execute still
+//   produces the friendly empty-range error for those.
+// - 'refuse' is the personal fail-closed outcome (diverged / no-sha /
+//   corrupt-sha / range-error) and becomes the tool's isError result
+//   BEFORE the empty-range check — a bound personal worktree never
+//   silently falls back to a moving base.
+// AIDEV-NOTE: PMR-7N3D (REPLACED by PMR-5NZB — kept as history) — personal
+// mode used to resolve the gate-time base as the rebase-aware
+// merge-base(HEAD, <local flowbase branch>) and fell back to the recorded
+// sha / requested branch on resolution failure. The stable-range contract
+// inverted that policy: the recorded sha is the pin and a moved merge-base
+// is an integrity failure that refuses, not a new base.
+export type BranchReviewRef =
+  | { kind: 'resolved'; sha: string }
+  | { kind: 'legacy'; ref: string }
+  | { kind: 'refuse'; reason: string }
+
 export async function resolveBranchRefForReview(
   pi: ExtensionAPI,
   requestedBranch: string,
   cwd: string,
   mode: WorkMode | (() => Promise<WorkMode>),
-): Promise<string> {
+): Promise<BranchReviewRef> {
   const recorded = await readFlowBase(execOf(pi), cwd)
-  if (!recorded.ok) return requestedBranch
+  if (!recorded.ok) return { kind: 'legacy', ref: requestedBranch }
   // AIDEV-NOTE: PMR-1W7N — the mode is resolved LAZILY, only once a flow
   // base is actually recorded: a non-flow branch review (or a hermetic mock
   // test) never touches pi-flow config, so a malformed config file cannot
@@ -364,27 +383,28 @@ export async function resolveBranchRefForReview(
   } else {
     resolvedMode = mode
   }
-  // AIDEV-NOTE: PMR-5NZB — TEMPORARY compatibility guard (owned by the
-  // PMR-5NZB subtask tree): the personal mode-profile row flipped to
-  // 'recorded-sha-integrity' while this consumer still resolves the legacy
-  // gate-time merge-base below. Keying on === 'recorded-sha' keeps work
-  // byte-for-byte and personal identical to the pre-flip behavior until
-  // the review-gate subtask (plan 1.3) reworks resolveBranchRefForReview
-  // onto resolveStableRange — do not "fix" the fall-through in the
-  // meantime.
-  if (MODE_PROFILE[resolvedMode].baseResolution === 'recorded-sha') {
-    if (recorded.value.sha !== null) return recorded.value.sha
-    return requestedBranch
+  if (MODE_PROFILE[resolvedMode].baseResolution === 'recorded-sha-integrity') {
+    // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
+    // stable-range resolver; its typed refusal becomes the gate's
+    // fail-closed 'refuse' with the recovery text intact. A no-binding
+    // race (the base vanished between the read above and the probe) keeps
+    // the legacy non-flow behavior rather than refusing.
+    const stable = await resolveStableRange(execOf(pi), cwd)
+    if (!stable.ok) {
+      if (stable.kind === 'no-binding') {
+        return { kind: 'legacy', ref: requestedBranch }
+      }
+      return { kind: 'refuse', reason: stableRefusalText(stable, 'review') }
+    }
+    return { kind: 'resolved', sha: stable.value.baseSha }
   }
-  const range = await resolveFlowRange(
-    execOf(pi),
-    cwd,
-    recorded.value.branch,
-    recorded.value.branch,
-  )
-  if (range.ok) return range.value.baseSha
-  if (recorded.value.sha !== null) return recorded.value.sha
-  return requestedBranch
+  // AIDEV-NOTE: PMR-5NZB — work mode byte-for-byte unchanged: the recorded
+  // flowbasesha anchors the review; a legacy worktree without one keeps
+  // the requested branch. No integrity probe, no stable-range resolver.
+  if (recorded.value.sha !== null) {
+    return { kind: 'resolved', sha: recorded.value.sha }
+  }
+  return { kind: 'legacy', ref: requestedBranch }
 }
 
 /** Echo-contract section appended to the reviewer prompt when pinned. */
@@ -2669,23 +2689,40 @@ ${result.summary}`
         }
       }
       const reviewCwd = cwdResult.cwd
-      // AIDEV-NOTE: PMR-R4AP (amended by PMR-7N3D) — in a flow worktree the
+      // AIDEV-NOTE: PMR-R4AP (amended by PMR-5NZB) — in a flow worktree the
       // review base is resolved by resolveBranchRefForReview (see its note:
-      // work → recorded sha, personal → rebase-aware local-only merge-base,
+      // work → recorded sha, personal → stable-range integrity resolver,
       // ONE resolved SHA plumbed to all consumers), not whatever branch
-      // name the agent typed or origin/<branch>.
+      // name the agent typed or origin/<branch>. A 'refuse' result is the
+      // personal fail-closed integrity outcome: it returns isError with
+      // the stable-range recovery text BEFORE the empty-range check below
+      // — never a moving-base review.
       let branchRef = ''
       if (p.type === 'branch') {
         // AIDEV-NOTE: PMR-1W7N — thunk, not a value: resolveMode loads
         // pi-flow config (and throws on a malformed file), which must only
         // happen once resolveBranchRefForReview confirms a recorded flow
         // base. Plain non-flow `/review branch main` stays config-free.
-        branchRef = await resolveBranchRefForReview(
+        const baseResolution = await resolveBranchRefForReview(
           pi,
           p.branch,
           reviewCwd,
           () => resolveMode(pi, reviewCwd),
         )
+        if (baseResolution.kind === 'refuse') {
+          return {
+            content: [{ type: 'text', text: baseResolution.reason }],
+            // AIDEV-NOTE: isError results omit details — a fabricated
+            // empty hint would mislead consumers. See pr-quality/index.ts.
+            details: undefined,
+            isError: true,
+          }
+        }
+        if (baseResolution.kind === 'resolved') {
+          branchRef = baseResolution.sha
+        } else {
+          branchRef = baseResolution.ref
+        }
       }
       if (
         p.type === 'branch' &&
