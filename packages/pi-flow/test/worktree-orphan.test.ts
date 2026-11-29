@@ -498,6 +498,81 @@ test('cleanupOrphanedWorktree: unmerged personal orphan is kept-all with the dec
   })
 })
 
+// --- PMR-PB3Z review blocker — detached-HEAD orphan with branch=null ---
+//
+// AIDEV-NOTE: PMR-PB3Z (fix-round blocker) — when the note branch is null
+// the engine derives it via `git rev-parse --abbrev-ref HEAD`; a detached
+// worktree yields the literal string 'HEAD', and the personal merged proof
+// `git merge-base --is-ancestor HEAD main` then runs with cwd=main —
+// vacuously true — so an UNMERGED detached commit is treated as merged and
+// the orphan is removed. Expected behavior: defer, name the detached HEAD,
+// and give a manual recovery action.
+
+test('cleanupOrphanedWorktree: detached-HEAD orphan with branch=null defers instead of deleting unmerged work', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-detached-')
+    // Detach the worktree at main BEFORE committing, then add a commit
+    // that exists on no branch — the vacuous-true merged proof must not
+    // be allowed to delete it.
+    git(fixture.wtPath, 'checkout', '-q', '--detach', 'main')
+    commit(
+      fixture.wtPath,
+      'detached-work.txt',
+      'unmerged work on detached HEAD',
+    )
+    const detachedSha = git(fixture.wtPath, 'rev-parse', 'HEAD')
+    assert.notEqual(
+      detachedSha,
+      git(fixture.repo, 'rev-parse', 'main'),
+      'the detached commit is ahead of main (unmerged)',
+    )
+
+    const { exec, executed } = makeOrphanExec({ agents: [] })
+    const effects = makeFakeEffects(true)
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      effects,
+      makeInput(fixture, { branch: null }),
+    )
+
+    assert.equal(
+      summary.action,
+      'deferred',
+      `detached-HEAD orphan with unmerged commits must defer, not be removed: ${summary.reason}`,
+    )
+    assert.match(
+      summary.reason,
+      /detached/i,
+      'deferral reason names the detached HEAD as the blocker',
+    )
+    assert.match(
+      summary.reason,
+      /manually/,
+      'deferral names a manual recovery action',
+    )
+    assert.equal(
+      effects.declarations.length,
+      0,
+      'nothing declared for a detached-HEAD orphan',
+    )
+    assert.ok(
+      executed.every((c) => !c.startsWith('git worktree remove')),
+      'no removal attempted for a detached-HEAD orphan',
+    )
+    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
+    assert.equal(
+      git(fixture.wtPath, 'rev-parse', 'HEAD'),
+      detachedSha,
+      'the unmerged detached commit is still checked out',
+    )
+    assert.equal(
+      readFileSync(path.join(fixture.wtPath, 'detached-work.txt'), 'utf8'),
+      'unmerged work on detached HEAD\n',
+      'the unmerged detached content remains readable after the call',
+    )
+  })
+})
+
 test('cleanupOrphanedWorktree: a live agent with unknown status inside the orphan path defers (unknown-means-live)', async () => {
   await withPaneId(undefined, async () => {
     const fixture = makeOrphanFixture('pi-flow-orphan-agent-')

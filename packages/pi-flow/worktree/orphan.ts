@@ -123,6 +123,18 @@ export async function cleanupOrphanedWorktree(
       }
       branch = derived.stdout.trim()
     }
+    // AIDEV-NOTE: PMR-PB3Z (fix-round blocker) — a detached-HEAD worktree
+    // yields the literal branch name 'HEAD' (supplied or derived). The
+    // personal merged proof `git merge-base --is-ancestor HEAD main` would
+    // then resolve HEAD in the MAIN checkout — vacuously true — and an
+    // unmerged detached commit would be deleted as if merged. Defer BEFORE
+    // any status/agent/removal side effect and name a recovery action.
+    if (branch === 'HEAD') {
+      return annotateOutcome(
+        'deferred',
+        `orphan worktree ${wtPath} has a detached HEAD — merged proof is impossible without a branch name; check out or identify the actual branch in the worktree before retrying, or remove manually only after preserving/verifying the work (git worktree remove ${wtPath})`,
+      )
+    }
 
     // Only byte-identical untracked `.pi/plans/` mirrors are removable.
     // All other dirt defers before the agent probe; equal worktree/main
