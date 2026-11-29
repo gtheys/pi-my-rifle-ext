@@ -208,6 +208,8 @@ import {
   createEventWriter,
   type EventWriter,
 } from './server/writer.ts'
+import type { Exec } from './shared/diff-base.ts'
+import { refIsAncestor } from './shared/flow-base.ts'
 import sonarqubeExtension from './sonarqube/sonarqube.ts'
 import { registerSpecCommands } from './spec-review/commands.ts'
 import { registerOpenInPane } from './spec-review/open-in-pane.ts'
@@ -226,6 +228,7 @@ import { registerFlowSubmitTool } from './tools/flow-submit.ts'
 import {
   createLandingState,
   defaultResolveHead,
+  defaultResolveMainRepo,
   defaultSuiteRunner,
   registerLandTool,
 } from './tools/land.ts'
@@ -1096,6 +1099,43 @@ export default function (
     // completion gate through this dep (load-bearing: the loop halts
     // label_reset_failed when it is absent or fails).
     removeAvenLabel: (ref, label) => removeAvenLabel(ref, label),
+    // AIDEV-NOTE: PMR-5THZ — production landing proof for the personal
+    // merge-main validate→feedback gate (flow/loop-settle.ts; the /flow
+    // start/resume reconciliation reuses the same closure). The branch comes
+    // STRICTLY from the ref-matched bound flow worktree — no silent
+    // rev-parse fallback, which could feed the gate a possibly-wrong branch.
+    // The main checkout is resolved with the land.ts porcelain parsing
+    // (defaultResolveMainRepo — no third parser) and the probe is the
+    // shared refIsAncestor tri-state (shared/flow-base.ts) against the
+    // literal 'main' descendant (the worktree/index.ts cleanup precedent).
+    // Every failure leg returns {ok:false} so the loop halts fail-closed
+    // with landing_check_failed instead of advancing on a guess.
+    isFlowBranchLanded: async (ref) => {
+      const wt = getFlowWorktree()
+      if (wt === null) {
+        return {
+          ok: false,
+          reason:
+            'no flow worktree is bound — cannot tell which branch to prove merged',
+        }
+      }
+      if (wt.ref !== ref) {
+        return {
+          ok: false,
+          reason: `the bound flow worktree belongs to ${wt.ref}, not ${ref} — refusing to prove ancestry for a foreign branch`,
+        }
+      }
+      const mainRepo = await defaultResolveMainRepo()
+      if (mainRepo === null) {
+        return {
+          ok: false,
+          reason:
+            'cannot resolve the main checkout (git worktree list --porcelain failed or returned no worktree)',
+        }
+      }
+      const exec: Exec = (cmd, args, options) => pi.exec(cmd, args, options)
+      return refIsAncestor(exec, mainRepo, wt.branch, 'main')
+    },
     readPlanState: (ref) => readPlanState(ref),
     hasFreshBlockers: (ref, since) => readFreshBlockers(ref, since),
     avenNote: (ref, text) => writeAvenNote(ref, text),

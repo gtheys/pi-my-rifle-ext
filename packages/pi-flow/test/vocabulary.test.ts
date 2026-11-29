@@ -29,7 +29,7 @@ test('FLOW_STATES is the v2 state enum (6 values)', () => {
   )
 })
 
-test('FLOW_REASONS is the v2 reason enum (13 values)', () => {
+test('FLOW_REASONS is the v2 reason enum (14 values)', () => {
   assert.deepEqual(
     [...FLOW_REASONS],
     [
@@ -48,6 +48,9 @@ test('FLOW_REASONS is the v2 reason enum (13 values)', () => {
       'human_ask_pending',
       'prompt_send_failed',
       'aven_read_failed',
+      // PMR-5THZ: the personal merge-main landing gate could not prove
+      // branch ancestry in local main — fail-closed halt, machine wait.
+      'landing_check_failed',
     ],
   )
 })

@@ -52,12 +52,13 @@ export interface FlowLoopDeps {
    */
   hasFreshBlockers?(ref: string, sinceIso: string): Promise<boolean>
   /**
-   * PMR-B033: remove a lifecycle label from the ref (the implement-gate
-   * reset on blocker route-back). false = removal failed. Optional for type
-   * compatibility only — ABSENT IS FAIL-CLOSED: the reset is load-bearing
-   * (unlike the best-effort avenLabel), so a missing dep halts the run with
-   * label_reset_failed instead of silently re-introducing the premature
-   * advance the stale label causes.
+   * PMR-B033: remove a lifecycle label from the ref (the two-gate reset on
+   * blocker route-back — PMR-5THZ widened it from the implement gate alone
+   * to 'active' AND 'review-passed'). false = removal failed. Optional for
+   * type compatibility only — ABSENT IS FAIL-CLOSED: the reset is
+   * load-bearing (unlike the best-effort avenLabel), so a missing dep halts
+   * the run with label_reset_failed instead of silently re-introducing the
+   * premature advance the stale label causes.
    */
   removeAvenLabel?(ref: string, label: string): Promise<boolean>
   /**

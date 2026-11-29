@@ -16,6 +16,7 @@ import { PHASE_LABEL, type Phase } from './orchestrate.ts'
 import {
   buildPhasePrompt,
   fixRoundSuffix,
+  landingContinuationSuffix,
   type PhasePromptInput,
 } from './phase-prompts.ts'
 import type { V2EmissionGuard } from './v2-emission.ts'
@@ -257,6 +258,53 @@ export class FlowSettleEngine {
         'label_miss',
       )
       return
+    }
+    // AIDEV-NOTE: PMR-5THZ — landing gate on the personal merge-main
+    // validate→feedback transition. The label-present branch is the only
+    // advance path, so a stale 'review-passed' (or a projected-but-unlanded
+    // run) may never authorize feedback: fresh git ancestry of the flow
+    // branch in local main is required, probed through the optional
+    // isFlowBranchLanded dep (production: refIsAncestor in
+    // shared/flow-base.ts over the ref-matched bound worktree + main
+    // checkout, wired in index.ts). Fail-closed: dep absent or a failed
+    // probe halts with landing_check_failed. Git healthy but unmerged is a
+    // CONTINUATION, not a halt — the agent is mid-landing, so the validate
+    // prompt is re-sent with the landing-continuation suffix; sendPhasePrompt
+    // re-arms (awaitingOutcome + running snapshot) and refreshing
+    // validateStartedAt is sound because the hoisted in-flight/blocker
+    // guards above run before any re-send, so pre-watermark notes were
+    // already evaluated. Yolo landing stays agent-owned and work mode lands
+    // via PR — neither is gated (ISC-8/9). This is the settle-site half of
+    // the shared guard vocabulary in flow/landing-guard.ts (the /flow
+    // start/resume reconciliation is the other call site).
+    if (phase === 'validate') {
+      const promptInput = this.runState.promptInput
+      if (promptInput.mode === 'personal' && promptInput.yolo !== true) {
+        const proof = await this.deps.isFlowBranchLanded?.(this.runState.ref)
+        if (proof === undefined || !proof.ok) {
+          let cause: string
+          if (proof === undefined) {
+            cause =
+              'the isFlowBranchLanded dep is not wired (absent is fail-closed)'
+          } else {
+            cause = proof.reason
+          }
+          await this.host.halt(
+            'validate',
+            `landing check failed: ${cause} — cannot prove the flow branch is merged into main, so the loop refuses to enter feedback; fix git/the bound flow worktree and rerun /flow ${this.runState.ref}`,
+            'landing_check_failed',
+          )
+          return
+        }
+        if (!proof.value) {
+          const ref = this.runState.ref
+          const text = `validate settled with "${label}" present but the flow branch is not yet an ancestor of main — continuing the landing instead of entering feedback`
+          this.deps.journal({ kind: 'note', at: now(), ref, text })
+          this.deps.notify(`/flow ${ref}: ${text}`, 'info')
+          await this.sendPhasePrompt('validate', landingContinuationSuffix(ref))
+          return
+        }
+      }
     }
     await this.host.advanceAfter(phase, labels)
   }

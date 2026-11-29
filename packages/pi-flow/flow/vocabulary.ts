@@ -49,7 +49,11 @@ export type FlowState =
  * `label_reset_failed` was added by PMR-B033 (the blocker route-back's gate
  * reset — removing the stale implement completion label before re-injecting
  * implement — failed, so the run halts fail-closed instead of auto-advancing
- * on the stale label).
+ * on the stale label);
+ * `landing_check_failed` was added by PMR-5THZ (the personal merge-main
+ * landing gate at the validate settle could not prove ancestry of the flow
+ * branch in local main — dep absent or the git probe failed — so the run
+ * halts fail-closed instead of entering feedback on an unlanded branch).
  */
 export type FlowReason =
   | 'spec_approval_pending'
@@ -65,6 +69,7 @@ export type FlowReason =
   | 'human_ask_pending'
   | 'prompt_send_failed'
   | 'aven_read_failed'
+  | 'landing_check_failed'
 
 /** Who can unblock a wait: the operator (human) or the machine itself. */
 export type WaitKind = 'human' | 'machine'
@@ -94,6 +99,7 @@ export const FLOW_REASONS: readonly FlowReason[] = [
   'human_ask_pending',
   'prompt_send_failed',
   'aven_read_failed',
+  'landing_check_failed',
 ]
 
 /**
@@ -131,6 +137,12 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   human_ask_pending: 'human',
   prompt_send_failed: 'machine',
   aven_read_failed: 'machine',
+  // AIDEV-NOTE: PMR-5THZ — machine wait: the personal merge-main landing
+  // gate at the validate settle could not obtain a git ancestry proof (the
+  // isFlowBranchLanded dep is absent or the probe failed). Nothing
+  // interactive to answer; recovery is fixing git/the bound flow worktree
+  // and rerunning /flow <ref>.
+  landing_check_failed: 'machine',
 }
 
 /**

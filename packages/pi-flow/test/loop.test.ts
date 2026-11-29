@@ -30,6 +30,13 @@ interface Harness {
   // can pin that a failed SECOND removal (review-passed) also halts
   // fail-closed. Overrides removeLabelResult for the matching label.
   removeLabelFailFor?: { label: string; mode: 'false' | 'throw' }
+  // AIDEV-NOTE: PMR-5THZ — landing-proof fake for the personal validate
+  // landing gate. landed: true = the flow branch is an ancestor of main,
+  // false = git healthy but unmerged, 'error' = the probe fails ({ok:false}).
+  // The dep-absent case is covered by setting h.deps.isFlowBranchLanded to
+  // undefined in the test itself (fail-closed matrix). Mutating h.landed
+  // between settles simulates the agent landing the branch.
+  landed?: boolean | 'error'
 }
 
 function makeHarness(labels: string[] | null = []): Harness {
@@ -94,6 +101,18 @@ function makeHarness(labels: string[] | null = []): Harness {
     },
     sendPrompt: (prompt) => {
       h.sent.push(prompt)
+    },
+    // AIDEV-NOTE: PMR-5THZ — fake landing proof for the personal validate
+    // gate. Default false (unmerged) is fail-safe: a test that forgets to
+    // set h.landed gets the continuation, never a silent advance.
+    isFlowBranchLanded: async () => {
+      if (h.landed === 'error') {
+        return {
+          ok: false as const,
+          reason: 'git merge-base --is-ancestor failed (fake)',
+        }
+      }
+      return { ok: true as const, value: h.landed ?? false }
     },
   }
   return h
@@ -506,8 +525,14 @@ test('start: works without an optional resetLandingState dep', async () => {
   assert.equal(loop.isActive(), true)
 })
 
+// AIDEV-NOTE: PMR-5THZ — rewritten (developer-approved): advancing into
+// feedback now additionally requires the landing proof, so the harness fake
+// reports the branch as merged. The PMR-81SX intent is preserved: a
+// review-passed validate settle advances into the personal feedback
+// wrap-up — now backed by real ancestry instead of the label alone.
 test('personal: review-passed after validate advances into the feedback wrap-up (PMR-81SX)', async () => {
   const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = true // flow branch is an ancestor of local main
   const loop = createFlowLoop(h.deps)
   await loop.start({ ...startInput(), phase: 'validate' })
   await loop.onSettled()
@@ -564,6 +589,130 @@ test('personal: stale review-passed with fresh blockers routes back instead of a
     { ref: 'TP-1', label: 'review-passed' },
   ])
   assert.deepEqual(h.labels, ['planned'])
+  assert.equal(loop.isActive(), true)
+})
+
+// AIDEV-NOTE: PMR-5THZ — ISC-2: git healthy but unmerged is a CONTINUATION,
+// not a halt and not an advance. The loop re-sends the validate prompt with
+// the landing-continuation suffix (points at finishing the landing, never
+// at redoing review), stays armed in validate, and a later settle after the
+// real merge advances into feedback.
+test('personal: unmerged branch at validate settle re-sends the landing continuation, never feedback (PMR-5THZ)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false // git healthy, branch not yet an ancestor of main
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  // No advance: no phase-complete(validate), no feedback phase-start/prompt.
+  assert.equal(h.sent.length, 2)
+  assert.doesNotMatch(h.sent[1], /Feedback phase/)
+  const phaseComplete = h.events.find((e) => e.kind === 'phase-complete')
+  assert.equal(phaseComplete, undefined)
+  // The re-sent prompt is the validate prompt + the landing continuation:
+  // finish the landing, do NOT redo review, do NOT re-call the gate.
+  assert.match(h.sent[1], /Validate phase/)
+  assert.match(h.sent[1], /LANDING CONTINUATION/)
+  assert.match(h.sent[1], /NOT yet an ancestor of local main/)
+  assert.match(h.sent[1], /flow_land with route=merge-main/)
+  assert.match(h.sent[1], /do NOT redo review/)
+  assert.match(h.sent[1], /Do NOT call flow_phase_complete again/)
+  // The run stays armed in validate; the continuation is visible to the human.
+  assert.equal(loop.isActive(), true)
+  assert.ok(
+    h.notifications.some(
+      (n) => n.level === 'info' && /continuing the landing/.test(n.message),
+    ),
+  )
+  // ISC-2 second half: the agent lands the branch, the next settle advances.
+  h.landed = true
+  await loop.onSettled()
+  assert.equal(h.sent.length, 3)
+  assert.match(h.sent[2], /Feedback phase/)
+  const advanced = h.events.filter(
+    (e) => e.kind === 'phase-complete' && e.phase === 'validate',
+  )
+  assert.equal(advanced.length, 1)
+  assert.equal(loop.isActive(), true)
+})
+
+// AIDEV-NOTE: PMR-5THZ — ISC-6/ISC-A-1: a failed ancestry probe halts
+// fail-closed with landing_check_failed and an actionable recovery — never
+// feedback, never a silent substitution of label/receipt evidence.
+test('personal: landing probe failure halts fail-closed with landing_check_failed (PMR-5THZ)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = 'error'
+  h.deps.journalV2 = (event) => {
+    h.events.push(event)
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  assert.equal(h.sent.length, 1, 'no feedback prompt, no continuation')
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /flow halted at validate: landing check failed/)
+  assert.match(h.notes[0].text, /rerun \/flow TP-1/)
+  assert.ok(
+    h.events.some(
+      (e) =>
+        e.kind === 'state-change' &&
+        e.state === 'halted' &&
+        e.reason === 'landing_check_failed',
+    ),
+    'the halt carries the landing_check_failed v2 reason',
+  )
+})
+
+// AIDEV-NOTE: PMR-5THZ — ISC-6: an absent isFlowBranchLanded dep is
+// fail-closed exactly like a failed probe (the PMR-B033 absent-is-fail-
+// closed pattern): halt, never feedback.
+test('personal: absent isFlowBranchLanded dep halts fail-closed (PMR-5THZ)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.deps.isFlowBranchLanded = undefined
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  assert.equal(h.sent.length, 1, 'no feedback prompt, no continuation')
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /flow halted at validate: landing check failed/)
+  assert.match(h.notes[0].text, /isFlowBranchLanded dep is not wired/)
+  assert.match(h.notes[0].text, /rerun \/flow TP-1/)
+})
+
+// AIDEV-NOTE: PMR-5THZ — ISC-9: personal yolo landing stays agent-owned;
+// the gate must not run at all (even an unmerged fake dep never fires).
+test('personal yolo: no landing gate — validate settle advances unchanged (PMR-5THZ)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false // would continue a non-yolo run; yolo must ignore it
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ref: 'TP-1',
+    phase: 'validate',
+    promptInput: { ...PROMPT_INPUT, yolo: true },
+    yolo: true,
+  })
+  await loop.onSettled()
+  assert.equal(h.sent.length, 2)
+  assert.match(h.sent[1], /Feedback phase/)
+  assert.equal(loop.isActive(), true)
+})
+
+// AIDEV-NOTE: PMR-5THZ — ISC-8: work mode lands via PR (no local ancestry
+// gate); the label-present validate settle advances unchanged.
+test('work mode: no landing gate — validate settle advances unchanged (PMR-5THZ)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false // would continue a personal run; work mode must ignore it
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ref: 'TP-1',
+    phase: 'validate',
+    // AIDEV-NOTE: work-mode validate needs a workRoot to resolve the
+    // devctl scripts dir (pure path join, no existence check) — an empty
+    // list would block the prompt build at start (prompt_send_failed).
+    promptInput: { ...PROMPT_INPUT, mode: 'work', workRoots: ['/tmp/work'] },
+  })
+  await loop.onSettled()
+  assert.equal(h.sent.length, 2)
+  assert.match(h.sent[1], /Feedback phase/)
   assert.equal(loop.isActive(), true)
 })
 
