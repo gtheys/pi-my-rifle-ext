@@ -241,6 +241,92 @@ describe('executeFlowAnswer', () => {
     assert.match(notes[0] ?? '', /recorded/)
   })
 
+  // AIDEV-NOTE: PMR-5NZB 2.3 — review-pass head-stamping. The stamp is an
+  // OPTIONAL injected dep (dispatcher-owned, wired in index.ts); these tests
+  // pin the orchestration contract only: when it fires, and that a null or
+  // throwing stamp notifies the exact recovery without ever failing the
+  // answer itself.
+  describe('review-pass head-stamping (PMR-5NZB 2.3)', () => {
+    it('stamps a review pass with the ref and stays quiet on success', async () => {
+      const stamps: string[] = []
+      const { deps, notes } = makeDeps({
+        async stampReviewPass(ref) {
+          stamps.push(ref)
+          return { headSha: 'a'.repeat(40) }
+        },
+      })
+      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
+      assert.deepEqual(stamps, ['PMR-ZTVG'])
+      assert.equal(notes.length, 1)
+      assert.match(notes[0] ?? '', /PMR-ZTVG review=pass recorded/)
+    })
+
+    it('never stamps non-review or non-pass answers', async () => {
+      for (const choice of ['approve', 'reject', 'fail'] as AnswerChoice[]) {
+        let called = 0
+        const { deps } = makeDeps({
+          async stampReviewPass() {
+            called += 1
+            return { headSha: 'a'.repeat(40) }
+          },
+        })
+        await executeFlowAnswer({ ref: 'PMR-ZTVG', choice }, deps)
+        assert.equal(called, 0, `${choice} must never be head-stamped`)
+      }
+    })
+
+    it('a null stamp (worktree unbound) warns with the exact recovery and never fails the answer', async () => {
+      const notes: Array<{ msg: string; level: string }> = []
+      const { deps } = makeDeps({
+        notify(msg, level) {
+          notes.push({ msg, level })
+        },
+        async stampReviewPass() {
+          return null
+        },
+      })
+      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
+      assert.deepEqual(
+        notes.map((n) => n.level),
+        ['warning', 'info'],
+      )
+      assert.match(notes[0]?.msg ?? '', /pass recorded, but NOT head-pinned/)
+      assert.match(notes[0]?.msg ?? '', /fresh code_review pass/)
+      assert.match(
+        notes[0]?.msg ?? '',
+        /re-run \/flow answer after \/flow PMR-ZTVG binds the flow worktree/,
+      )
+      assert.match(notes[1]?.msg ?? '', /PMR-ZTVG review=pass recorded/)
+    })
+
+    it('a throwing stamp is fail-soft: same recovery warning, answer still succeeds', async () => {
+      const notes: Array<{ msg: string; level: string }> = []
+      const { deps, journal } = makeDeps({
+        notify(msg, level) {
+          notes.push({ msg, level })
+        },
+        async stampReviewPass() {
+          throw new Error('git boom')
+        },
+      })
+      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
+      assert.equal(journal.length, 1)
+      assert.deepEqual(
+        notes.map((n) => n.level),
+        ['warning', 'info'],
+      )
+      assert.match(notes[0]?.msg ?? '', /pass recorded, but NOT head-pinned/)
+      assert.match(notes[1]?.msg ?? '', /PMR-ZTVG review=pass recorded/)
+    })
+
+    it('no stampReviewPass dep → no stamp warning (backward compatible)', async () => {
+      const { deps, notes } = makeDeps()
+      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
+      assert.equal(notes.length, 1)
+      assert.match(notes[0] ?? '', /PMR-ZTVG review=pass recorded/)
+    })
+  })
+
   it('module sources contain no sendUserMessage and no pi import (no model turn, PMR-R5VB / ISC-6)', async () => {
     for (const rel of ['../flow/answer.ts', '../flow/answer-wake.ts']) {
       const source = await readFile(

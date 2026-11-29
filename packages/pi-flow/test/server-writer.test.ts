@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { readConfigFile, resolveRunServerEnabled } from '../config.ts'
+import { readRunEvents } from '../run-state.ts'
 import {
   EXPECTED_SERVER_PROTOCOL_VERSION,
   pidFilePath,
@@ -139,6 +140,73 @@ test('writer.recordJournalOnly never touches the projection', async () => {
     await assert.rejects(readFile(statePath, 'utf8'), /ENOENT/)
     const journal = await readFile(journalPath, 'utf8')
     assert.match(journal, /PMR-WR05/)
+  } finally {
+    await rm(agentDir, { recursive: true, force: true })
+  }
+})
+
+// AIDEV-NOTE: PMR-5NZB 2.3 — the answer-time code_review head stamp rides
+// the journalOnly closure BECAUSE of the behavior pinned here: the
+// recordRunEvent projection fold dedupes command-receipts by (command,
+// target), so a fix-round re-pass at a NEW head would be silently dropped.
+// These two tests are the behavioral regression evidence (the source-level
+// wiring pin in answer-wake-wiring.test.ts is not sufficient on its own).
+const HEAD_A = 'a'.repeat(40)
+const HEAD_B = 'b'.repeat(40)
+
+function codeReviewReceipt(ref: string, headSha: string) {
+  return {
+    kind: 'command-receipt' as const,
+    at: new Date().toISOString(),
+    ref,
+    command: 'code_review' as const,
+    target: ref,
+    headSha,
+    status: 'ok' as const,
+  }
+}
+
+test('journal-only seam: two code_review receipts at DIFFERENT heads both survive (PMR-5NZB 2.3)', async () => {
+  const agentDir = await tmpAgentDir()
+  try {
+    const writer = createEventWriter(agentDir, createDaemonAliveProbe(agentDir))
+    // The answer-stamp path: same ref/command/target, head moved between a
+    // fix round's two passes.
+    await writer.recordJournalOnly(codeReviewReceipt('PMR-WR10', HEAD_A))
+    await writer.recordJournalOnly(codeReviewReceipt('PMR-WR10', HEAD_B))
+    const events = await readRunEvents(agentDir, 'PMR-WR10')
+    const receipts = (events ?? []).filter((e) => e.kind === 'command-receipt')
+    assert.equal(receipts.length, 2, 'both head-pinned passes must survive')
+    assert.deepEqual(
+      receipts.map((e) => (e.kind === 'command-receipt' ? e.headSha : null)),
+      [HEAD_A, HEAD_B],
+      'journal order is append order — the newest pass is the LAST receipt',
+    )
+    // Journal-only route: the projection file stays absent.
+    const { statePath } = paths(agentDir, 'PMR-WR10')
+    await assert.rejects(readFile(statePath, 'utf8'), /ENOENT/)
+  } finally {
+    await rm(agentDir, { recursive: true, force: true })
+  }
+})
+
+test('contrast: the full recordRunEvent path silently DROPS a re-pass at a new head (why the stamp is journal-only)', async () => {
+  const agentDir = await tmpAgentDir()
+  try {
+    // Daemon absent → writer.record takes the full recordRunEvent path.
+    const writer = createEventWriter(agentDir, createDaemonAliveProbe(agentDir))
+    // A run-start projection must exist — a command-receipt folds against
+    // it (with no projection at all the receipt is dropped even earlier).
+    await writer.record(runStartEvent('PMR-WR11'))
+    await writer.record(codeReviewReceipt('PMR-WR11', HEAD_A))
+    await writer.record(codeReviewReceipt('PMR-WR11', HEAD_B))
+    const { journalPath } = paths(agentDir, 'PMR-WR11')
+    const journal = await readFile(journalPath, 'utf8')
+    assert.ok(journal.includes(HEAD_A), 'the first pass is journaled')
+    assert.ok(
+      !journal.includes(HEAD_B),
+      'the (command, target) dedup fold makes recordRunEvent skip the second append — the exact silent-drop the answer stamp must avoid',
+    )
   } finally {
     await rm(agentDir, { recursive: true, force: true })
   }

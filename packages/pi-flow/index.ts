@@ -148,6 +148,7 @@ import {
   type FlowBindingSnapshot,
   type FlowWorktree,
   getActiveFlowRef,
+  getFlowWorktree,
   parseFlowBindingSnapshot,
   reactivateFlowRef,
   restoreFlowBinding,
@@ -221,6 +222,7 @@ import { registerDeviationReviewTool } from './tools/deviation.ts'
 import { registerFlowSubmitTool } from './tools/flow-submit.ts'
 import {
   createLandingState,
+  defaultResolveHead,
   defaultSuiteRunner,
   registerLandTool,
 } from './tools/land.ts'
@@ -948,6 +950,40 @@ export default function (
       writeAvenNote: (ref, text) => writeAvenNote(ref, text),
       appendJournal: (event) => journalOnly(event),
       now: () => new Date().toISOString(),
+      // AIDEV-NOTE: PMR-5NZB 2.3 (decision D5) — head-stamp a durable review
+      // pass. Fail-closed on the BINDING (only the flow worktree bound to
+      // THIS ref may be stamped — never the session/main HEAD) but fail-soft
+      // for the answer: null/throw makes executeFlowAnswer warn that the
+      // pass is NOT head-pinned, never fail. The receipt is the same
+      // head-pinned code_review command-receipt shape the code_review tool
+      // writes, so a stamped answer and an in-session pass are
+      // indistinguishable to flow_land's durable-receipt adoption route.
+      // It rides the journalOnly closure (writer.recordJournalOnly), NOT
+      // recordRunEvent: the projection fold dedupes command-receipts by
+      // (command, target) and recordRunEvent skips the journal append when
+      // the fold returns unchanged state, so a fix-round re-pass at a NEW
+      // head would be silently dropped; the journal-only append always
+      // preserves the event and never touches the projection. The append
+      // itself is best-effort (the writer seam swallows io errors); a lost
+      // receipt is caught fail-closed at flow_land (no matching receipt →
+      // refusal), never a silent pass.
+      stampReviewPass: async (ref) => {
+        const wt = getFlowWorktree()
+        if (wt === null) return null
+        if (wt.ref !== ref) return null
+        const headSha = await defaultResolveHead(wt.path)
+        if (headSha === null) return null
+        await journalOnly({
+          kind: 'command-receipt',
+          at: new Date().toISOString(),
+          ref,
+          command: 'code_review',
+          target: ref,
+          headSha,
+          status: 'ok',
+        })
+        return { headSha }
+      },
       // AIDEV-NOTE: PMR-DMHH subtask 2.1 — post-record wake hook, fired by
       // executeFlowAnswer only after a successful receipt write. The typed
       // answer branch AND the zero-arg picker share makeAnswerDeps, so both
