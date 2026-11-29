@@ -12,10 +12,12 @@
 // node built-ins" was never literally true. The ENFORCEABLE contract is: every
 // module the daemon imports adds NO NEW runtime dependency beyond
 // run-state.ts + flow/reconcile.ts + flow/reconcile-deps.ts + flow/push.ts +
-// flow/liveness.ts + flow/cost-rows.ts + flow/run-health.ts +
+// flow/liveness.ts + flow/cost-rows.ts and its cost-rows-* submodules +
+// flow/run-health.ts +
 // flow/state-metrics.ts + flow/vocabulary.ts + aven/status.ts (all node
 // built-ins apart from that pre-existing one). flow/liveness.ts and
-// flow/cost-rows.ts (PMR-8MQH 3.2) are sanctioned because they import ONLY the
+// flow/cost-rows.ts with its cost-rows-* submodules (PMR-8MQH 3.2, PMR-45VS)
+// are sanctioned because they import ONLY the
 // node-only `@gtheys/pi-interactive-subagents` SUBPATH exports (`/usage`,
 // `/assignments`) — never the package root — and, like run-state.ts,
 // `assignments` transitively module-loads pi-coding-agent through

@@ -19,8 +19,10 @@
 // events render byte-identical lines, which is what the Pushgateway group body
 // depends on (flow/push.ts). The cycle this creates once 3.2 wires it in
 // (cost-rows → run-health → state-metrics → cost-rows) is ESM-safe for the
-// same reason the existing cost-rows ↔ run-health cycle is: every side exports
-// hoisted function declarations consumed at CALL time — never call
+// same reason the cost-rows ↔ run-health seam is: since the PMR-45VS split
+// `labelString` is DECLARED in './cost-rows-push.ts' and re-exported through
+// the './cost-rows.ts' facade, and every side of the seam exports hoisted
+// function declarations consumed at CALL time — never call
 // `labelString` from a module initializer here.
 //
 // THE DERIVATION CONTRACT (pinned by test/state-metrics.test.ts):

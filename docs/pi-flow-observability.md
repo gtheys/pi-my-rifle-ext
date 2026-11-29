@@ -774,7 +774,7 @@ the kept-metrics `piflow-retry-budget` rule proved it was still firing through t
 | `telemetry/loki.ts` | **fail-silent Loki pusher** (§6) — `buildLokiStream`/`buildEventLokiLabels`/`pushLokiEvent`. |
 | `telemetry/index.ts` | **Tempo step spans** (§8) — `stepSpanId`, `stepStart`/`stepStop`, `closePhaseSteps`/`closeOpenSteps`. Plus the unchanged OTLP root/phase/session/adhoc spans. |
 | `telemetry/attributes.ts` / `content.ts` / `exporter.ts` | Env → attributes, opt-in content capture, OTLP/HTTP JSON POST (unchanged). |
-| `flow/cost.ts`, `flow/cost-rows.ts`, `flow/cost-command.ts`, `flow/cost-autopush.ts` | `/flow-cost` rollup, the `buildPushBody` cost family, push to `<url>/metrics/job/pi-flow/ref/<ref>` (unchanged). |
+| `flow/cost.ts`, `flow/cost-rows.ts`, `flow/cost-rows-journal.ts`, `flow/cost-rows-push.ts`, `flow/cost-rows-rows.ts`, `flow/cost-command.ts`, `flow/cost-autopush.ts` | `/flow-cost` rollup, the `buildPushBody` cost family, push to `<url>/metrics/job/pi-flow/ref/<ref>` (unchanged). |
 | `flow/push.ts` | Node-only Pushgateway plumbing: `pushToGateway`, `fetchGroupBody`, `filterGroupLines` (the `#`-line drop behind the TYPE-line rule). |
 | `config.ts` / `config.schema.json` | The config boundary: `telemetry.loki` + `notify.desktop` blocks (TypeBox + checked-in schema mirror). |
 | `packages/pi-desktop-notify/notify.ts` | **`./notify` subpath** — node-only `dispatchNotification(config, summary, body)` + re-exported `loadConfig`, consumed dynamically by the fan-out. |

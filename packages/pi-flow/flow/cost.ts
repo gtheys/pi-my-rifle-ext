@@ -126,12 +126,13 @@ export function formatCostReport(
 }
 
 // AIDEV-NOTE (PMR-8MQH 1.2): the row/body half of the rollup + push-body
-// code lives in flow/cost-rows.ts (node-only by its own import list — see its
-// header for the import contract; its closure-edge AIDEV-QUESTION is
-// RESOLVED and recorded there: run-health.ts now imports `labelString` from
-// cost-rows.ts, so no session-side package-ROOT edge remains in the daemon's
-// closure). Re-exported here so every existing importer keeps working
-// unchanged; nothing was edited on the importing side.
+// code lives in the flow/cost-rows.ts module family (the cost-rows.ts facade
+// plus its cost-rows-* submodules since PMR-45VS — node-only by their own
+// import lists, see the facade header for the family import contract; its
+// closure-edge AIDEV-QUESTION is RESOLVED and recorded there: run-health.ts
+// now imports `labelString` from cost-rows.ts, so no session-side package-ROOT
+// edge remains in the daemon's closure). Re-exported here so every existing
+// importer keeps working unchanged; nothing was edited on the importing side.
 // AIDEV-NOTE (PMR-8MQH 1.3): `computeCostRollup` + `CostRollup` /
 // `CostRollupDeps` ALSO live in flow/cost-rows.ts (moved out of
 // flow/cost-command.ts), but they are deliberately re-exported from THERE,

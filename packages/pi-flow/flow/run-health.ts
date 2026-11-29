@@ -31,8 +31,11 @@
 // NOT './cost.ts' — cost.ts value-imports the pi-interactive-subagents root
 // (heavy extension graph), so an edge there would silently drag the session-
 // side runtime into this daemon-reachable module's closure. The OLD
-// cost.ts <-> run-health.ts cycle is gone; the NEW one here (cost-rows <->
-// run-health) is deliberate and ESM-safe: both sides export only hoisted
+// cost.ts <-> run-health.ts cycle is gone; the cycle here is now the family
+// seam cost-rows.ts -> cost-rows-push.ts -> run-health.ts -> cost-rows.ts
+// (PMR-45VS): labelString is DECLARED in './cost-rows-push.ts' and re-exported
+// through the './cost-rows.ts' facade, so this import site never moved. The
+// cycle stays deliberate and ESM-safe: every side exports only hoisted
 // function declarations consumed at call time, never at module init. The
 // closure guard in test/cost-rows-node-only.test.ts keeps cost.ts out of it.
 // AIDEV-NOTE (PMR-ZV9Y 3.2): the frozen block below is FROZEN-UNTIL-CUTOVER,

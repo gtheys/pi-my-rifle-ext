@@ -13,9 +13,10 @@
 // module instead of adding a second file pair. The 2.2 pass goes here too.
 //
 // Dependency contract (mirrors flow/reconcile-deps.ts:1-25 and the node-only
-// module contract in flow/cost-rows.ts:1-30): node built-ins +
-// ../run-state.ts + ./push.ts + ./reconcile-deps.ts + ./cost-rows.ts + the
-// `@gtheys/pi-interactive-subagents` `assignments`/`usage` SUBPATHS only.
+// module contract in the flow/cost-rows.ts header): node built-ins +
+// ../run-state.ts + ./push.ts + ./reconcile-deps.ts + ./cost-rows.ts and its
+// ./cost-rows-journal.ts / ./cost-rows-push.ts / ./cost-rows-rows.ts siblings
+// + the `@gtheys/pi-interactive-subagents` `assignments`/`usage` SUBPATHS only.
 // Never the package root, never `config.ts` (its `readConfigFile` THROWS on a
 // malformed file and its loader pulls `@earendil-works/pi-coding-agent` — a
 // daemon must degrade to defaults + warning instead), never a pi extension
@@ -135,7 +136,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Injected IO for one liveness pass. Everything impure lives here so the
  *  2.2 engine stays node-only and testable with fakes. The three reads
  *  `readRunEvents` / `listAssignmentRecords` / `readSessionFile` are exactly
- *  `CostRollupDeps` (flow/cost-rows.ts:628), so a `LivenessDeps` value can be
+ *  `CostRollupDeps` (flow/cost-rows.ts), so a `LivenessDeps` value can be
  *  handed to `computeCostRollup` unchanged — that is the point, not a
  *  coincidence: the liveness body must be the same rollup the terminal autopush
  *  renders. */
