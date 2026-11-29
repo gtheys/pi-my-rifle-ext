@@ -7,6 +7,9 @@ import {
   DEFAULT_RECIPES,
   mergeBashBlock,
   mergeIntercept,
+  rebaseBashIntercept,
+  runsJournalWrite,
+  runsJournalWriteBlock,
 } from '../flow/effect-gate.ts'
 import { landingIntercept } from '../flow/land-gate.ts'
 import { EFFECT_KINDS } from '../run-state.ts'
@@ -154,6 +157,32 @@ describe('buildEffectDeclaration', () => {
     rejectsWith({ ...valid, ref: '../evil' }, /ref/))
   it('rejects an unknown effect', () =>
     rejectsWith({ ...valid, effect: 'rm-rf' }, /effect/))
+  it('names every known kind — including rebase-flow — in the unknown-effect refusal', () => {
+    const input: unknown = { ...valid, effect: 'rm-rf' }
+    const result = buildEffectDeclaration(
+      input as Parameters<typeof buildEffectDeclaration>[0],
+    )
+    assert.equal(result.ok, false)
+    if (!result.ok) {
+      for (const kind of EFFECT_KINDS) {
+        assert.ok(
+          result.reason.includes(kind),
+          `refusal must list ${kind}: ${result.reason}`,
+        )
+      }
+      assert.ok(result.reason.includes('rebase-flow'))
+    }
+  })
+  it('accepts a rebase-flow declaration with a pre-rebase headSha', () => {
+    const result = buildEffectDeclaration({
+      ...valid,
+      effect: 'rebase-flow',
+      command: 'git -C /wt rebase origin/main',
+      headSha: 'b'.repeat(40),
+    })
+    assert.equal(result.ok, true)
+    if (result.ok) assert.equal(result.record.effect, 'rebase-flow')
+  })
   it('rejects an empty command', () =>
     rejectsWith({ ...valid, command: '' }, /command/))
   it('rejects an empty recipe', () =>
@@ -282,5 +311,139 @@ describe('PMR-VZEV: push and merge one-shots are independent', () => {
     // One-shot: the second identical merge re-blocks.
     const second = mergeIntercept(mergeCommand, ref, state.mergeAuthorized)
     assert.equal(second.action, 'block')
+  })
+})
+
+// --- PMR-5NZB 3.1 additions: rebase start-form interceptor + runs-journal
+// forge blocker ---
+
+describe('rebaseBashIntercept regex matrix', () => {
+  const ref = 'PMR-5NZB'
+  const blocked = (command: string) =>
+    rebaseBashIntercept(command, ref) !== null
+
+  it('blocks a plain rebase start', () => {
+    assert.equal(blocked('git rebase main'), true)
+  })
+  it('blocks a bare git rebase', () => {
+    assert.equal(blocked('git rebase'), true)
+  })
+  it('blocks an interactive rebase start', () => {
+    assert.equal(blocked('git rebase -i main'), true)
+  })
+  it('blocks a rebase with --onto', () => {
+    assert.equal(blocked('git rebase --onto x y main'), true)
+  })
+  it('blocks a rebase after global git options', () => {
+    assert.equal(blocked('git -C /wt rebase main'), true)
+  })
+  it('blocks a rebase after an && separator', () => {
+    assert.equal(blocked('bun run test && git rebase main'), true)
+  })
+  it('allows git rebase --continue', () => {
+    assert.equal(blocked('git rebase --continue'), false)
+  })
+  it('allows git rebase --abort', () => {
+    assert.equal(blocked('git rebase --abort'), false)
+  })
+  it('allows git rebase --skip', () => {
+    assert.equal(blocked('git rebase --skip'), false)
+  })
+  it('allows git rebase --continue after global git options', () => {
+    assert.equal(blocked('git -C /wt rebase --continue'), false)
+  })
+  it('does not match rebase-apply-shaped words', () => {
+    assert.equal(blocked('git rebase-apply'), false)
+    assert.equal(blocked('git rebasehelper'), false)
+  })
+  it('does not match inside quotes', () => {
+    assert.equal(blocked('echo "git rebase main"'), false)
+  })
+  it('does not match merge commands (matcher stays disjoint)', () => {
+    assert.equal(blocked('git merge main'), false)
+  })
+  it('allows everything with no active ref', () => {
+    assert.equal(rebaseBashIntercept('git rebase main', null), null)
+    assert.equal(rebaseBashIntercept('git rebase', null), null)
+  })
+  it('names flow_land and the conflict-resolution forms in the block reason', () => {
+    const reason = rebaseBashIntercept('git rebase main', ref)
+    assert.ok(reason !== null)
+    assert.match(reason, /flow_land/)
+    assert.match(reason, /--continue/)
+    assert.match(reason, /--abort/)
+    assert.match(reason, /--skip/)
+  })
+})
+
+describe('runsJournalWrite matcher', () => {
+  const journal = '/agent/pi-flow/runs/PMR-5NZB.journal.jsonl'
+  const state = '/agent/pi-flow/runs/PMR-5NZB.json'
+
+  it('matches an append redirect onto the journal', () => {
+    assert.equal(runsJournalWrite(`echo '{}' >> ${journal}`), true)
+  })
+  it('matches a truncating redirect onto the state projection', () => {
+    assert.equal(runsJournalWrite(`echo '{}' > ${state}`), true)
+  })
+  it('matches a stderr redirect onto the journal', () => {
+    assert.equal(runsJournalWrite(`true 2> ${journal}`), true)
+  })
+  it('matches tee onto the journal', () => {
+    assert.equal(runsJournalWrite(`cat /tmp/x | tee ${journal}`), true)
+  })
+  it('matches tee -a onto the journal', () => {
+    assert.equal(runsJournalWrite(`cat /tmp/x | tee -a ${journal}`), true)
+  })
+  it('matches dd of=<journal>', () => {
+    assert.equal(runsJournalWrite(`dd if=/tmp/evil of=${journal}`), true)
+  })
+  it('matches sed -i on the state projection', () => {
+    assert.equal(runsJournalWrite(`sed -i 's/a/b/' ${state}`), true)
+  })
+  it('matches a quoted runs path', () => {
+    assert.equal(runsJournalWrite(`echo x >> "${journal}"`), true)
+  })
+  it('allows reading the journal', () => {
+    assert.equal(runsJournalWrite(`cat ${journal}`), false)
+    assert.equal(runsJournalWrite(`grep effect ${journal}`), false)
+    assert.equal(runsJournalWrite(`jq . ${state}`), false)
+    assert.equal(runsJournalWrite(`tail -n 3 ${journal}`), false)
+  })
+  it('allows redirects elsewhere', () => {
+    assert.equal(runsJournalWrite('echo x >> /tmp/notes.txt'), false)
+  })
+  it('allows a runs path mention that is not a write target', () => {
+    assert.equal(runsJournalWrite('echo "pi-flow/runs/" > /tmp/x'), false)
+  })
+  it('allows commands with no runs path at all', () => {
+    assert.equal(runsJournalWrite('bun run test'), false)
+  })
+})
+
+describe('runsJournalWriteBlock', () => {
+  const journal = '/agent/pi-flow/runs/PMR-5NZB.journal.jsonl'
+
+  it('blocks a journal append while a flow ref is active', () => {
+    const reason = runsJournalWriteBlock(`echo x >> ${journal}`, 'PMR-5NZB')
+    assert.ok(reason !== null)
+    assert.match(reason, /pi-flow\/runs/)
+    assert.match(reason, /extension-governed/)
+  })
+  it('allows a journal append with no active ref', () => {
+    assert.equal(runsJournalWriteBlock(`echo x >> ${journal}`, null), null)
+  })
+  it('allows reads while a flow ref is active', () => {
+    assert.equal(runsJournalWriteBlock(`cat ${journal}`, 'PMR-5NZB'), null)
+  })
+})
+
+describe('DEFAULT_RECIPES rebase-flow entry', () => {
+  it('resets to the recorded pre-rebase head and verifies the log', () => {
+    const recipe = DEFAULT_RECIPES['rebase-flow']
+    assert.equal(recipe.length, 2)
+    assert.match(recipe[0], /reset --hard <pre-rebase head>/)
+    assert.match(recipe[0], /integration receipt/)
+    assert.match(recipe[1], /verify: git -C <flow worktree> log --oneline -3/)
   })
 })

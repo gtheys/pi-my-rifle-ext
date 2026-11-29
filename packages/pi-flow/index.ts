@@ -87,7 +87,11 @@ import {
   type FlowRefDerivation,
   type ParkedCandidate,
 } from './flow/durable-refs.ts'
-import { mergeIntercept } from './flow/effect-gate.ts'
+import {
+  mergeIntercept,
+  rebaseBashIntercept,
+  runsJournalWriteBlock,
+} from './flow/effect-gate.ts'
 import type { OpenGate } from './flow/gates.ts'
 import { collectOpenGates, createGateDeps } from './flow/gates.ts'
 import { resolveJiraEpic } from './flow/jira-ref.ts'
@@ -1388,6 +1392,17 @@ export default function (
   // mergeAuthorized — never authorized/humanReviewPassed, which belong to
   // the push one-shot), and any other merge form (different branch, -C
   // path, or extra flags) stays blocked while the flow is active.
+  // AIDEV-NOTE: PMR-5NZB 3.1 — rebase start-form interceptor
+  // (rebaseBashIntercept, additive after the merge matcher; mergeIntercept
+  // itself is untouched). Only rebase START forms are blocked while a flow
+  // ref is active — --continue/--abort/--skip stay available for conflict
+  // resolution, and flow_land's sanctioned integration rebase runs via
+  // internal exec (never a bash tool_call, never intercepted). The same
+  // block also carries the R4 runs-journal forge blocker
+  // (runsJournalWriteBlock): bash writes/appends/redirects onto
+  // pi-flow/runs are blocked while a flow is active — guardrail hardening
+  // for the receipt surface, NOT a security boundary (aliases/`sh -c` and
+  // unmatched writers remain known limits, see flow/effect-gate.ts).
   const landingState = createLandingState()
   pi.on('tool_call', (event) => {
     if (!isToolCallEventType('bash', event)) return undefined
@@ -1441,6 +1456,20 @@ export default function (
     }
     if (mergeDecision.clear) {
       landingState.mergeAuthorized = null
+    }
+    const rebaseReason = rebaseBashIntercept(
+      event.input.command,
+      loop.activeRef(),
+    )
+    if (rebaseReason !== null) {
+      return { block: true, reason: rebaseReason }
+    }
+    const journalReason = runsJournalWriteBlock(
+      event.input.command,
+      loop.activeRef(),
+    )
+    if (journalReason !== null) {
+      return { block: true, reason: journalReason }
     }
     return undefined
   })

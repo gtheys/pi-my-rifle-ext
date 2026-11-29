@@ -4,8 +4,12 @@
 // import cycle; this module re-exports it and carries DEFAULT_RECIPES (the
 // plain-language undo steps shown to the agent on declaration, ISC-4) and
 // MERGE_RE + mergeIntercept — the merge-main twin of land-gate's landing
-// matcher and one-shot interceptor (PMR-VZEV). All pure — no fs, no git, no
-// clock (timestamp is injected via the `now` parameter for testability).
+// matcher and one-shot interceptor (PMR-VZEV). PMR-5NZB 3.1 adds
+// REBASE_RE + rebaseBashIntercept (rebase START forms gated while a flow is
+// active; --continue/--abort/--skip always allowed) and the R4 runs-journal
+// forge blocker (runsJournalWrite / runsJournalWriteBlock). All pure — no fs,
+// no git, no clock (timestamp is injected via the `now` parameter for
+// testability).
 
 import type { EffectKind } from '../run-state.ts'
 import {
@@ -40,6 +44,13 @@ export const DEFAULT_RECIPES: Record<EffectKind, string[]> = {
   // recover; the recipe states that instead of a fake undo step.
   'workspace-close': [
     'the closed workspace was proven dangling (checkout path gone, absent from herdr worktree list, no agents attached) — nothing to recover; if the worktree is needed again: worktree tool action=create branch=<branch>',
+  ],
+  // AIDEV-NOTE: PMR-5NZB 3.1 — the pre-integration HEAD is recorded in the
+  // rebase-flow effect declaration (headSha) and the integration receipt, so
+  // the undo is a plain reset --hard back to that recorded commit.
+  'rebase-flow': [
+    'git -C <flow worktree> reset --hard <pre-rebase head> — the pre-integration HEAD is recorded in the rebase-flow effect declaration and the integration receipt',
+    'verify: git -C <flow worktree> log --oneline -3',
   ],
 }
 
@@ -85,6 +96,82 @@ export function mergeIntercept(
     mergeAuthorized.command === command
   if (authorizedForActiveRef) return { action: 'allow', clear: true }
   return { action: 'block', reason }
+}
+
+// AIDEV-NOTE: PMR-5NZB 3.1 — rebase start-form matcher, same command-position
+// + git-option grammar as MERGE_RE (CMD_START/GIT_OPTS). The negative
+// lookahead (?![\w-]) is load-bearing: rebase-apply-shaped words
+// (`git rebase-apply`, `git rebasehelper`) must never match. Only START forms
+// are gated: the first argument after `rebase` decides — --continue / --abort
+// / --skip are conflict-resolution forms and always allowed. flow_land's own
+// sanctioned integration rebase runs via internal exec (not a bash tool_call)
+// and is never intercepted. Guardrail, NOT a privilege boundary (same known
+// limits as land-gate PMR-4Y1Z / MERGE_RE): aliases, `sh -c '...'`, and
+// variable-built commands are not detected.
+const REBASE_RE = new RegExp(`${CMD_START}git${GIT_OPTS}\\s+rebase(?![\\w-])`)
+// Same grammar, capturing the first rebase argument so the interceptor can
+// tell start forms from --continue/--abort/--skip.
+const REBASE_ARG_RE = new RegExp(
+  `${CMD_START}git${GIT_OPTS}\\s+rebase(?![\\w-])\\s+(\\S+)`,
+)
+const REBASE_CONTINUE_ARGS: readonly string[] = [
+  '--continue',
+  '--abort',
+  '--skip',
+]
+
+// Returns the block reason when a rebase START form runs while a flow ref is
+// active, or null when the command is allowed (no active ref, non-rebase
+// command, or a --continue/--abort/--skip conflict-resolution form).
+export function rebaseBashIntercept(
+  command: string,
+  activeRef: string | null,
+): string | null {
+  if (activeRef === null) return null
+  if (!REBASE_RE.test(command)) return null
+  const arg = REBASE_ARG_RE.exec(command)
+  if (arg !== null && REBASE_CONTINUE_ARGS.includes(arg[1])) return null
+  return 'rebase start-forms are gated during a flow — flow_land performs the sanctioned integration rebase; conflict resolution may use git rebase --continue / --abort / --skip'
+}
+
+// AIDEV-NOTE: PMR-5NZB 3.1 (R4) — runs-journal forge blocker. The pi-flow
+// runs journal (getAgentDir()/pi-flow/runs/<ref>.json + .journal.jsonl,
+// see run-state.ts) is the extension's evidence record: effect declarations
+// and receipts are written ONLY by pi-flow's own journal writers. A model
+// bash command that appends/redirects onto that path would forge the receipt
+// surface (R4), so write-shaped commands targeting it are blocked while a
+// flow ref is active. This is guardrail hardening, NOT a security boundary
+// (same doctrine as the merge/landing matchers): reads (cat/grep/jq/tail)
+// stay allowed, and the known limits stand — aliases, `sh -c '...'`,
+// variable-built paths, and writers outside the matched set (cp/mv/rm onto
+// the path) are not detected.
+const RUNS_PATH = 'pi-flow/runs/'
+const JOURNAL_REDIRECT_RE =
+  /(?:^|[\s;&|()])\d?>{1,2}\s*["']?[^\s"';|&]*pi-flow\/runs\//
+const JOURNAL_TEE_RE = /\btee\b(?:\s+-\S+)*\s+["']?[^\s"';|&]*pi-flow\/runs\//
+const JOURNAL_DD_RE = /\bdd\b[^;&|]*\bof=["']?[^\s"']*pi-flow\/runs\//
+const JOURNAL_SED_RE = /\bsed\b[^;&|]*\s-i\S*[^;&|]*pi-flow\/runs\//
+
+// True when the command writes/appends/redirects onto a pi-flow/runs path.
+// Pure string matcher — active-ref gating lives in runsJournalWriteBlock.
+export function runsJournalWrite(command: string): boolean {
+  if (!command.includes(RUNS_PATH)) return false
+  if (JOURNAL_REDIRECT_RE.test(command)) return true
+  if (JOURNAL_TEE_RE.test(command)) return true
+  if (JOURNAL_DD_RE.test(command)) return true
+  if (JOURNAL_SED_RE.test(command)) return true
+  return false
+}
+
+// Returns the block reason when a write-shaped command targets the runs
+// journal while a flow ref is active, or null when allowed.
+export function runsJournalWriteBlock(
+  command: string,
+  activeRef: string | null,
+): string | null {
+  if (activeRef === null) return null
+  if (!runsJournalWrite(command)) return null
+  return 'the pi-flow/runs journal is extension-governed — effect declarations and receipts are written by pi-flow tools; model bash writes to it would forge the evidence record'
 }
 
 // AIDEV-NOTE: PMR-5ME4 — buildEffectDeclaration moved to run-state.ts (its

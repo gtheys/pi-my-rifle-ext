@@ -66,6 +66,8 @@ const RECEIPT_COMMANDS: readonly ReceiptCommand[] = [
 
 // AIDEV-NOTE: PMR-VDVJ — kinds of side-effecting actions that must declare
 // themselves in the run journal BEFORE they may run (see effect-declaration).
+// PMR-5NZB 3.1 adds 'rebase-flow': flow_land's sanctioned integration rebase
+// declares itself (with the pre-rebase HEAD as headSha) before it runs.
 export type EffectKind =
   | 'merge-main'
   | 'git-push'
@@ -73,6 +75,7 @@ export type EffectKind =
   | 'worktree-create'
   | 'worktree-remove'
   | 'workspace-close'
+  | 'rebase-flow'
 
 // Exported for flow/effect-gate.ts (PMR-VDVJ phase 2) to mirror the union.
 export const EFFECT_KINDS: readonly EffectKind[] = [
@@ -82,6 +85,7 @@ export const EFFECT_KINDS: readonly EffectKind[] = [
   'worktree-create',
   'worktree-remove',
   'workspace-close',
+  'rebase-flow',
 ]
 
 export interface CommandReceiptRecord {
