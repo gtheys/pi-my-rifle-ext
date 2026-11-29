@@ -44,6 +44,8 @@ function setup(over: {
   events?: FlowRunEvent[] | null
   pushOk?: boolean
   pushThrows?: boolean
+  /** PMR-30AC: fail this many pushes with HTTP 503, then succeed. */
+  pushFailures?: number
   /** PMR-2EGV: stored group body the purge read-back returns ('' = clean). */
   storedBody?: string
   readError?: string
@@ -56,6 +58,7 @@ function setup(over: {
   const order: string[] = []
   const deletes: Array<{ ref: string; mode?: string }> = []
   let journalReads = 0
+  let failuresLeft = over.pushFailures ?? 0
   const base: FlowCostDeps = {
     readRunEvents: async () => {
       journalReads += 1
@@ -72,6 +75,10 @@ function setup(over: {
       order.push('push')
       pushed.push({ ref, body })
       if (over.pushOk === false) return { ok: false, error: 'HTTP 503' }
+      if (failuresLeft > 0) {
+        failuresLeft -= 1
+        return { ok: false, error: 'HTTP 503' }
+      }
       return { ok: true }
     },
   }
@@ -256,18 +263,67 @@ test('auto push: a failed DELETE warns and still POSTs', async () => {
   assert.match(warning.message, /\/flow-cost TP-9 --push/)
 })
 
-test('auto push: a POST failure after a successful purge keeps the /flow-cost recovery warning', async () => {
+// ---- PMR-30AC: one bounded retry of the terminal POST after a purge DELETE
+
+test('auto push: a failed POST after a successful purge is retried once with the identical body', async () => {
+  const t = setup({
+    events: DONE_EVENTS,
+    storedBody: STORED_RESIDUE,
+    pushFailures: 1,
+  })
+  await t.run(REF)
+  assert.deepEqual(t.order, ['fetch', 'delete', 'push', 'push'])
+  assert.equal(t.pushed.length, 2)
+  // The retry carries the identical terminal body to the identical group.
+  assert.equal(t.pushed[0].ref, t.pushed[1].ref)
+  assert.equal(t.pushed[0].body, t.pushed[1].body)
+  // Retry success restores the group: purge info + retry info, no warning.
+  assert.ok(t.notes.every((n) => n.level === 'info'))
+  const restored = t.notes.find((n) => /retry/i.test(n.message))
+  assert.ok(restored, 'a retry success must be reported')
+})
+
+test('auto push: a double POST failure after a successful purge warns the group may be empty', async () => {
   const t = setup({
     events: DONE_EVENTS,
     storedBody: STORED_RESIDUE,
     pushOk: false,
   })
   await t.run(REF)
-  assert.deepEqual(t.order, ['fetch', 'delete', 'push'])
-  const warning = t.notes.find((n) => n.level === 'warning')
-  assert.ok(warning, 'a POST failure must warn')
-  assert.match(warning.message, /HTTP 503/)
-  assert.match(warning.message, /\/flow-cost TP-9 --push/)
+  assert.deepEqual(t.order, ['fetch', 'delete', 'push', 'push'])
+  assert.equal(t.pushed.length, 2)
+  assert.equal(t.pushed[0].body, t.pushed[1].body)
+  const warnings = t.notes.filter((n) => n.level === 'warning')
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0].message, /HTTP 503/)
+  assert.match(warnings[0].message, /retried once/i)
+  assert.match(warnings[0].message, /may be EMPTY/i)
+  assert.match(warnings[0].message, /\/flow-cost TP-9 --push/)
+})
+
+test('auto push: non-purge POST failures never gain a retry', async () => {
+  // Clean stored group: no DELETE happened, the group is intact — one POST.
+  const clean = setup({ events: DONE_EVENTS, storedBody: '', pushOk: false })
+  await clean.run(REF)
+  assert.deepEqual(clean.order, ['fetch', 'push'])
+  assert.equal(clean.pushed.length, 1)
+
+  // DELETE failed: the purge never happened, the stored group survives.
+  const deleteFailed = setup({
+    events: DONE_EVENTS,
+    storedBody: STORED_RESIDUE,
+    deleteError: 'pushgateway DELETE responded 500',
+    pushOk: false,
+  })
+  await deleteFailed.run(REF)
+  assert.deepEqual(deleteFailed.order, ['fetch', 'delete', 'push'])
+  assert.equal(deleteFailed.pushed.length, 1)
+
+  // Non-terminal run: no purge path at all — one POST.
+  const halted = setup({ events: HALTED_EVENTS, pushOk: false })
+  await halted.run(REF)
+  assert.deepEqual(halted.order, ['push'])
+  assert.equal(halted.pushed.length, 1)
 })
 
 // ---- the loop signals every terminal transition

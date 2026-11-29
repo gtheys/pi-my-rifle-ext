@@ -98,6 +98,7 @@ export function createCostAutoPush(
       // phase (the run may resume); waiting/running are not terminal at all.
       // rollup.events is optional on the CostRollup type; an absent list
       // derives a null state, which isPhaseRetiredState treats as non-terminal.
+      let purged = false
       if (isPhaseRetiredState(deriveV2State(rollup.events ?? []))) {
         const outcome = await purgeTerminalResidue(
           {
@@ -109,6 +110,7 @@ export function createCostAutoPush(
           body,
         )
         if (outcome.kind === 'purged') {
+          purged = true
           deps.notify(
             `${ref}: terminal purge removed stored pi_flow_phase/pi_flow_step residue.`,
             'info',
@@ -117,7 +119,30 @@ export function createCostAutoPush(
           deps.notify(purgeWarning(ref, outcome), 'warning')
         }
       }
-      const result = await deps.push(rollup.trackRef, body, rollup.mode)
+      let result = await deps.push(rollup.trackRef, body, rollup.mode)
+      // AIDEV-NOTE (PMR-30AC): a successful purge DELETE removed the WHOLE
+      // stored group, so a failed terminal POST leaves the done run's group
+      // EMPTY — and nothing else recovers done runs (the liveness pass only
+      // re-pushes in-flight runs). Retry the POST exactly once with the
+      // identical terminal body, mirroring the reconcile pass's bounded
+      // DELETE→POST retry (runReconcilePass in flow/reconcile.ts). Only the
+      // purge path retries: without a DELETE the stored group is intact, so
+      // the plain /flow-cost warning below stays the recovery story.
+      if (result.ok === false && purged) {
+        result = await deps.push(rollup.trackRef, body, rollup.mode)
+        if (result.ok) {
+          deps.notify(
+            `${ref}: cost metrics pushed to the pushgateway on retry — group restored after the terminal purge.`,
+            'info',
+          )
+          return
+        }
+        deps.notify(
+          `${ref}: automatic cost push FAILED after the terminal purge (${result.error ?? 'unknown error'}, retried once) — the pushgateway group may be EMPTY; restore it with /flow-cost ${ref} --push.`,
+          'warning',
+        )
+        return
+      }
       if (result.ok) {
         deps.notify(`${ref}: cost metrics pushed to the pushgateway.`, 'info')
         return
