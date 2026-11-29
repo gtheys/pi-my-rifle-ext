@@ -5,6 +5,7 @@
 // (`export type { ... } from './loop-deps.ts'`) so index.ts and every loop
 // test harness keep resolving them from flow/loop.ts unchanged.
 import type { FlowRunEvent } from '../run-state.ts'
+import type { AncestryResult } from '../shared/flow-base.ts'
 import type { FlowEnv } from './attribution.ts'
 import type { Phase } from './orchestrate.ts'
 import type { PhasePromptInput } from './phase-prompts.ts'
@@ -59,6 +60,18 @@ export interface FlowLoopDeps {
    * advance the stale label causes.
    */
   removeAvenLabel?(ref: string, label: string): Promise<boolean>
+  /**
+   * PMR-5THZ: fresh git ancestry proof for the personal merge-main
+   * validate→feedback gate — resolves {ok:true, value:true} iff the bound
+   * flow branch is an ancestor of local main (production: refIsAncestor in
+   * shared/flow-base.ts over the ref-matched flow worktree + main checkout,
+   * wired in index.ts). Optional for type compatibility only — ABSENT IS
+   * FAIL-CLOSED: like removeAvenLabel (PMR-B033) the proof is load-bearing
+   * (unlike the best-effort avenLabel), so a missing dep halts/aborts with
+   * landing_check_failed instead of letting a stale review-passed label
+   * advance into feedback on an unlanded branch.
+   */
+  isFlowBranchLanded?(ref: string): Promise<AncestryResult>
   /** True when the ref is an epic with open children (implement routing guard). */
   epicHasOpenChildren(ref: string): Promise<boolean>
   /** True while this session has an in-flight subagent (mid-phase async wait). */

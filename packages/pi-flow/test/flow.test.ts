@@ -14,6 +14,10 @@ import { after, test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { answerUsageText } from '../flow/answer.ts'
 import { FLOW_USAGE, parseFlowArgs } from '../flow/args.ts'
+import {
+  landingGateApplies,
+  reconcileStartPhase,
+} from '../flow/landing-guard.ts'
 import { nextPhase, PHASE_LABEL } from '../flow/orchestrate.ts'
 import {
   mergeSeedInput,
@@ -122,14 +126,20 @@ test('nextPhase: active -> validate', () => {
   })
 })
 
-test('nextPhase: review-passed -> feedback', () => {
+// AIDEV-NOTE: PMR-5THZ — the three pins below assert the PURE label-only
+// input mapping of nextPhase (the function is unchanged and stays pure).
+// They no longer pin the resume DECISION: labels alone never authorize
+// feedback entry — the guarded decision lives in reconcileStartPhase
+// (flow/landing-guard.ts), pinned by the landing-guard block right after
+// these tests.
+test('nextPhase (pure label-only input): review-passed -> feedback', () => {
   assert.deepEqual(nextPhase(['planned', 'active', 'review-passed']), {
     kind: 'phase',
     phase: 'feedback',
   })
 })
 
-test('nextPhase: personal review-passed -> feedback (wrap-up phase, PMR-81SX)', () => {
+test('nextPhase (pure label-only input): personal review-passed -> feedback (wrap-up phase, PMR-81SX)', () => {
   assert.deepEqual(
     nextPhase(['planned', 'active', 'review-passed'], 'personal'),
     {
@@ -139,11 +149,144 @@ test('nextPhase: personal review-passed -> feedback (wrap-up phase, PMR-81SX)', 
   )
 })
 
-test('nextPhase: work review-passed -> feedback (explicit mode)', () => {
+test('nextPhase (pure label-only input): work review-passed -> feedback (explicit mode)', () => {
   assert.deepEqual(nextPhase(['planned', 'active', 'review-passed'], 'work'), {
     kind: 'phase',
     phase: 'feedback',
   })
+})
+
+// --- landing-guard (pure decision functions, PMR-5THZ) ---
+// These pins supersede the old "labels alone decide resume" reading of the
+// nextPhase pins above: for the personal non-yolo validate→feedback
+// transition the label-only mapping is only the INPUT; feedback entry
+// additionally requires a fresh git ancestry proof.
+
+const FEEDBACK_NEXT = { kind: 'phase', phase: 'feedback' } as const
+
+test('landingGateApplies: personal non-yolo feedback mapping -> gate applies', () => {
+  assert.equal(
+    landingGateApplies({ next: FEEDBACK_NEXT, mode: 'personal', yolo: false }),
+    true,
+  )
+})
+
+test('landingGateApplies: work mode / yolo / non-feedback / done -> gate does not apply', () => {
+  assert.equal(
+    landingGateApplies({ next: FEEDBACK_NEXT, mode: 'work', yolo: false }),
+    false,
+  )
+  assert.equal(
+    landingGateApplies({ next: FEEDBACK_NEXT, mode: 'personal', yolo: true }),
+    false,
+  )
+  assert.equal(
+    landingGateApplies({
+      next: { kind: 'phase', phase: 'validate' },
+      mode: 'personal',
+      yolo: false,
+    }),
+    false,
+  )
+  assert.equal(
+    landingGateApplies({
+      next: { kind: 'done' },
+      mode: 'personal',
+      yolo: false,
+    }),
+    false,
+  )
+})
+
+test('reconcileStartPhase: personal non-yolo feedback + unmerged branch -> re-enter validate', () => {
+  assert.deepEqual(
+    reconcileStartPhase({
+      next: FEEDBACK_NEXT,
+      mode: 'personal',
+      yolo: false,
+      proof: { ok: true, value: false },
+    }),
+    { kind: 'phase', phase: 'validate' },
+  )
+})
+
+test('reconcileStartPhase: personal non-yolo feedback + merged branch -> feedback unchanged', () => {
+  assert.deepEqual(
+    reconcileStartPhase({
+      next: FEEDBACK_NEXT,
+      mode: 'personal',
+      yolo: false,
+      proof: { ok: true, value: true },
+    }),
+    { kind: 'phase', phase: 'feedback' },
+  )
+})
+
+test('reconcileStartPhase: git error or absent dep -> abort fail-closed, never feedback', () => {
+  const gitError = reconcileStartPhase({
+    next: FEEDBACK_NEXT,
+    mode: 'personal',
+    yolo: false,
+    proof: { ok: false, reason: 'git merge-base --is-ancestor exploded' },
+  })
+  assert.equal(gitError.kind, 'abort')
+  if (gitError.kind === 'abort') {
+    assert.match(gitError.reason, /git merge-base --is-ancestor exploded/)
+    assert.match(gitError.reason, /fail-closed/)
+  }
+  const depAbsent = reconcileStartPhase({
+    next: FEEDBACK_NEXT,
+    mode: 'personal',
+    yolo: false,
+    proof: null,
+  })
+  assert.equal(depAbsent.kind, 'abort')
+  if (depAbsent.kind === 'abort') {
+    assert.match(depAbsent.reason, /fail-closed/)
+  }
+})
+
+test('reconcileStartPhase: work mode / yolo / non-feedback mapping -> unchanged even when unmerged', () => {
+  const unmerged = { ok: true, value: false } as const
+  assert.deepEqual(
+    reconcileStartPhase({
+      next: FEEDBACK_NEXT,
+      mode: 'work',
+      yolo: false,
+      proof: unmerged,
+    }),
+    { kind: 'phase', phase: 'feedback' },
+  )
+  assert.deepEqual(
+    reconcileStartPhase({
+      next: FEEDBACK_NEXT,
+      mode: 'personal',
+      yolo: true,
+      proof: unmerged,
+    }),
+    { kind: 'phase', phase: 'feedback' },
+  )
+  assert.deepEqual(
+    reconcileStartPhase({
+      next: { kind: 'phase', phase: 'validate' },
+      mode: 'personal',
+      yolo: false,
+      proof: unmerged,
+    }),
+    { kind: 'phase', phase: 'validate' },
+  )
+})
+
+test('reconcileStartPhase: done mapping -> unchanged (no phase to start)', () => {
+  assert.deepEqual(
+    reconcileStartPhase({
+      next: { kind: 'done' },
+      mode: 'personal',
+      yolo: false,
+      proof: { ok: true, value: false },
+    }),
+    { kind: 'done' },
+  )
 })
 
 test('nextPhase: done label -> done (idempotent re-run)', () => {
