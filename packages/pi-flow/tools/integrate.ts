@@ -428,6 +428,11 @@ async function deriveIntegration(
  * Derive the current integration state for `ref` from the worktree probe +
  * run journal. Fail-closed: a missing journal, a failed probe, or an
  * unresolvable HEAD is a refusal, never a silent 'none'.
+ *
+ * AIDEV-NOTE: This export currently serves test/gate/display consumers
+ * only; it is not a production landing-wiring guarantee. Production lineage
+ * decisions in tools/land.ts use approvalLineage (flow/approval-lineage.ts),
+ * not this helper.
  */
 export async function integrationState(
   deps: IntegrationDeps,
@@ -442,14 +447,17 @@ export async function integrationState(
 /**
  * The head of the LATEST status-ok code_review receipt for the ref.
  *
- * AIDEV-NOTE: PMR-5NZB 3.2 review P3 — this is the latest pass, NOT a
- * chain-root validator. approvalLineage (and chainRootFor above) accept
- * ANY pass head as a chain root: a chain rooted at an OLDER passed head
- * stays valid even after a newer pass exists. The 3.4 wiring must NOT use
- * reviewedHeadFor to reject an older-rooted valid chain (e.g. by comparing
- * a terminal's reviewedHead against this value) — use it for gate/display
- * purposes ("the most recent head the human passed"); chain validity is
- * approvalLineage's job.
+ * AIDEV-NOTE: PMR-5NZB 3.2 review P3 — this export currently serves
+ * test/gate/display consumers only; it is not a production landing-wiring
+ * guarantee. Production lineage decisions in tools/land.ts use
+ * approvalLineage (flow/approval-lineage.ts), not this helper. This is the
+ * latest pass, NOT a chain-root validator. approvalLineage (and chainRootFor
+ * above) accept ANY pass head as a chain root: a chain rooted at an OLDER
+ * passed head stays valid even after a newer pass exists. The 3.4 wiring
+ * must NOT use reviewedHeadFor to reject an older-rooted valid chain (e.g.
+ * by comparing a terminal's reviewedHead against this value) — use it for
+ * gate/display purposes ("the most recent head the human passed"); chain
+ * validity is approvalLineage's job.
  */
 export async function reviewedHeadFor(
   deps: IntegrationDeps,
