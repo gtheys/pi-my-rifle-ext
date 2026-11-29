@@ -886,6 +886,29 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
     if (command === 'git' && args[0] === 'merge-base') {
       return { code: mergeBaseCode, stdout: '', stderr: '' }
     }
+    // AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2) — `--abbrev-ref HEAD` in a
+    // fixture worktree must answer with the branch that worktree sits on
+    // (real git behavior), because the orphan engine now verifies a supplied
+    // note branch against the worktree's actual HEAD before any side effect.
+    // Returning SWEEP_BASE_SHA here would fake a branch mismatch and defer
+    // every orphan cleanup. Other cwds / other rev-parse forms keep the
+    // base-SHA answer.
+    if (
+      command === 'git' &&
+      args[0] === 'rev-parse' &&
+      args[1] === '--abbrev-ref' &&
+      args[2] === 'HEAD' &&
+      cwd !== undefined
+    ) {
+      for (const [ref, wtPath] of wtPathByRef) {
+        if (wtPath === cwd) {
+          const branch = branchByRef.get(ref)
+          if (branch !== undefined) {
+            return { code: 0, stderr: '', stdout: `${branch}\n` }
+          }
+        }
+      }
+    }
     if (command === 'git' && args[0] === 'rev-parse') {
       return { code: 0, stderr: '', stdout: `${SWEEP_BASE_SHA}\n` }
     }

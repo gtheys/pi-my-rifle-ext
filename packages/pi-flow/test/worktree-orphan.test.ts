@@ -573,6 +573,159 @@ test('cleanupOrphanedWorktree: detached-HEAD orphan with branch=null defers inst
   })
 })
 
+// AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2) — the note can supply a valid,
+// MERGED branch while the actual worktree is detached at a DIFFERENT,
+// UNMERGED commit. The engine trusts the supplied branch's merged proof and
+// removes the worktree, deleting the unmerged detached HEAD. Expected
+// behavior: verify the actual worktree state before any side effect and
+// defer, naming the detached/mismatched HEAD and a manual recovery action.
+
+test('cleanupOrphanedWorktree: supplied merged branch but detached unmerged worktree HEAD defers instead of deleting', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-mismatch-')
+    // ORPHAN_BRANCH stays checked out nowhere: the worktree detaches at
+    // main BEFORE committing, so the branch itself remains merged (at main
+    // HEAD) while the worktree HEAD carries an unmerged commit on no branch.
+    git(fixture.wtPath, 'checkout', '-q', '--detach', 'main')
+    commit(
+      fixture.wtPath,
+      'detached-work.txt',
+      'unmerged work on detached HEAD',
+    )
+    const detachedSha = git(fixture.wtPath, 'rev-parse', 'HEAD')
+    assert.notEqual(
+      detachedSha,
+      git(fixture.repo, 'rev-parse', 'main'),
+      'the detached commit is ahead of main (unmerged)',
+    )
+    assert.equal(
+      git(fixture.repo, 'rev-parse', ORPHAN_BRANCH),
+      git(fixture.repo, 'rev-parse', 'main'),
+      'the supplied branch itself is merged (still at main HEAD)',
+    )
+
+    const { exec, executed } = makeOrphanExec({ agents: [] })
+    const effects = makeFakeEffects(true)
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      effects,
+      // makeInput's default supplies the valid merged ORPHAN_BRANCH — the
+      // mismatch between the note branch and the actual worktree HEAD is
+      // the blocker under test.
+      makeInput(fixture),
+    )
+
+    assert.equal(
+      summary.action,
+      'deferred',
+      `a detached worktree HEAD behind a merged note branch must defer, not be removed: ${summary.reason}`,
+    )
+    assert.match(
+      summary.reason,
+      /detached/i,
+      'deferral reason names the detached worktree HEAD as the blocker',
+    )
+    assert.match(
+      summary.reason,
+      /manually/,
+      'deferral names a manual recovery action',
+    )
+    assert.equal(
+      effects.declarations.length,
+      0,
+      'nothing declared for a worktree/branch mismatch',
+    )
+    assert.ok(
+      executed.every((c) => !c.startsWith('git worktree remove')),
+      'no removal attempted for a worktree/branch mismatch',
+    )
+    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
+    assert.equal(
+      git(fixture.wtPath, 'rev-parse', 'HEAD'),
+      detachedSha,
+      'the unmerged detached commit is still checked out',
+    )
+    assert.equal(
+      readFileSync(path.join(fixture.wtPath, 'detached-work.txt'), 'utf8'),
+      'unmerged work on detached HEAD\n',
+      'the unmerged detached content remains readable after the call',
+    )
+  })
+})
+
+// AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2, comparison 2) — the note branch
+// is merged, the worktree is ATTACHED but on a DIFFERENT branch carrying
+// unmerged work. The actual-vs-note branch comparison must defer naming both
+// branches instead of trusting the note branch's merged proof.
+
+test('cleanupOrphanedWorktree: supplied merged note branch but worktree attached to a different unmerged branch defers', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-branchmm-')
+    // Move the worktree onto a different branch with unmerged work; the
+    // note branch ORPHAN_BRANCH stays at main HEAD (merged).
+    git(fixture.wtPath, 'checkout', '-q', '-b', 'feat/orphan-other')
+    commit(fixture.wtPath, 'other-work.txt', 'unmerged work on other branch')
+    const otherSha = git(fixture.wtPath, 'rev-parse', 'HEAD')
+    assert.notEqual(
+      otherSha,
+      git(fixture.repo, 'rev-parse', 'main'),
+      'the other branch is ahead of main (unmerged)',
+    )
+    assert.equal(
+      git(fixture.repo, 'rev-parse', ORPHAN_BRANCH),
+      git(fixture.repo, 'rev-parse', 'main'),
+      'the supplied note branch itself is merged (still at main HEAD)',
+    )
+
+    const { exec, executed } = makeOrphanExec({ agents: [] })
+    const effects = makeFakeEffects(true)
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      effects,
+      makeInput(fixture),
+    )
+
+    assert.equal(
+      summary.action,
+      'deferred',
+      `a worktree/branch mismatch must defer, not be removed: ${summary.reason}`,
+    )
+    assert.ok(
+      summary.reason.includes('feat/orphan-other'),
+      'deferral names the actual worktree branch',
+    )
+    assert.ok(
+      summary.reason.includes(ORPHAN_BRANCH),
+      'deferral names the supplied note branch',
+    )
+    assert.match(
+      summary.reason,
+      /manually/,
+      'deferral names a manual recovery action',
+    )
+    assert.equal(
+      effects.declarations.length,
+      0,
+      'nothing declared for a worktree/branch mismatch',
+    )
+    assert.ok(
+      executed.every((c) => !c.startsWith('git worktree remove')),
+      'no removal attempted for a worktree/branch mismatch',
+    )
+    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
+    assert.equal(
+      git(fixture.wtPath, 'rev-parse', 'HEAD'),
+      otherSha,
+      'the unmerged commit on the other branch is still checked out',
+    )
+    assert.equal(
+      readFileSync(path.join(fixture.wtPath, 'other-work.txt'), 'utf8'),
+      'unmerged work on other branch\n',
+      'the unmerged content remains readable after the call',
+    )
+  })
+})
+
 test('cleanupOrphanedWorktree: a live agent with unknown status inside the orphan path defers (unknown-means-live)', async () => {
   await withPaneId(undefined, async () => {
     const fixture = makeOrphanFixture('pi-flow-orphan-agent-')

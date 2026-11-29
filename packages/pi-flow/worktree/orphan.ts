@@ -104,24 +104,35 @@ export async function cleanupOrphanedWorktree(
     return { action, reason }
   }
   try {
-    // Capture the branch before removal; a missing note branch is derived
-    // from the checkout while its HEAD is still available.
+    // Capture the branch before removal. The worktree's actual HEAD is
+    // ALWAYS probed (read-only, before any status/agent/removal side
+    // effect): a missing note branch is derived from it, and a SUPPLIED
+    // note branch is verified against it.
+    const headProbe = await pi.exec(
+      'git',
+      ['rev-parse', '--abbrev-ref', 'HEAD'],
+      { cwd: wtPath },
+    )
     let branch: string
+    let actualBranch: string
     if (input.branch !== null) {
       branch = input.branch
-    } else {
-      const derived = await pi.exec(
-        'git',
-        ['rev-parse', '--abbrev-ref', 'HEAD'],
-        { cwd: wtPath },
-      )
-      if (derived.code !== 0) {
+      if (headProbe.code !== 0) {
         return annotateOutcome(
           'deferred',
-          `orphan branch resolution failed: ${derived.stderr || derived.stdout} — remove manually (git worktree remove ${wtPath})`,
+          `orphan worktree branch verification failed: ${headProbe.stderr || headProbe.stdout} — inspect the worktree manually; restore its git metadata or remove it manually (git worktree remove ${wtPath})`,
         )
       }
-      branch = derived.stdout.trim()
+      actualBranch = headProbe.stdout.trim()
+    } else {
+      if (headProbe.code !== 0) {
+        return annotateOutcome(
+          'deferred',
+          `orphan branch resolution failed: ${headProbe.stderr || headProbe.stdout} — remove manually (git worktree remove ${wtPath})`,
+        )
+      }
+      branch = headProbe.stdout.trim()
+      actualBranch = branch
     }
     // AIDEV-NOTE: PMR-PB3Z (fix-round blocker) — a detached-HEAD worktree
     // yields the literal branch name 'HEAD' (supplied or derived). The
@@ -129,10 +140,22 @@ export async function cleanupOrphanedWorktree(
     // then resolve HEAD in the MAIN checkout — vacuously true — and an
     // unmerged detached commit would be deleted as if merged. Defer BEFORE
     // any status/agent/removal side effect and name a recovery action.
-    if (branch === 'HEAD') {
+    if (actualBranch === 'HEAD') {
       return annotateOutcome(
         'deferred',
         `orphan worktree ${wtPath} has a detached HEAD — merged proof is impossible without a branch name; check out or identify the actual branch in the worktree before retrying, or remove manually only after preserving/verifying the work (git worktree remove ${wtPath})`,
+      )
+    }
+    // AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2) — a supplied note branch
+    // can be valid AND merged while the worktree is checked out somewhere
+    // else entirely: the merged proof would clear the note branch and the
+    // removal would delete the worktree's actual (possibly unmerged) HEAD.
+    // The actual checkout must match the note branch before any side
+    // effect; a mismatch defers naming both branches and a recovery action.
+    if (actualBranch !== branch) {
+      return annotateOutcome(
+        'deferred',
+        `orphan worktree ${wtPath} is checked out on branch ${actualBranch} but the note names ${branch} — align the worktree with the note (git -C ${wtPath} checkout ${branch}) or correct the note before retrying, or remove manually only after verifying the work (git worktree remove ${wtPath})`,
       )
     }
 
