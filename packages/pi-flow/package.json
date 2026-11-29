@@ -74,6 +74,7 @@
     "flow/label-gate.ts",
     "flow/land-gate.ts",
     "flow/loop.ts",
+    "flow/loop-deps.ts",
     "flow/frame.ts",
     "flow/gates.ts",
     "flow/orchestrate.ts",
