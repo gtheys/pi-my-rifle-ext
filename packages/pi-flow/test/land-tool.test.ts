@@ -791,6 +791,43 @@ test('human gate: merge-main adopts a code_review receipt on the exact HEAD with
   })
 })
 
+test('human gate: merge-main adopts the LATER receipt after a fix-round re-pass at a new head (PMR-TX2Y)', async () => {
+  const receipts = memReceipts()
+  // Two durable code_review receipts: the pre-fix pass at an old head and
+  // the fix-round re-pass at the current head. Route 2 must adopt the later
+  // one — no redundant fresh human pass after a fix round.
+  receipts.entries.push(
+    {
+      ref: 'PMR-ABC1',
+      command: 'code_review',
+      target: 'PMR-ABC1',
+      headSha: 'old0123',
+    },
+    {
+      ref: 'PMR-ABC1',
+      command: 'code_review',
+      target: 'PMR-ABC1',
+      headSha: 'aaa111',
+    },
+  )
+  const harness = landHarness({ receipts }) // default resolveHead → 'aaa111'
+  await withFakeAven(async () => {
+    const result = await harness.execute('hg-repass', {
+      ref: 'PMR-ABC1',
+      route: 'merge-main',
+    })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /gated ok via merge-main/)
+    assert.match(
+      result.content[0].text,
+      /pass adopted from the code_review receipt/,
+    )
+    // Adoption skips the fresh human pass; the land gate's own suite still
+    // ran exactly once.
+    assert.equal(harness.suiteRuns(), 1)
+  })
+})
+
 test('human gate: merge-main refuses on HEAD drift despite a code_review receipt (5.2)', async () => {
   const receipts = memReceipts()
   receipts.entries.push({
