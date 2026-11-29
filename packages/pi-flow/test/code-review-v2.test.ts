@@ -309,6 +309,56 @@ test('the close pair lands beside the durable pass receipt on one seam', async (
   })
 })
 
+const REPASS_A = 'a'.repeat(40)
+const REPASS_B = 'b'.repeat(40)
+
+// AIDEV-NOTE: PMR-TX2Y 2.1 — re-pass regression pin: a fix-round re-pass at a
+// NEW head must ride the SAME single writer seam as the first pass, appending
+// a second head-pinned receipt (journal order = append order) while each pass
+// still emits exactly one v2 open/close pair. Guards any future tool-layer
+// dedupe above the head-aware fold (run-state.ts).
+test('re-pass at a NEW head records a second durable receipt on the same seam (PMR-TX2Y)', async () => {
+  await withFakeAvenPath(async () => {
+    let head = REPASS_A
+    const h = harness({
+      answers: [
+        'User selected: pass (Recommended)',
+        'User selected: pass (Recommended)',
+      ],
+      resolveHead: async () => head,
+    })
+    const first = await h.execute(
+      't6a',
+      { ref: REF },
+      new AbortController().signal,
+      undefined,
+      {},
+    )
+    head = REPASS_B
+    const second = await h.execute(
+      't6b',
+      { ref: REF },
+      new AbortController().signal,
+      undefined,
+      {},
+    )
+    assert.notEqual(first.isError, true)
+    assert.notEqual(second.isError, true)
+    const receipts = h.events.filter((e) => e.kind === 'command-receipt')
+    assert.equal(receipts.length, 2)
+    const headShas = receipts.map((event) => {
+      if (event.kind === 'command-receipt') return event.headSha
+      return null
+    })
+    assert.deepEqual(
+      headShas,
+      [REPASS_A, REPASS_B],
+      'journal order is append order — the newest pass is the LAST receipt',
+    )
+    assert.deepEqual(v2View(h.events), [...OPEN, ...CLOSE, ...OPEN, ...CLOSE])
+  })
+})
+
 // AIDEV-NOTE: PMR-5NZB 2.2 — fail-closed pass: the human's answer still
 // closes the wait (the v2 pair is unchanged), but an unresolvable HEAD
 // records NO command-receipt and the result is an honest isError.
