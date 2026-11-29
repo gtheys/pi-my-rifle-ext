@@ -6,6 +6,8 @@
 // back to today's full recordRunEvent path. Every write stays best-effort
 // (the journal()/journalOnly() convention in index.ts): journal failures must
 // never break a flow phase — aven labels remain the gate source of truth.
+// Both methods report append success so callers such as the answer-time review
+// stamp can warn immediately; fire-and-forget callers may keep ignoring it.
 import {
   type FlowRunEvent,
   recordRunEvent,
@@ -23,8 +25,9 @@ export interface EventWriter {
    * boolean as `journaled`, so the journaled:false contract holds in
    * production, not just for test fakes. */
   record(event: FlowRunEvent): Promise<boolean>
-  /** Always journal-only (nested spawns, non-main processes). */
-  recordJournalOnly(event: FlowRunEvent): Promise<void>
+  /** Always journal-only (nested spawns, non-main processes). Returns false
+   * when the append failed; callers that use the void context may ignore it. */
+  recordJournalOnly(event: FlowRunEvent): Promise<boolean>
 }
 
 /**
@@ -76,9 +79,8 @@ export function createEventWriter(
         return false
       }
     },
-    recordJournalOnly: async (event) => {
-      // Void context: fire-and-forget callers ignore the outcome.
-      await journalOnlyWrite(event)
+    recordJournalOnly: (event) => {
+      return journalOnlyWrite(event)
     },
   }
 }

@@ -3,9 +3,9 @@
 // EventWriter, so what is pinned here is the WRAPPER + RENDERER contract:
 //  (1) v2 kinds route (state-change -> onStateChange, step-start/stop ->
 //      onStepEvent); every other kind passes through with no v2 handler call;
-//  (2) the wrapped writer's own semantics are unchanged — `record` keeps its
-//      boolean, so a best-effort false still surfaces as false, never a throw
-//      (journaled:false stays reachable for flow_submit);
+//  (2) the wrapped writer's own semantics are unchanged — both write methods
+//      keep their boolean, so a best-effort false still surfaces as false,
+//      never a throw (journaled:false and the answer stamp warning stay reachable);
 //  (3) handler failures are swallowed PER SINK, so a throwing Loki push never
 //      also costs the Tempo step span (ISC-A-5);
 //  (4) `createTelemetryHandlers` is the production handler build: Loki disabled
@@ -107,6 +107,7 @@ function probeWriter(): WriterProbe {
       },
       recordJournalOnly: async (event) => {
         written.push(event)
+        return outcome.ok
       },
     },
   }
@@ -196,6 +197,11 @@ test('fan-out keeps the wrapped writer semantics: false stays false, never throw
     'writer contract intact',
   )
   assert.deepEqual(spy.states, [STATE_CHANGE])
+  assert.equal(
+    await fanout.recordJournalOnly(STATE_CHANGE),
+    false,
+    'journal-only writer contract intact',
+  )
 })
 
 test('fan-out routes v2 kinds on recordJournalOnly too (one dispatcher, both seams)', async () => {

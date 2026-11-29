@@ -105,6 +105,7 @@ function harness(
     recordJournalOnly: async (event) => {
       recorded.push(event)
       journal.push(event)
+      return true
     },
   }
   let writerRef: EventWriter | undefined = writer

@@ -678,8 +678,8 @@ export default function (
 
   async function journalOnly(
     event: Parameters<typeof writer.recordJournalOnly>[0],
-  ): Promise<void> {
-    await writer.recordJournalOnly(event)
+  ): Promise<boolean> {
+    return writer.recordJournalOnly(event)
   }
 
   // AIDEV-NOTE: PMR-T9ZQ 3.1 — arm a CONSENTED cross-session resume: exactly
@@ -959,7 +959,11 @@ export default function (
       writeGateAnswer: (ref, gate, choice) =>
         writeGateAnswer(ref, gate, choice),
       writeAvenNote: (ref, text) => writeAvenNote(ref, text),
-      appendJournal: (event) => journalOnly(event),
+      appendJournal: async (event) => {
+        // This legacy answer journal stays void-context; only stampReviewPass
+        // consumes journalOnly's outcome.
+        await journalOnly(event)
+      },
       now: () => new Date().toISOString(),
       // AIDEV-NOTE: PMR-5NZB 2.3 (decision D5) — head-stamp a durable review
       // pass. Fail-closed on the BINDING (only the flow worktree bound to
@@ -977,17 +981,18 @@ export default function (
       // unchanged state, so a fix-round re-pass at a NEW head would have
       // been silently dropped; PMR-TX2Y fixed the fold key, and the
       // journal-only append — which always preserves the event and never
-      // touches the projection — remains the answer path's contract. The append
-      // itself is best-effort (the writer seam swallows io errors); a lost
-      // receipt is caught fail-closed at flow_land (no matching receipt →
-      // refusal), never a silent pass.
+      // touches the projection — remains the answer path's contract. The
+      // append itself is best-effort: the writer seam swallows io errors
+      // and reports false, a lost receipt returns null so
+      // executeFlowAnswer warns at answer time, and flow_land still
+      // refuses without a matching receipt — never a silent pass.
       stampReviewPass: async (ref) => {
         const wt = getFlowWorktree()
         if (wt === null) return null
         if (wt.ref !== ref) return null
         const headSha = await defaultResolveHead(wt.path)
         if (headSha === null) return null
-        await journalOnly({
+        const journaled = await journalOnly({
           kind: 'command-receipt',
           at: new Date().toISOString(),
           ref,
@@ -996,6 +1001,7 @@ export default function (
           headSha,
           status: 'ok',
         })
+        if (!journaled) return null
         return { headSha }
       },
       // AIDEV-NOTE: PMR-DMHH subtask 2.1 — post-record wake hook, fired by

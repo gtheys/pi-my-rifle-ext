@@ -116,7 +116,7 @@ const STEP_START: FlowRunEvent = {
 function probeWriter(): EventWriter {
   return {
     record: async () => true,
-    recordJournalOnly: async () => {},
+    recordJournalOnly: async () => true,
   }
 }
 

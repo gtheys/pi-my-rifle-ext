@@ -800,6 +800,7 @@ test('P1 observer (real fan-out): a tool state-change recorded through onV2State
     },
     recordJournalOnly: async (event) => {
       written.push(event)
+      return true
     },
   }
   // onStateChange is UNDEFINED here on purpose: the telemetry-off posture is
@@ -856,6 +857,7 @@ function baseWriterProbe() {
     },
     recordJournalOnly: async (event) => {
       written.push(event)
+      return true
     },
   }
   return { writer, written }
@@ -1201,6 +1203,7 @@ function wireRealFanout(h: Harness, loop: FlowLoop) {
     },
     recordJournalOnly: async (event) => {
       written.push(event)
+      return true
     },
   }
   const fanout = createEventFanoutWriter(baseWriter, {

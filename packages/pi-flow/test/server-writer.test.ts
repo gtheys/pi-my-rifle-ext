@@ -131,6 +131,25 @@ test('writer.record swallows io errors (best-effort convention)', async () => {
   }
 })
 
+test('writer.recordJournalOnly reports a real journal append failure', async () => {
+  const agentDir = await tmpAgentDir()
+  const fileAsDir = path.join(agentDir, 'not-a-dir')
+  try {
+    await writeFile(fileAsDir, 'x', 'utf8')
+    const writer = createEventWriter(
+      fileAsDir,
+      createDaemonAliveProbe(fileAsDir),
+    )
+    assert.equal(
+      await writer.recordJournalOnly(noteEvent('PMR-WR04')),
+      false,
+      'a lost append must be visible to callers without throwing',
+    )
+  } finally {
+    await rm(agentDir, { recursive: true, force: true })
+  }
+})
+
 test('writer.recordJournalOnly never touches the projection', async () => {
   const agentDir = await tmpAgentDir()
   try {

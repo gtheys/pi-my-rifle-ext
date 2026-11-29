@@ -85,8 +85,8 @@ export interface AnswerDeps {
   ): Promise<void> | void
   // AIDEV-NOTE: PMR-5NZB 2.3 (decision D5) — optional head-stamp hook for
   // review passes. Invoked only when gate === 'review' && choice === 'pass'
-  // after the metadata write succeeded. Returning null (worktree unbound or
-  // HEAD unresolvable) or throwing is FAIL-SOFT: the answer still stands and
+  // after the metadata write succeeded. Returning null (worktree unbound, HEAD
+  // unresolvable, or receipt append lost) or throwing is FAIL-SOFT: the answer still stands and
   // the human is told the pass is NOT head-pinned plus the exact recovery.
   // Dispatcher-owned (index.ts): resolve the BOUND flow worktree (never the
   // session/main HEAD), pin its HEAD as a code_review command-receipt — the

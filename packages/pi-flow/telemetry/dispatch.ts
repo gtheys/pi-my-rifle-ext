@@ -179,8 +179,11 @@ export function createEventFanoutWriter(
       return journaled
     },
     recordJournalOnly: async (event) => {
-      await writer.recordJournalOnly(event)
+      // Forward durability just like record(): answer-time receipt stamping
+      // relies on false to warn instead of claiming a successful head-pin.
+      const journaled = await writer.recordJournalOnly(event)
       route(event)
+      return journaled
     },
   }
 }

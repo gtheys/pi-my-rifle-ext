@@ -135,6 +135,7 @@ function harness(opts: {
     },
     recordJournalOnly: async (event: FlowRunEvent) => {
       events.push(event)
+      return true
     },
   }
   let execute:

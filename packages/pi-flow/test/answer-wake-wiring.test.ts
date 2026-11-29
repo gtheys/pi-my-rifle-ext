@@ -168,6 +168,16 @@ test('makeAnswerDeps wires stampReviewPass to the bound flow worktree HEAD (PMR-
     !region.includes('recordRunEvent('),
     'the stamp must NOT use recordRunEvent — the pre-TX2Y fold deduped command-receipts by (command, target) and silently dropped a fix-round re-pass at a new head; the journal-only route remains the answer path contract (PMR-TX2Y)',
   )
+  assert.match(
+    indexSource,
+    /async function journalOnly\([\s\S]*?\): Promise<boolean> \{\s*return writer\.recordJournalOnly\(event\)/,
+    'journalOnly must forward the writer outcome so the stamp can detect a lost append',
+  )
+  assert.match(
+    region,
+    /const journaled = await journalOnly\([\s\S]*?\)\s*if \(!journaled\) return null\s*return \{ headSha \}/,
+    "a failed receipt append must return null, reaching executeFlowAnswer's existing NOT head-pinned warning instead of success-only output",
+  )
 })
 
 // --- Subtask 3.1: /plan dispatch arms the standalone awaiting marker ---

@@ -155,6 +155,7 @@ function harness(opts: {
     },
     recordJournalOnly: async (event: FlowRunEvent) => {
       events.push(event)
+      return true
     },
   }
   let execute: Execute | undefined
@@ -419,6 +420,7 @@ test('ask unavailable (fail-closed refusal) journals no v2 events', async () => 
       },
       recordJournalOnly: async (event) => {
         events.push(event)
+        return true
       },
     }
     const mockPi = {
