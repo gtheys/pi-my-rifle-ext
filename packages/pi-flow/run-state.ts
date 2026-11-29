@@ -1146,6 +1146,32 @@ export function isFlowRunState(value: unknown): value is FlowRunState {
   return true
 }
 
+// AIDEV-NOTE: PMR-VHEY 2.1 (class C1, aven PMR-4Y29 / PMR-C9QG) — atomic
+// file write: unique same-directory temp file + fs.rename. A plain
+// fs.writeFile truncates then writes in multiple syscalls once the payload
+// exceeds a single write() chunk, so any concurrent reader (readRunState,
+// the daemon's reproject read, the widget, tests) could observe a torn
+// projection — reproduced red 20/20 in the 1.2 probe (see
+// test/run-state-atomic.test.ts). Same directory ⇒ same filesystem ⇒
+// POSIX-atomic rename; pid + module counter keep temp names collision-free
+// for concurrent same-process writers and across processes. Both default
+// projection-write seams route through this helper: recordRunEvent's
+// default io below and the daemon's defaultReprojectIo
+// (server/daemon.ts).
+let writeFileAtomicCounter = 0
+export async function writeFileAtomic(p: string, data: string): Promise<void> {
+  writeFileAtomicCounter += 1
+  const tmp = `${p}.tmp-${process.pid}-${writeFileAtomicCounter}`
+  try {
+    await fs.writeFile(tmp, data, 'utf8')
+    await fs.rename(tmp, p)
+  } catch (err) {
+    // Failure cleanup: a temp file must never linger in the runs dir.
+    await fs.rm(tmp, { force: true }).catch(() => {})
+    throw err
+  }
+}
+
 /**
  * Append an event to the journal and rewrite the projection atomically.
  * Best-effort per repo convention: journal failures must never break a flow
@@ -1169,7 +1195,8 @@ export async function recordRunEvent(
       await fs.appendFile(p, data, 'utf8')
     },
     writeFile: async (p, data) => {
-      await fs.writeFile(p, data, 'utf8')
+      // PMR-VHEY 2.1: atomic temp+rename — see writeFileAtomic above.
+      await writeFileAtomic(p, data)
     },
     mkdir: async (dir, recursive) => {
       await fs.mkdir(dir, { recursive })

@@ -98,6 +98,7 @@ import {
   readRunEvents,
   runStatePath,
   runsDir,
+  writeFileAtomic,
 } from '../run-state.ts'
 import {
   clearPending,
@@ -135,8 +136,10 @@ export type ReprojectResult = 'written' | 'unchanged' | 'no-journal'
 
 const defaultReprojectIo = {
   readFile: (p: string) => fsp.readFile(p, 'utf8'),
+  // PMR-VHEY 2.1 (class C1): atomic temp+rename — same seam as
+  // recordRunEvent's default io; see writeFileAtomic in run-state.ts.
   writeFile: async (p: string, data: string) => {
-    await fsp.writeFile(p, data, 'utf8')
+    await writeFileAtomic(p, data)
   },
 }
 
