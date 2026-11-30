@@ -752,6 +752,10 @@ export async function removeWorktreeCore(
   }
 }
 
+export type CleanupAnnotate =
+  | ((ref: string, body: string) => Promise<boolean>)
+  | ((ref: string, body: string) => Promise<void>)
+
 // AIDEV-NOTE: PMR-81SX — auto-cleanup at flow done (phase 5 of PMR-81SX).
 // Contract: NEVER throws (each fallible step is locally caught; callers also
 // catch as belt-and-braces). Fail-closed defer semantics: USER-WORK dirt
@@ -772,7 +776,10 @@ export type CleanupFlowWorktreeInput = {
   // PMR-YG2N fix round — session cwd when invoked from the /flow done
   // branch; undefined (process cwd) on the loop done path.
   cwd: string | undefined
-  annotate?: (ref: string, body: string) => Promise<void>
+  // AIDEV-NOTE: PMR-TE7Q — false means delivery failed; the Promise<void>
+  // signature retains legacy injected annotators and is treated as success.
+  // The summary carries the result so failed writes never become dedupe keys.
+  annotate?: CleanupAnnotate
   // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — the sweep passes the last journaled
   // diagnosis (lastSweepDiagnosis, worktree/sweep.ts) as priorOutcome so an
   // identical repeated state writes no duplicate aven note; the /flow done
@@ -786,6 +793,9 @@ export type CleanupFlowWorktreeInput = {
 export type CleanupFlowWorktreeSummary = {
   action: 'noop' | 'deferred' | 'kept-all' | 'removed'
   reason: string
+  // AIDEV-NOTE: PMR-TE7Q — true means delivered (or deduped against confirmed
+  // delivery); false means failed and retriable. Absent means no note was due.
+  annotated?: boolean
 }
 
 export async function cleanupFlowWorktree(
@@ -800,9 +810,9 @@ export async function cleanupFlowWorktree(
   // worktree bound' noop — nothing exists, and annotating every
   // worktree-less flow done would spam the ticket; (2) PMR-PB3Z (3.1)
   // dedupe — an outcome byte-identical to input.priorOutcome (action AND
-  // reason) was already noted by an earlier sweep, so the quiet retry skips
-  // the note while the summary/marker stay unchanged (once per identical
-  // state; a changed reason or action annotates again).
+  // reason) was confirmed delivered by an earlier sweep, so the quiet retry
+  // skips the note while action/reason stay unchanged and annotated=true
+  // carries the delivery proof forward (a changed reason/action re-annotates).
   const isDuplicatePrior = (
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
@@ -817,19 +827,29 @@ export async function cleanupFlowWorktree(
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
     pathForNote: string | undefined,
+    noteBody?: string,
   ): Promise<CleanupFlowWorktreeSummary> => {
-    if (input.annotate && !isDuplicatePrior(action, reason)) {
-      try {
-        const pathText = pathForNote ?? 'unknown path'
-        await input.annotate(
-          input.ref,
-          `worktree cleanup ${action} (${pathText}): ${reason}`,
-        )
-      } catch {
-        // best-effort
-      }
+    const summary: CleanupFlowWorktreeSummary = { action, reason }
+    if (!input.annotate) {
+      return summary
     }
-    return { action, reason }
+    if (isDuplicatePrior(action, reason)) {
+      // The sweep only supplies priorOutcome after confirmed delivery.
+      summary.annotated = true
+      return summary
+    }
+    const pathText = pathForNote ?? 'unknown path'
+    let body = `worktree cleanup ${action} (${pathText}): ${reason}`
+    if (noteBody !== undefined) {
+      body = noteBody
+    }
+    try {
+      const delivered = await input.annotate(input.ref, body)
+      summary.annotated = delivered !== false
+    } catch {
+      summary.annotated = false
+    }
+    return summary
   }
   try {
     if (input.worktree === undefined) {
@@ -1020,18 +1040,9 @@ export async function cleanupFlowWorktree(
       if (reviewedAt !== '') {
         note = `${note} — merged-proof/PR state unproven, reviewed-at: ${reviewedAt}`
       }
-      // AIDEV-NOTE: PMR-PB3Z (3.1) — the kept-all note is written outside
-      // annotateOutcome, so it applies the same dedupe comparison itself
-      // (prior action+reason vs 'kept-all'+decision.reason); note text and
-      // reviewed-at behavior are unchanged whenever the note is written.
-      if (input.annotate && !isDuplicatePrior('kept-all', decision.reason)) {
-        try {
-          await input.annotate(input.ref, note)
-        } catch {
-          // best-effort
-        }
-      }
-      return { action: 'kept-all', reason: decision.reason }
+      // AIDEV-NOTE: PMR-TE7Q — the custom kept-all body shares the same
+      // delivery-confirmed dedupe seam as every other non-removed outcome.
+      return annotateOutcome('kept-all', decision.reason, wtPath, note)
     }
 
     // AIDEV-NOTE: decision injection — the AUTO decision computed in step 5
@@ -1077,21 +1088,23 @@ export async function cleanupFlowWorktree(
     if (decision.action === 'keep-branch') {
       outcomeReason = decision.reason
     }
-    if (input.annotate) {
-      try {
-        await input.annotate(
-          input.ref,
-          `worktree removed (${wtPath}), branch ${branchWord}: ${wtBranch} (${outcomeReason})`,
-        )
-      } catch {
-        // best-effort
-      }
-    }
-
-    return {
+    const summary: CleanupFlowWorktreeSummary = {
       action: 'removed',
       reason: `removed ${wtPath}; ${removed.branchNote}; ${removed.pruneNote}`,
     }
+    if (input.annotate) {
+      try {
+        const delivered = await input.annotate(
+          input.ref,
+          `worktree removed (${wtPath}), branch ${branchWord}: ${wtBranch} (${outcomeReason})`,
+        )
+        summary.annotated = delivered !== false
+      } catch {
+        summary.annotated = false
+      }
+    }
+
+    return summary
   } catch (error) {
     // Never throw — the loop's own catch is belt-and-braces.
     return annotateOutcome(

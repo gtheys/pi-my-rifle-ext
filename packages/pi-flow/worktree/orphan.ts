@@ -32,6 +32,7 @@ import type { EffectJournal } from '../run-state.ts'
 import { clearFlowBase } from '../shared/flow-base.ts'
 import { agentList, type HerdrAgent, ownPaneIdFromEnv } from './herdr.ts'
 import {
+  type CleanupAnnotate,
   type CleanupFlowWorktreeSummary,
   declareWorktreeEffect,
   ghPrState,
@@ -52,7 +53,9 @@ export type OrphanCleanupInput = {
   /** Note branch; re-derived from the checkout when null (see Step 1). */
   branch: string | null
   cwd: string | undefined
-  annotate?: (ref: string, body: string) => Promise<void>
+  // AIDEV-NOTE: PMR-TE7Q — false means delivery failed; the legacy void
+  // signature is treated as success. The summary carries the delivery result.
+  annotate?: CleanupAnnotate
   // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — same dedupe seam as
   // CleanupFlowWorktreeInput: the sweep passes the last journaled diagnosis
   // so an identical repeated orphan state writes no duplicate aven note.
@@ -72,11 +75,11 @@ export async function cleanupOrphanedWorktree(
   // non-removed outcome is made human-visible via a best-effort annotation
   // naming the path and reason — an orphan deferral must never be silent.
   // PMR-PB3Z (3.1) dedupe exception (mirrored too): an outcome
-  // byte-identical to input.priorOutcome (action AND reason) was already
-  // noted by an earlier sweep, so the quiet retry skips the note while the
-  // summary/marker stay unchanged. Unlike the bound engine, the orphan
-  // kept-all note already goes through annotateOutcome, so this one seam
-  // covers every outcome.
+  // byte-identical to input.priorOutcome (action AND reason) was confirmed
+  // delivered by an earlier sweep, so the quiet retry skips the note while
+  // action/reason stay unchanged and annotated=true carries the proof forward.
+  // Unlike the bound engine, the orphan kept-all note already goes through
+  // annotateOutcome, so this one seam covers every non-removed outcome.
   const isDuplicatePrior = (
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
@@ -91,17 +94,25 @@ export async function cleanupOrphanedWorktree(
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
   ): Promise<CleanupFlowWorktreeSummary> => {
-    if (input.annotate && !isDuplicatePrior(action, reason)) {
-      try {
-        await input.annotate(
-          input.ref,
-          `worktree cleanup ${action} (${wtPath}): ${reason}`,
-        )
-      } catch {
-        // best-effort
-      }
+    const summary: CleanupFlowWorktreeSummary = { action, reason }
+    if (!input.annotate) {
+      return summary
     }
-    return { action, reason }
+    if (isDuplicatePrior(action, reason)) {
+      // The sweep only supplies priorOutcome after confirmed delivery.
+      summary.annotated = true
+      return summary
+    }
+    try {
+      const delivered = await input.annotate(
+        input.ref,
+        `worktree cleanup ${action} (${wtPath}): ${reason}`,
+      )
+      summary.annotated = delivered !== false
+    } catch {
+      summary.annotated = false
+    }
+    return summary
   }
   try {
     // Capture the branch before removal. The worktree's actual HEAD is
@@ -352,21 +363,23 @@ export async function cleanupOrphanedWorktree(
     if (branchDeleted) {
       branchWord = 'deleted'
     }
-    if (input.annotate) {
-      try {
-        await input.annotate(
-          input.ref,
-          `worktree removed (orphan) (${wtPath}), branch ${branchWord}: ${branch}`,
-        )
-      } catch {
-        // best-effort
-      }
-    }
-
-    return {
+    const summary: CleanupFlowWorktreeSummary = {
       action: 'removed',
       reason: `removed ${wtPath}; ${branchNote}; ${pruneNote}`,
     }
+    if (input.annotate) {
+      try {
+        const delivered = await input.annotate(
+          input.ref,
+          `worktree removed (orphan) (${wtPath}), branch ${branchWord}: ${branch}`,
+        )
+        summary.annotated = delivered !== false
+      } catch {
+        summary.annotated = false
+      }
+    }
+
+    return summary
   } catch (error) {
     // Never throw — the sweep's own catch is belt-and-braces.
     return annotateOutcome(

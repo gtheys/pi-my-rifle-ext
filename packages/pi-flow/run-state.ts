@@ -347,6 +347,10 @@ export type FlowRunEvent =
        * Terminal outcomes ('removed'/'noop') let a later sweep skip the ref;
        * 'kept-all'/'deferred' are retried later. Fail-closed: sweep runs only
        * when the journal says every merged worktree was already handled.
+       * AIDEV-NOTE: PMR-TE7Q — `annotated` is delivery evidence, not outcome
+       * state: only true proves the aven note landed and permits dedupe;
+       * false makes an identical outcome retry. Absent keeps legacy/no-note
+       * markers readable without claiming delivery.
        */
       kind: 'worktree-sweep'
       at: string
@@ -354,6 +358,7 @@ export type FlowRunEvent =
       source: 'flow-done' | 'sweep'
       outcome: 'removed' | 'noop' | 'kept-all' | 'deferred'
       detail?: string
+      annotated?: boolean
     }
   | {
       /**

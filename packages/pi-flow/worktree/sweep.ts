@@ -16,6 +16,7 @@ import {
 } from '../tools/code-review-parse.ts'
 import { type HerdrWorktree, worktreeList } from './herdr.ts'
 import {
+  type CleanupAnnotate,
   type CleanupFlowWorktreeSummary,
   cleanupFlowWorktree,
 } from './index.ts'
@@ -44,6 +45,7 @@ export interface SweepDiagnosisPick {
   outcome: SweepOutcome
   source: 'flow-done' | 'sweep'
   detail?: string
+  annotated?: boolean
 }
 
 function latestSweepEvent(
@@ -70,8 +72,9 @@ export function lastSweepOutcome(
 }
 
 /**
- * AIDEV-NOTE: PMR-PB3Z 2.4 — full latest worktree-sweep diagnosis
- * (outcome+source+detail), or null when none exist. The sweep engine keys
+ * AIDEV-NOTE: PMR-PB3Z 2.4 / PMR-TE7Q — full latest worktree-sweep diagnosis
+ * (outcome+source+detail+optional delivery evidence), or null when none exist.
+ * The sweep engine keys
  * the bounded legacy-noop reconciliation on `detail`, and 3.1's annotation
  * dedupe passes this as the prior outcome into the cleanup engines.
  */
@@ -90,6 +93,9 @@ export function lastSweepDiagnosis(
   // repo-wide rule forbids ternaries (PMR-YG2N constraint 4).
   if (event.detail !== undefined) {
     diagnosis.detail = event.detail
+  }
+  if (event.annotated !== undefined) {
+    diagnosis.annotated = event.annotated
   }
   return diagnosis
 }
@@ -244,7 +250,9 @@ export interface SweepDeps {
   readEvents: (ref: string) => Promise<FlowRunEvent[]>
   appendEvent: (event: FlowRunEvent) => Promise<void>
   readLabels: (ref: string) => Promise<string[] | null>
-  annotate: (ref: string, body: string) => Promise<void>
+  // AIDEV-NOTE: PMR-TE7Q — the production seam returns writeAvenNote's
+  // boolean; CleanupAnnotate retains legacy Promise<void> injections.
+  annotate: CleanupAnnotate
   sessionGitRoot: () => Promise<string | null>
   notify?: (message: string, level: 'info' | 'warning') => void
 }
@@ -253,9 +261,9 @@ export interface SweepDeps {
  * AIDEV-NOTE: PMR-PB3Z 2.3 — shared post-cleanup journaling + notify for
  * the bound and orphan paths. Both engines return the same
  * CleanupFlowWorktreeSummary vocabulary, so the worktree-sweep marker is
- * identical either way; only the notify wording differs ('orphaned' when
- * herdr no longer tracks the worktree). Marker/notify failures change
- * nothing else.
+ * identical either way; only the outcome notify wording differs ('orphaned'
+ * when herdr no longer tracks the worktree). Delivery failures additionally
+ * warn on both paths. Marker/notify failures change nothing else.
  */
 async function journalSweepOutcome(
   deps: SweepDeps,
@@ -264,16 +272,30 @@ async function journalSweepOutcome(
   orphaned: boolean,
 ): Promise<void> {
   try {
-    await deps.appendEvent({
+    const event: Extract<FlowRunEvent, { kind: 'worktree-sweep' }> = {
       kind: 'worktree-sweep',
       at: new Date().toISOString(),
       ref,
       source: 'sweep',
       outcome: summary.action,
       detail: summary.reason,
-    })
+    }
+    if (summary.annotated !== undefined) {
+      event.annotated = summary.annotated
+    }
+    await deps.appendEvent(event)
   } catch {
     // A failed marker changes nothing else.
+  }
+  if (summary.annotated === false && deps.notify !== undefined) {
+    try {
+      deps.notify(
+        `Sweep: cleanup annotation delivery failed for ${ref}; the next identical sweep retries the note (${summary.reason})`,
+        'warning',
+      )
+    } catch {
+      // A failed notify changes nothing else.
+    }
   }
   if (summary.action === 'removed' || summary.action === 'kept-all') {
     if (deps.notify !== undefined) {
@@ -368,15 +390,13 @@ export async function sweepMergedFlowWorktrees(
       continue
     }
     const prior = lastSweepDiagnosis(events)
-    // AIDEV-NOTE: PMR-PB3Z 3.1 — annotation dedupe: the last journaled
-    // diagnosis becomes priorOutcome for both cleanup engines, so an
-    // identical repeated non-terminal state writes no duplicate aven note
-    // (markers below stay per-sweep regardless). The flow-done inline path
-    // passes no prior and always annotates its first diagnosis.
+    // AIDEV-NOTE: PMR-TE7Q — only a marker with annotated=true is proof of
+    // delivery and becomes priorOutcome. False or legacy/absent delivery
+    // evidence retries the note; markers still preserve each diagnosis.
     let priorOutcome:
       | { action: CleanupFlowWorktreeSummary['action']; reason: string }
       | undefined
-    if (prior !== null) {
+    if (prior !== null && prior.annotated === true) {
       let priorReason = ''
       if (prior.detail !== undefined) {
         priorReason = prior.detail

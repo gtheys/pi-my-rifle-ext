@@ -1726,9 +1726,9 @@ export default function (
       },
       appendEvent: (event: FlowRunEvent) => journal(event),
       readLabels: (ref: string) => readAvenLabels(ref),
-      annotate: async (ref: string, body: string) => {
-        await writeAvenNote(ref, body)
-      },
+      // AIDEV-NOTE: PMR-TE7Q — preserve writeAvenNote's delivery result;
+      // awaiting and discarding it made failed notes look dedupe-able.
+      annotate: (ref: string, body: string) => writeAvenNote(ref, body),
       // AIDEV-NOTE: PMR-YG2N fix round — the sweep's gitRoot filter must
       // match the journal's gitRoot semantics (commandPhaseInput:
       // `git rev-parse --show-toplevel` from the session cwd), NOT
@@ -1763,22 +1763,24 @@ export default function (
       // semantics), replacing the PMR-82K0 resolveRepoRoot() install-root
       // value that mis-scoped cleanup in foreign repos.
       cwd,
-      annotate: async (noteRef, body) => {
-        await writeAvenNote(noteRef, body)
-      },
+      annotate: (noteRef, body) => writeAvenNote(noteRef, body),
     })
     // AIDEV-NOTE: PMR-YG2N 3.1 — best-effort worktree-sweep marker with the
     // flow-done source so later sweeps can skip terminal outcomes; routed
     // through the mode-aware writer seam (journal closure above).
     try {
-      await journal({
+      const event: Extract<FlowRunEvent, { kind: 'worktree-sweep' }> = {
         kind: 'worktree-sweep',
         at: new Date().toISOString(),
         ref,
         source: 'flow-done',
         outcome: summary.action,
         detail: summary.reason,
-      })
+      }
+      if (summary.annotated !== undefined) {
+        event.annotated = summary.annotated
+      }
+      await journal(event)
     } catch {
       // a failed marker changes nothing else
     }

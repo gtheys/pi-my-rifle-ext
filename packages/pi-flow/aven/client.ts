@@ -295,6 +295,11 @@ export function ticketSnapshotFor(
   return { ok: false, kind: 'fuzzy-match', resolvedRef }
 }
 
+/**
+ * AIDEV-NOTE: PMR-TE7Q — false is a confirmed non-delivery signal, not a
+ * successful best-effort call. Worktree cleanup wrappers return this boolean
+ * unchanged so a transient failure cannot become a permanent dedupe key.
+ */
 export async function writeAvenNote(
   ref: string,
   text: string,
