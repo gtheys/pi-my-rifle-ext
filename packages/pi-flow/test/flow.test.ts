@@ -285,52 +285,6 @@ test('resume seed: latest loop-state and run-input win (journal tail)', async ()
   })
 })
 
-// PMR-HG75: a journaled landing-continuation budget seeds alongside the
-// blocker budget; a record WITHOUT the field (pre-PMR-HG75 journal) seeds
-// the exact old shape (absent, never an implicit stale value).
-test('resume seed: landingContinuations seeds when journaled, stays absent when not', async () => {
-  const events = [
-    {
-      kind: 'loop-state' as const,
-      at: 't1',
-      ref: 'R',
-      loop: {
-        phase: 'validate' as const,
-        awaitingOutcome: true,
-        blockerRetries: 0,
-        landingContinuations: 1,
-        validateStartedAt: 'cutoff',
-        status: 'running' as const,
-      },
-    },
-  ]
-  const seed = resumeSeedFromEvents(events, () => true)
-  assert.deepEqual(seed.resume, {
-    blockerRetries: 0,
-    validateStartedAt: 'cutoff',
-    landingContinuations: 1,
-  })
-  const legacy = [
-    {
-      kind: 'loop-state' as const,
-      at: 't1',
-      ref: 'R',
-      loop: {
-        phase: 'validate' as const,
-        awaitingOutcome: true,
-        blockerRetries: 0,
-        validateStartedAt: 'cutoff',
-        status: 'running' as const,
-      },
-    },
-  ]
-  const legacySeed = resumeSeedFromEvents(legacy, () => true)
-  assert.deepEqual(legacySeed.resume, {
-    blockerRetries: 0,
-    validateStartedAt: 'cutoff',
-  })
-})
-
 test('resume seed: terminal snapshots never seed', async () => {
   const events = [
     {

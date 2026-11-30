@@ -29,7 +29,7 @@ test('FLOW_STATES is the v2 state enum (6 values)', () => {
   )
 })
 
-test('FLOW_REASONS is the v2 reason enum (16 values)', () => {
+test('FLOW_REASONS is the v2 reason enum (14 values)', () => {
   assert.deepEqual(
     [...FLOW_REASONS],
     [
@@ -48,16 +48,15 @@ test('FLOW_REASONS is the v2 reason enum (16 values)', () => {
       'human_ask_pending',
       'prompt_send_failed',
       'aven_read_failed',
-      // PMR-5THZ: the personal merge-main landing gate could not prove
-      // branch ancestry in local main — fail-closed halt, machine wait.
-      'landing_check_failed',
-      // PMR-HG75: the unmerged-branch landing-continuation re-send hit its
-      // consecutive-attempt budget — halt, machine wait.
-      'landing_continuation_exhausted',
-      // PMR-VE27: the mode-aware close-out policy could not verify
-      // mode-appropriate completion evidence (ancestry probe / PR-effect
-      // journal) — fail-closed halt, machine wait.
+      // PMR-VE27, re-based by PMR-V31Z: the close-out policy could not
+      // verify the journaled gh-pr-create effect (every mode reads the same
+      // PR-effect leg; the ancestry leg is superseded) — fail-closed halt,
+      // machine wait.
       'closeout_check_failed',
+      // PMR-V31Z 2.2: the PMR-5THZ/PMR-HG75 landing reasons
+      // (landing_check_failed, landing_continuation_exhausted) were deleted
+      // with the landing gate they served — personal mode delivers via PR,
+      // so feedback entry is label-ordered and nothing landed via local main.
     ],
   )
 })

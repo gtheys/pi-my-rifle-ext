@@ -16,15 +16,10 @@ import type {
 export interface FlowResumeSeed {
   /**
    * Restored budget/cutoff; present when the last snapshot was non-terminal.
-   * AIDEV-NOTE: PMR-HG75 — landingContinuations is OPTIONAL inside the seed:
-   * pre-PMR-HG75 journals carry loop-state records without it, and an absent
-   * field must keep the seed shape identical to before (zero-default on the
-   * loop side), never seed an implicit stale budget.
    */
   resume?: {
     blockerRetries: number
     validateStartedAt: string
-    landingContinuations?: number
   }
   /** Journaled prompt-input scalars; present only when gitRoot still exists. */
   input?: RunInputRecord
@@ -51,12 +46,6 @@ export function resumeSeedFromEvents(
     seed.resume = {
       blockerRetries: loop.blockerRetries,
       validateStartedAt: loop.validateStartedAt,
-    }
-    // AIDEV-NOTE: PMR-HG75 — attach the landing-continuation budget ONLY
-    // when the journaled record carries it, so old journals seed the exact
-    // pre-PMR-HG75 shape (the loop restores zero for an absent field).
-    if (loop.landingContinuations !== undefined) {
-      seed.resume.landingContinuations = loop.landingContinuations
     }
   }
   if (input !== null && gitRootExists(input.gitRoot)) {

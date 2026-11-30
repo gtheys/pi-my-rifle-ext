@@ -197,7 +197,6 @@ test('start: journals a loop-state snapshot (running, awaitingOutcome=false)', a
     phase: 'plan',
     awaitingOutcome: false,
     blockerRetries: 0,
-    landingContinuations: 0,
     validateStartedAt: first.loop.validateStartedAt,
     status: 'running',
   })

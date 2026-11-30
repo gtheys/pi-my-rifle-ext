@@ -18,18 +18,6 @@ export interface FlowLoopState {
   awaitingOutcome: boolean
   /** PMR-69V8: implement re-injections used this run (budget = MAX_ATTEMPTS - 1). */
   blockerRetries: number
-  /**
-   * AIDEV-NOTE: PMR-HG75 — consecutive landing-blocked validate settles this
-   * run. Budget = MAX_ATTEMPTS - 1 (= 2) continuation re-prompts, mirroring
-   * blockerRetries: the Nth (= 3rd = MAX_ATTEMPTS-th) consecutive
-   * landing-blocked settle halts with landing_continuation_exhausted instead
-   * of re-sending the landing continuation forever (a landing that
-   * re-prompting cannot converge must halt, never loop). Reset on ANY
-   * non-landing-blocked settle outcome
-   * (advance, halt, wait, route-back, pause); persisted via snapshot() and
-   * restored on resume exactly like blockerRetries.
-   */
-  landingContinuations: number
   /** ISO time the current validate prompt was sent (blockers-note cutoff). */
   validateStartedAt: string
   promptInput: Omit<PhasePromptInput, 'labels'>
@@ -197,14 +185,10 @@ export interface FlowStartInput {
    * (flow/resume.ts). Restores blockerRetries and validateStartedAt exactly;
    * absent → today's zero-defaults (back-compat). Phase position is never
    * seeded — aven labels re-derive it.
-   * AIDEV-NOTE: PMR-HG75 — landingContinuations joins the seed OPTIONAL:
-   * pre-PMR-HG75 journals carry no such field, and an absent seed means the
-   * zero-default (a fresh budget), never a stale one.
    */
   resume?: {
     blockerRetries: number
     validateStartedAt: string
-    landingContinuations?: number
   }
   /**
    * AIDEV-NOTE: PMR-ZV9Y 2.1 — v2 emission guard seed. The last state this
@@ -221,16 +205,4 @@ export interface FlowStartInput {
    * value so the stop stays paired with the start. See resumeV2StateFromEvents.
    */
   resumePlanApprovalOpen?: boolean
-  /**
-   * AIDEV-NOTE: PMR-H0KK — optional suffix appended to the FIRST phase prompt
-   * start() sends (the same result.prompt + suffix composition the settle
-   * path uses in sendPhasePrompt). Absent → today's behavior: the bare
-   * phase prompt, byte-identical to the pre-PMR-H0KK seeding. PMR-V31Z 2.1
-   * removed the landing guard that used to set it (the /flow resume
-   * reconciliation passed landingContinuationSuffix(ref) here when the gate
-   * re-entered validate on an unmerged branch) — nothing produces a suffix
-   * anymore; this field and flow/loop.ts's seeding remain only until the
-   * landing-continuation cleanup (PMR-V31Z 2.2) deletes them.
-   */
-  promptSuffix?: string
 }

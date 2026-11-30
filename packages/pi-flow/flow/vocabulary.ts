@@ -50,20 +50,17 @@ export type FlowState =
  * reset — removing the stale implement completion label before re-injecting
  * implement — failed, so the run halts fail-closed instead of auto-advancing
  * on the stale label);
- * `landing_check_failed` was added by PMR-5THZ (the personal merge-main
- * landing gate at the validate settle could not prove ancestry of the flow
- * branch in local main — dep absent or the git probe failed — so the run
- * halts fail-closed instead of entering feedback on an unlanded branch);
- * `landing_continuation_exhausted` was added by PMR-HG75 (the unmerged-branch
- * landing-continuation re-send hit its consecutive-attempt budget — the run
- * halts instead of re-prompting full model turns forever);
- * `closeout_check_failed` was added by PMR-VE27 (the mode-aware close-out
- * policy — flow/lifecycle-policy.ts — could not verify mode-appropriate
- * completion evidence at a feedback close-out seam: ancestry probe absent or
- * failed for ordinary personal, journaled gh-pr-create effect missing or the
- * journal unreadable for work/personal-yolo — so the run halts fail-closed
- * instead of advancing past feedback; the emitting sinks land with the
- * policy's phase 2-4 wiring).
+ * `landing_check_failed` (PMR-5THZ) and `landing_continuation_exhausted`
+ * (PMR-HG75) were removed by PMR-V31Z (personal mode delivers via PR —
+ * feedback entry is label-ordered, so the merge-main landing gate and its
+ * continuation budget died with the vocabulary they emitted);
+ * `closeout_check_failed` was added by PMR-VE27 and RE-BASED by PMR-V31Z
+ * (the close-out policy — flow/lifecycle-policy.ts — could not verify the
+ * journaled gh-pr-create effect at a feedback close-out seam — missing,
+ * journal unreadable, or the probe dep absent — so the run halts
+ * fail-closed instead of advancing past feedback; every mode verifies the
+ * same PR-effect leg now, the ancestry leg the VE27 text described is
+ * superseded).
  */
 export type FlowReason =
   | 'spec_approval_pending'
@@ -79,8 +76,6 @@ export type FlowReason =
   | 'human_ask_pending'
   | 'prompt_send_failed'
   | 'aven_read_failed'
-  | 'landing_check_failed'
-  | 'landing_continuation_exhausted'
   | 'closeout_check_failed'
 
 /** Who can unblock a wait: the operator (human) or the machine itself. */
@@ -111,8 +106,6 @@ export const FLOW_REASONS: readonly FlowReason[] = [
   'human_ask_pending',
   'prompt_send_failed',
   'aven_read_failed',
-  'landing_check_failed',
-  'landing_continuation_exhausted',
   'closeout_check_failed',
 ]
 
@@ -151,27 +144,15 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   human_ask_pending: 'human',
   prompt_send_failed: 'machine',
   aven_read_failed: 'machine',
-  // AIDEV-NOTE: PMR-5THZ — machine wait: the personal merge-main landing
-  // gate at the validate settle could not obtain a git ancestry proof (the
-  // probe dep was absent or the probe failed). Nothing interactive to
-  // answer; recovery is fixing git/the bound flow worktree and rerunning
-  // /flow <ref>. PMR-V31Z 2.1 deleted the gate (personal delivers via PR);
-  // this reason is dead vocabulary pending deletion in PMR-V31Z 2.2.
-  landing_check_failed: 'machine',
-  // AIDEV-NOTE: PMR-HG75 — machine wait: the landing-continuation budget
-  // (MAX_ATTEMPTS - 1 consecutive re-prompts) is exhausted with the flow
-  // branch still unmerged. Nothing interactive to answer; recovery is
-  // finishing the landing manually (merge the branch / flow_land) and
-  // rerunning /flow <ref>.
-  landing_continuation_exhausted: 'machine',
-  // AIDEV-NOTE: PMR-VE27 — machine wait: the mode-aware close-out policy
-  // could not verify mode-appropriate completion evidence at a feedback
-  // close-out seam (ancestry probe absent/failed for ordinary personal,
-  // journaled gh-pr-create effect missing/journal unreadable for work and
-  // personal yolo). Nothing interactive to answer; recovery mirrors the
-  // landing_check_failed shape — finish the landing or gather the missing
-  // evidence, then rerun /flow <ref> (the PMR-5THZ reconcile re-probes and
-  // self-heals).
+  // AIDEV-NOTE: PMR-VE27, re-based by PMR-V31Z — machine wait: the close-out
+  // policy could not verify the journaled gh-pr-create effect at a feedback
+  // close-out seam (effect missing, journal unreadable, or the probe dep
+  // absent — every mode verifies the same PR-effect leg now; the ancestry
+  // leg PMR-VE27 also dispatched on is superseded). Nothing interactive to
+  // answer; recovery is gathering the missing evidence (the gh-pr-create
+  // effect declared by flow_land route=pr during the feedback PR delivery)
+  // and rerunning /flow <ref> — the label-ordered mapping re-derives the
+  // phase from the labels.
   closeout_check_failed: 'machine',
 }
 

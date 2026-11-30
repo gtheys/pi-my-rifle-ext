@@ -147,13 +147,6 @@ export class FlowSettleEngine {
     if (isPrePromptSettle(this.promptTurnGeneration, this.deps)) return
     this.runState.awaitingOutcome = false
     const phase = this.runState.currentPhase
-    // AIDEV-NOTE: PMR-V31Z 2.1 — the landing-continuation budget mechanism
-    // (PMR-HG75) is gone: personal validate→feedback entry is label-ordered
-    // now, so no settle outcome is "landing-blocked" and nothing reads this
-    // counter. The default-to-zero write stays only as the last writer of
-    // the landingContinuations field until PMR-V31Z 2.2 deletes the field
-    // (flow/loop-deps.ts), its seed, and this line together.
-    this.runState.landingContinuations = 0
     const labels = await this.deps.readLabels(this.runState.ref)
     if (labels === null) {
       await this.host.halt(
@@ -512,7 +505,6 @@ export class FlowSettleEngine {
         phase: this.runState.currentPhase,
         awaitingOutcome: this.runState.awaitingOutcome,
         blockerRetries: this.runState.blockerRetries,
-        landingContinuations: this.runState.landingContinuations,
         validateStartedAt: this.runState.validateStartedAt,
         status,
       },

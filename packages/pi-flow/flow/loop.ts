@@ -299,19 +299,12 @@ class FlowLoopImpl implements FlowLoop {
       currentPhase: input.phase,
       awaitingOutcome: false,
       blockerRetries: 0,
-      landingContinuations: 0,
       validateStartedAt: now(),
       promptInput: input.promptInput,
     }
     if (resumed) {
       state.blockerRetries = resume.blockerRetries
       state.validateStartedAt = resume.validateStartedAt
-      // AIDEV-NOTE: PMR-HG75 — restore the landing-continuation budget when
-      // the journal carried one; absent (pre-PMR-HG75 journal) keeps the
-      // fresh zero-default above. Never seed a stale budget into a fresh run.
-      if (resume.landingContinuations !== undefined) {
-        state.landingContinuations = resume.landingContinuations
-      }
     }
     // AIDEV-NOTE: PMR-ZV9Y 2.1 — beginRun seeds the plan.spec-approval
     // pairing flag (overridden ONLY when supplied, so a same-instance
@@ -332,11 +325,7 @@ class FlowLoopImpl implements FlowLoop {
     this.settle.snapshot('running')
     this.deps.setActiveRef?.(input.ref)
     this.deps.resetLandingState?.()
-    // AIDEV-NOTE: PMR-H0KK — the start-path seeding appends the optional
-    // FlowStartInput.promptSuffix to the FIRST sent prompt, the exact
-    // composition sendPhasePrompt's settle path uses (result.prompt +
-    // suffix). Absent → '' → byte-identical to the pre-PMR-H0KK prompt.
-    await this.settle.sendPhasePrompt(input.phase, input.promptSuffix ?? '')
+    await this.settle.sendPhasePrompt(input.phase)
   }
 
   async onSettled(): Promise<void> {
