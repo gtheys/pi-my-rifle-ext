@@ -34,7 +34,8 @@ after(() => {
 
 type LandExecute = (
   toolCallId: string,
-  params: { ref: string; route: 'pr' | 'merge-main'; artifact?: string },
+  // PMR-V31Z 1.1 — route is optional (defaults to 'pr'); tests may omit it.
+  params: { ref: string; route?: 'pr' | 'merge-main'; artifact?: string },
 ) => Promise<{
   content: { type: string; text: string }[]
   isError?: boolean
@@ -396,6 +397,33 @@ test('route eligibility: an ineligible route never runs the suite (PMR-VE27)', a
     const result = await execute('te7', { ref: 'PMR-ABC1', route: 'pr' })
     assert.equal(result.isError, true)
     assert.equal(suiteRan, false, 'the route refusal must precede the suite')
+  })
+})
+
+// PMR-V31Z 1.1 — the route parameter is optional and defaults to the pr leg,
+// so route-free prompt prose works. One test pins both the schema accepting
+// an omitted route and the tool behaving as route=pr.
+test('route omitted -> schema accepts it and the tool behaves as the pr leg (PMR-V31Z 1.1)', async () => {
+  const { Value } = await import('typebox/value')
+  let parameters: unknown
+  const schemaPi = {
+    registerTool: (options: { parameters: unknown }) => {
+      parameters = options.parameters
+    },
+  }
+  registerLandTool(
+    schemaPi as unknown as Parameters<typeof registerLandTool>[0],
+    landingState,
+    () => null,
+    greenSuite,
+  )
+  assert.equal(Value.Check(parameters as never, { ref: 'PMR-ABC1' }), true)
+  const execute = landExecute()
+  landingState.humanReviewPassed = null
+  await withFakeAven(async () => {
+    const result = await execute('t10', { ref: 'PMR-ABC1' })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /authorized via pr/)
   })
 })
 

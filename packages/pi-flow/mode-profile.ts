@@ -2,15 +2,13 @@
 // value lives here so prompts and gates read the value instead of
 // re-deriving it from `mode === 'work'`; the prompt prose itself stays in
 // the prompt modules. Add a row here when a mode decision is data, not
-// prose.
+// prose. PMR-V31Z 1.1 removed the `landingRoute` row: landing is no longer
+// mode-keyed data (flow_land's route param is optional with default 'pr';
+// the param itself is deleted with the merge-main leg in phase 4).
 import type { Phase } from './flow/orchestrate.ts'
 import type { WorkMode } from './work-mode.ts'
 
 export interface ModeProfile {
-  /** flow_land route for the landing step: work lands via PR, personal
-   *  merges the flow branch into main LOCALLY in the main (non-worktree)
-   *  checkout — never a push (PMR-HYZA). */
-  landingRoute: 'pr' | 'merge-main'
   /** Gate-time diff-base resolution. work: the flowbasesha recorded at
    *  worktree create (legacy fallback: the recorded branch). personal: the
    *  creation-time flowbasesha with a fail-closed integrity probe —
@@ -42,7 +40,6 @@ export interface ModeProfile {
 
 export const MODE_PROFILE: Record<WorkMode, ModeProfile> = {
   work: {
-    landingRoute: 'pr',
     baseResolution: 'recorded-sha',
     artifactRootEnv: 'LLM_NOTES_ROOT',
     acceptsJiraRefs: true,
@@ -50,7 +47,6 @@ export const MODE_PROFILE: Record<WorkMode, ModeProfile> = {
     phases: ['plan', 'implement', 'validate', 'feedback'],
   },
   personal: {
-    landingRoute: 'merge-main',
     baseResolution: 'recorded-sha-integrity',
     artifactRootEnv: 'PERSONAL_FEATURES',
     acceptsJiraRefs: false,

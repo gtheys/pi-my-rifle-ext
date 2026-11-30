@@ -112,9 +112,10 @@ function buildReviewGateSection(
   mode: 'work' | 'personal',
   ref: string,
 ): string {
-  // AIDEV-NOTE: the landing route is data (mode-profile.ts); only the prose
-  // below is mode-keyed here.
-  const landingRoute = MODE_PROFILE[mode].landingRoute
+  // AIDEV-NOTE: PMR-V31Z 1.1 — prompts are route-free: the work step 9
+  // below calls flow_land without a route (the tool param is optional,
+  // default 'pr'). The personal gate's explicit route=merge-main prose is
+  // deleted by 1.2; the param itself dies in phase 4.
   if (mode === 'personal') {
     return `
 Review gate (part 1: review tool + blockers) — run ONLY after validation has
@@ -179,7 +180,7 @@ ${buildDeltaReviewStep(ref)}
    and phase="validate" — it applies the "review-passed" label after
    re-checking the gates, and its result confirms the label landed; without
    it the flow halts at validate. Then call the flow_land tool with
-   ref=${ref} and the route (${landingRoute}) — it authorizes the landing;
+   ref=${ref} — it authorizes the landing;
    while the flow is active, direct git push / gh pr create are BLOCKED
    until flow_land returns ok. On ok, run the landing step:
    ${landing}

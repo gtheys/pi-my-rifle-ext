@@ -464,7 +464,7 @@ Review gate — run ONLY after validation has fully passed:
    and phase="validate" — it applies the "review-passed" label after
    re-checking the gates, and its result confirms the label landed; without
    it the flow halts at validate. Then call the flow_land tool with
-   ref=DP-71 and the route (pr) — it authorizes the landing;
+   ref=DP-71 — it authorizes the landing;
    while the flow is active, direct git push / gh pr create are BLOCKED
    until flow_land returns ok. On ok, run the landing step:
    push the branch and create a PR via

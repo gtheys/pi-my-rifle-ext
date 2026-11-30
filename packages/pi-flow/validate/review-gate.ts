@@ -16,10 +16,6 @@
 // non-integer or negative counts are explicit errors — never a silent 0 (a
 // silent 0 would auto-land broken code).
 
-// PMR-HYZA: personal landing is a LOCAL ff-only merge into main in the
-// main checkout — never a push.
-export type LandingRoute = 'pr' | 'merge-main'
-
 // AIDEV-NOTE: Contract pieces shared with the emitter (review/verdict.ts).
 // parseReviewArtifact scopes parsing to the verdict section, so the heading
 // wording is load-bearing on both sides.
@@ -108,23 +104,22 @@ export function parseReviewArtifact(artifact: string): ReviewArtifact {
 }
 
 export type ReviewDecision =
-  | { route: 'landing'; landing: LandingRoute }
+  | { route: 'landing' }
   | { route: 'implement'; blockersNote: string }
 
-// AIDEV-NOTE: Pure gate decision. 0 blockers -> landing route chosen by
-// resolveMode (work: PR via the gh CLI, personal: straight push to
-// main — standing no-PR rule on own repos). >0 -> back to /implement with
-// the blockers recorded as an aven note (retry budget applies there).
+// AIDEV-NOTE: Pure gate decision (PMR-V31Z 1.1). 0 blockers -> the landing
+// route, no longer mode-keyed — landing is one decision; the per-mode
+// delivery story lives in the prompt prose. >0 -> back to /implement with
+// the blockers recorded as an aven note (retry budget applies there). The
+// `mode` parameter stays in the signature for call-site stability (tests
+// pin both modes); it no longer selects a route.
 export function decideReviewRoute(
-  mode: 'work' | 'personal',
+  _mode: 'work' | 'personal',
   blockersCount: number,
   blockers: readonly string[] = [],
 ): ReviewDecision {
   if (blockersCount === 0) {
-    if (mode === 'work') {
-      return { route: 'landing', landing: 'pr' }
-    }
-    return { route: 'landing', landing: 'merge-main' }
+    return { route: 'landing' }
   }
   const listed = blockers.filter((b) => b.length > 0)
   let blockersNote: string

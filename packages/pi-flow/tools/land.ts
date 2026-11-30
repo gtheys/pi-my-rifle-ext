@@ -1279,10 +1279,15 @@ export function registerLandTool(
     ],
     parameters: Type.Object({
       ref: Type.String({ description: 'Aven ticket ref, e.g. PMR-ABC1' }),
-      route: Type.Union([Type.Literal('pr'), Type.Literal('merge-main')], {
-        description:
-          'pr: create a PR via gh (work mode). merge-main: flow_land resolves and pins the exact git -C <main repo> merge --ff-only <tested HEAD SHA> command — run the pinned command verbatim; never a push (personal mode).',
-      }),
+      // AIDEV-NOTE: PMR-V31Z 1.1 — route is OPTIONAL with default 'pr' so
+      // route-free prompt prose works; the parameter itself is deleted with
+      // the merge-main leg in phase 4.
+      route: Type.Optional(
+        Type.Union([Type.Literal('pr'), Type.Literal('merge-main')], {
+          description:
+            "Optional; defaults to 'pr' (work mode). pr: create a PR via gh (work mode). merge-main: flow_land resolves and pins the exact git -C <main repo> merge --ff-only <tested HEAD SHA> command — run the pinned command verbatim; never a push (personal mode).",
+        }),
+      ),
       artifact: Type.Optional(
         Type.String({
           description:
@@ -1294,13 +1299,16 @@ export function registerLandTool(
       _toolCallId: string,
       params: {
         ref: string
-        route: 'pr' | 'merge-main'
+        route?: 'pr' | 'merge-main'
         artifact?: string
       },
       _signal?: AbortSignal,
       _onUpdate?: unknown,
       ctx?: ExtensionToolContext,
     ): Promise<AgentToolResult<{ ok: boolean; reason: string }>> {
+      // AIDEV-NOTE: PMR-V31Z 1.1 — route is optional and defaults to 'pr'
+      // (the pr leg); every route decision below reads this resolved value.
+      const route: 'pr' | 'merge-main' = params.route ?? 'pr'
       // AIDEV-NOTE: PMR-VE27 (decision 8, ISC-7) — the landing-route
       // eligibility gate runs FIRST (before the ref-mismatch gate): the
       // eligible route derives from the run journal's mode/yolo provenance,
@@ -1310,6 +1318,9 @@ export function registerLandTool(
       // the fail-safe default (human-gated, never pushes, and a
       // never-flowed ref cannot reach route=pr). The refusal names the
       // eligible route + provenance so the agent can rerun correctly.
+      // PMR-V31Z rebase note: the gate compares the RESOLVED route so an
+      // omitted route rides the default; this gate dies with the route
+      // parameter in PMR-V31Z 4.1.
       const runMode = await readModeFn(params.ref)
       const journaledYolo = await isYoloRunFn(params.ref)
       let eligible: 'pr' | 'merge-main'
@@ -1318,7 +1329,7 @@ export function registerLandTool(
       } else {
         eligible = eligibleLandingRoute(runMode, journaledYolo)
       }
-      if (params.route !== eligible) {
+      if (route !== eligible) {
         let provenance: string
         if (runMode === null) {
           provenance =
@@ -1331,7 +1342,7 @@ export function registerLandTool(
           provenance = 'journaled run mode personal (ordinary)'
         }
         return toolResult(
-          `flow_land refused route=${params.route} for ${params.ref}: this run's eligible landing route is ${eligible} (${provenance}) — route eligibility derives from the journaled mode/yolo, never the caller's preference (PMR-VE27). Re-call flow_land with route=${eligible}.`,
+          `flow_land refused route=${route} for ${params.ref}: this run's eligible landing route is ${eligible} (${provenance}) — route eligibility derives from the journaled mode/yolo, never the caller's preference (PMR-VE27). Re-call flow_land with route=${eligible}.`,
           {
             ok: false,
             reason: 'landing route does not match the journaled mode',
@@ -1438,7 +1449,7 @@ export function registerLandTool(
       // resumeIntegration) must finish or refuse it BEFORE any
       // authorization — it never lands unfinished.
       let humanGateContinuation = false
-      if (params.route === 'merge-main') {
+      if (route === 'merge-main') {
         const humanGate = await resolveMergeMainHumanGate(
           {
             marker: state.humanReviewPassed,
@@ -1474,7 +1485,7 @@ export function registerLandTool(
       const decision = landDecision(labels, params.artifact ?? null)
       if (!decision.ok) {
         return toolResult(
-          `flow_land refused landing ${params.ref} via ${params.route}: ${decision.reason}`,
+          `flow_land refused landing ${params.ref} via ${route}: ${decision.reason}`,
           { ok: false, reason: decision.reason },
           { isError: true },
         )
@@ -1489,7 +1500,7 @@ export function registerLandTool(
       // maps to an explicit refusal or proceeds with an additive note.
       let integrationNote = ''
       let integratedHead: string | null = null
-      if (params.route === 'merge-main') {
+      if (route === 'merge-main') {
         // AIDEV-NOTE: PMR-5NZB 3.4 / PMR-5PQH — a merge-main attempt that
         // reaches the integration step invalidates any previous pin FIRST
         // (same doctrine as authorizeMergeMain): a refused integration must
@@ -1519,7 +1530,7 @@ export function registerLandTool(
               await effectiveReceipts.record({
                 ref: params.ref,
                 command: 'flow_land',
-                target: params.route,
+                target: route,
                 headSha: integratedAt,
               })
             },
@@ -1584,11 +1595,11 @@ export function registerLandTool(
         const stored = await effectiveReceipts.find({
           ref: params.ref,
           command: 'flow_land',
-          target: params.route,
+          target: route,
           headSha: head,
         })
         if (stored !== null) {
-          if (params.route === 'pr') {
+          if (route === 'pr') {
             const declared = await declarePushEffects(effects, params.ref, head)
             if (!declared.ok) {
               return toolResult(
@@ -1644,7 +1655,7 @@ export function registerLandTool(
         await effectiveReceipts.record({
           ref: params.ref,
           command: 'flow_land',
-          target: params.route,
+          target: route,
           headSha: head ?? undefined,
         })
       } catch {
@@ -1661,7 +1672,7 @@ export function registerLandTool(
       // cost already spent is accepted; correctness first). Phase 4:
       // route=merge-main runs the exact-command contract (authorizeMergeMain)
       // instead — declare the pinned merge command, then set mergeAuthorized.
-      if (params.route === 'merge-main') {
+      if (route === 'merge-main') {
         const merge = await authorizeMergeMain(
           state,
           effects,

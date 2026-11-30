@@ -181,18 +181,15 @@ test('parseReviewArtifact: no heading and no fence — whole artifact legacy fal
 
 // --- decideReviewRoute (pure gate decision) ---
 
-test('decideReviewRoute: zero blockers, work mode -> PR landing', () => {
-  assert.deepEqual(decideReviewRoute('work', 0), {
-    route: 'landing',
-    landing: 'pr',
-  })
+// PMR-V31Z 1.1 — landing is no longer mode-keyed: both modes route to the
+// same landing decision (work's PR prose and personal's delivery story live
+// in the prompts).
+test('decideReviewRoute: zero blockers, work mode -> landing (route-free)', () => {
+  assert.deepEqual(decideReviewRoute('work', 0), { route: 'landing' })
 })
 
-test('decideReviewRoute: zero blockers, personal mode -> merge into main', () => {
-  assert.deepEqual(decideReviewRoute('personal', 0), {
-    route: 'landing',
-    landing: 'merge-main',
-  })
+test('decideReviewRoute: zero blockers, personal mode -> landing (route-free)', () => {
+  assert.deepEqual(decideReviewRoute('personal', 0), { route: 'landing' })
 })
 
 test('decideReviewRoute: blockers -> back to implement with note', () => {
