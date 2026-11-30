@@ -10,12 +10,9 @@ import {
   type EffectKind,
   effectDeclarationId,
   type FlowRunEvent,
-  type IntegrationReceiptEvent,
   isFlowRunState,
-  isIntegrationReceiptEvent,
   projectRunState,
   readRunEvents,
-  recordIntegrationReceipt,
   recordRunEvent,
   runFileName,
   runStatePath,
@@ -1708,17 +1705,53 @@ test('recordRunEvent: owner-session reaches the projection (not journal-only)', 
   assert.equal(journal.split('\n').filter(Boolean).length, 2)
 })
 
-// --- integration receipts (PMR-5NZB 2.1) ---
-
+// --- legacy journal parse pin (PMR-V31Z 5.1) ---
+// The sanctioned-rebase subsystem (tools/integrate.ts, flow/approval-lineage.ts)
+// is deleted: journals written by pre-PMR-V31Z builds still carry
+// 'integration-receipt' lines, and 'merge-main'/'rebase-flow' effect
+// declarations remain in the EffectKind vocabulary until phase 6 removes
+// them. readRunEvents parses leniently (JSON.parse cast, torn lines skipped),
+// so this pin guards the documented fallback: old lines PARSE and survive,
+// the projection replay IGNORES the retired kind (applyEvent default), and
+// nothing crashes.
 const INTEGRATION_ROOT = 'a'.repeat(40)
 const INTEGRATION_HEAD = 'b'.repeat(40)
 
-function integrationReceipt(
-  overrides: Partial<IntegrationReceiptEvent> = {},
-): IntegrationReceiptEvent {
-  return {
+function legacyJournal(): string {
+  const mergeMain = JSON.stringify({
+    kind: 'effect-declaration',
+    at: '2026-11-01T00:00:00Z',
+    ref: 'PMR-1',
+    effect: 'merge-main',
+    effectId: effectDeclarationId({
+      ref: 'PMR-1',
+      effect: 'merge-main',
+      command: 'git merge --ff-only',
+      headSha: INTEGRATION_ROOT,
+    }),
+    command: 'git merge --ff-only',
+    recipe: ['git reset --hard ORIG_HEAD'],
+    headSha: INTEGRATION_ROOT,
+  })
+  const rebaseFlow = JSON.stringify({
+    kind: 'effect-declaration',
+    at: '2026-11-01T00:01:00Z',
+    ref: 'PMR-1',
+    effect: 'rebase-flow',
+    effectId: effectDeclarationId({
+      ref: 'PMR-1',
+      effect: 'rebase-flow',
+      command: 'git rebase main',
+      headSha: INTEGRATION_HEAD,
+    }),
+    command: 'git rebase main',
+    recipe: ['git rebase --abort'],
+    headSha: INTEGRATION_HEAD,
+  })
+  // Pre-PMR-V31Z receipt shape — no writer remains, parse-only by design.
+  const receipt = JSON.stringify({
     kind: 'integration-receipt',
-    at: '2026-11-29T00:00:00Z',
+    at: '2026-11-01T00:02:00Z',
     ref: 'PMR-1',
     link: 'rebase',
     reviewedHead: INTEGRATION_ROOT,
@@ -1726,123 +1759,50 @@ function integrationReceipt(
     toHead: INTEGRATION_HEAD,
     suiteOk: true,
     attempt: 1,
-    ...overrides,
-  }
+  })
+  return `${mergeMain}\n{"kind":"integration-receipt","torn\n${rebaseFlow}\n${receipt}\n`
 }
 
-test('isIntegrationReceiptEvent: accepts a well-formed receipt', () => {
-  assert.equal(isIntegrationReceiptEvent(integrationReceipt()), true)
-  assert.equal(
-    isIntegrationReceiptEvent(integrationReceipt({ link: 'continuation' })),
-    true,
-  )
-})
-
-test('isIntegrationReceiptEvent: rejects malformed shapes', () => {
-  const invalid: unknown[] = [
-    null,
-    'integration-receipt',
-    integrationReceipt({ at: 42 as unknown as string }),
-    integrationReceipt({ link: 'merge' as IntegrationReceiptEvent['link'] }),
-    integrationReceipt({ reviewedHead: 'abc123' }),
-    integrationReceipt({ fromHead: 'B'.repeat(40) }),
-    integrationReceipt({ toHead: `${'b'.repeat(39)} ` }),
-    integrationReceipt({ suiteOk: 'yes' as unknown as boolean }),
-    integrationReceipt({ attempt: 0 }),
-    integrationReceipt({ attempt: 1.5 }),
-    { ...integrationReceipt(), kind: 'command-receipt' },
-  ]
-  for (const value of invalid) {
-    assert.equal(
-      isIntegrationReceiptEvent(value),
-      false,
-      `expected reject: ${JSON.stringify(value)}`,
-    )
-  }
-})
-
-test('recordIntegrationReceipt: appends a journal-only line readable via readRunEvents', async () => {
+test('legacy journal: merge-main/rebase-flow declarations + integration-receipt still parse', async () => {
   const files: MemFiles = new Map()
-  const io = fakeIo(files)
-  await recordIntegrationReceipt('/agent', integrationReceipt(), io)
-  const journal = files.get('/agent/pi-flow/runs/PMR-1.journal.jsonl')
-  assert.ok(journal)
-  const lines = journal.split('\n').filter(Boolean)
-  assert.equal(lines.length, 1)
-  const parsed = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>
-  assert.equal(parsed.kind, 'integration-receipt')
-  assert.equal(parsed.toHead, INTEGRATION_HEAD)
-  // journal-only: the projection file is never written by the strict recorder
-  assert.equal(files.has('/agent/pi-flow/runs/PMR-1.json'), false)
-  const events = await readRunEvents('/agent', 'PMR-1', io)
+  files.set('/agent/pi-flow/runs/PMR-1.journal.jsonl', legacyJournal())
+  const events = await readRunEvents('/agent', 'PMR-1', fakeIo(files))
   assert.ok(events)
-  assert.equal(events.length, 1)
-  assert.equal(events[0]?.kind, 'integration-receipt')
-})
-
-test('recordIntegrationReceipt: write errors PROPAGATE (strict — never a silent pass)', async () => {
-  const boomIo = {
-    appendFile: async () => {
-      throw new Error('boom')
-    },
-    mkdir: async () => {},
-  }
-  await assert.rejects(
-    recordIntegrationReceipt('/agent', integrationReceipt(), boomIo),
-    /boom/,
+  // The torn line in the middle is skipped; the three legacy events survive.
+  assert.equal(events.length, 3)
+  assert.deepEqual(
+    events.map((event) => event.kind),
+    ['effect-declaration', 'effect-declaration', 'integration-receipt'],
   )
-  const mkdirBoomIo = {
-    appendFile: async () => {},
-    mkdir: async () => {
-      throw new Error('mkdir boom')
-    },
-  }
-  await assert.rejects(
-    recordIntegrationReceipt('/agent', integrationReceipt(), mkdirBoomIo),
-    /mkdir boom/,
+  const declarations = events.filter(
+    (event) => event.kind === 'effect-declaration',
+  )
+  assert.deepEqual(
+    declarations.map((event) => event.effect),
+    ['merge-main', 'rebase-flow'],
   )
 })
 
-test('recordIntegrationReceipt: a malformed event is refused before journaling', async () => {
+test('legacy journal: the retired integration-receipt kind is ignored by replay', () => {
   const files: MemFiles = new Map()
-  await assert.rejects(
-    recordIntegrationReceipt(
-      '/agent',
-      integrationReceipt({ toHead: 'abc123' }),
-      fakeIo(files),
-    ),
-    /fail-closed/,
-  )
-  assert.equal(files.size, 0)
-})
-
-test('recordIntegrationReceipt: an invalid ref is refused (fail-closed)', async () => {
-  const files: MemFiles = new Map()
-  await assert.rejects(
-    recordIntegrationReceipt(
-      '/agent',
-      integrationReceipt({ ref: 'bad/ref' }),
-      fakeIo(files),
-    ),
-    /fail-closed/,
-  )
-  assert.equal(files.size, 0)
+  files.set('/agent/pi-flow/runs/PMR-1.journal.jsonl', legacyJournal())
+  const state = projectRunState([
+    {
+      kind: 'run-start',
+      at: '2026-11-01T00:00:00Z',
+      ref: 'PMR-1',
+      mode: 'personal',
+    },
+    // Cast: the retired kind is intentionally absent from FlowRunEvent —
+    // this is exactly what readRunEvents hands back for an old line.
+    {
+      kind: 'integration-receipt',
+    } as unknown as FlowRunEvent,
+  ])
+  assert.equal(isFlowRunState(state), true)
 })
 
 test('readRunEvents: a missing journal is null (ISC-A-5 — refuse, never a silent pass)', async () => {
   const events = await readRunEvents('/agent', 'PMR-1', fakeIo(new Map()))
   assert.equal(events, null)
-})
-
-test('readRunEvents: torn lines are skipped, valid integration receipts survive', async () => {
-  const files: MemFiles = new Map()
-  const line = JSON.stringify(integrationReceipt())
-  files.set(
-    '/agent/pi-flow/runs/PMR-1.journal.jsonl',
-    `{"kind":"integration-receipt","torn\n${line}\n`,
-  )
-  const events = await readRunEvents('/agent', 'PMR-1', fakeIo(files))
-  assert.ok(events)
-  assert.equal(events.length, 1)
-  assert.equal(events[0]?.kind, 'integration-receipt')
 })

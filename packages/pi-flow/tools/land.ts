@@ -337,33 +337,10 @@ export async function defaultResolveHead(cwd?: string): Promise<string | null> {
   }
 }
 
-// AIDEV-TODO: PMR-V31Z 5.1 — these two types survive 4.2 ONLY because
-// tools/integrate.ts (IntegrationDeps.checkAdvancement) and its test still
-// import them from here; the merge-main consumer (checkMainAdvancement and
-// its default wrapper) was deleted in 4.2. Move or delete them together with
-// the sanctioned-rebase subsystem in 5.1.
-// AIDEV-NOTE: PMR-5NZB 3.2 — STRUCTURED refusal: kind 'stale' was EXACTLY the
-// merge-base-behind-tip case (the trigger for flow_land's automatic
-// integration loop — tools/integrate.ts, wired in 3.4); every other refusal
-// (fetch/origin/no-op-guard/unreadable git signal) is kind 'refuse' (hard).
-// Both kinds were treated identically by the merge-main authorizer — a
-// refusal is a refusal; only the integration core branches on the kind.
-// PMR-5NZB 4.1 rewrote the stale reason text: it routed into flow_land's
-// automatic integration (the PMR-7N3D-era manual rebase/re-pin procedure is
-// history).
-export type MainAdvancementResult =
-  | { ok: true }
-  | { ok: false; kind: 'stale' | 'refuse'; reason: string }
-
-// AIDEV-NOTE: PMR-1KAE — injected so tests never run real git. Called with
-// the resolved main checkout path and the landing branch BEFORE any merge
-// command was pinned. PMR-V31Z 4.2: no default implementation lives here
-// anymore — only tools/integrate.ts consumes the type.
-export type MainAdvancementChecker = (
-  mainRepo: string,
-  branch: string,
-) => Promise<MainAdvancementResult>
-
+// AIDEV-NOTE: PMR-5NZB 3.2 — the structured MainAdvancement refusal types
+// (kind 'stale' = merge-base-behind-tip vs kind 'refuse') lived here until
+// PMR-V31Z deleted them with the merge-main consumer and the
+// sanctioned-rebase subsystem (4.2/5.1).
 export function registerLandTool(
   pi: ExtensionAPI,
   state: LandingState,
@@ -393,8 +370,9 @@ export function registerLandTool(
   // production defaultHealBinding above.
   // PMR-V31Z 4.2 — the merge-main seams (resolveMainRepo, resolveLandingBranch,
   // checkMainAdvancement, readEvents, isAncestor, integrationExec,
-  // recordIntegrationStrict, integrationProbeDirectory) were deleted with the
-  // merge-main leg in 4.1; their defaults and the orphaned helpers died in 4.2.
+  // the strict integration-receipt writer, the directory probe) were deleted
+  // with the merge-main leg in 4.1; their defaults and the orphaned helpers
+  // died in 4.2, and the remaining sanctioned-rebase machinery in 5.1.
   healBinding?: (ref: string) => Promise<HealResult>,
 ): void {
   let effectiveReceipts = receipts

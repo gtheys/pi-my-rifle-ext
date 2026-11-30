@@ -1632,10 +1632,9 @@ export default function (
   // (PMR-R5VB readReviewAnswer) is REMOVED: a human-only /flow answer
   // <ref> pass lands exclusively through the head-pinned code_review
   // receipt the dispatcher stamps at answer time (stampReviewPass above).
-  // The lineage-route seams (readEvents/isAncestor) stay at their
-  // fail-closed production defaults, and so do the 3.4 integration seams
-  // (integrationExec = the narrow execAsFlowBase, recordIntegrationStrict =
-  // the strict run-state recordIntegrationReceipt).
+  // The lineage-route and 3.4 integration seams (raw-journal reader,
+  // ancestry probe, narrow exec, strict receipt writer) were deleted with
+  // the sanctioned-rebase subsystem (PMR-V31Z 4.2/5.1).
   registerLandTool(
     pi,
     landingState,

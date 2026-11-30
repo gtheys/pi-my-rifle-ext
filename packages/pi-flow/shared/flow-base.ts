@@ -57,13 +57,13 @@ export type MergeBaseResult =
   | { ok: true; sha: string }
   | { ok: false; reason: string }
 
-// AIDEV-NOTE: PMR-1KAE — merge-base is the rebase-aware staleness anchor for
-// the merge-main landing gate: for an unrebased flow branch it equals the
-// recorded branch.<branch>.flowbasesha (the pre-rebase base), and after the
-// guided rebase onto the base it equals the base tip — so staleness
-// detection self-heals where the recorded config value cannot (no rebase
-// ever updates flowbasesha). Fail-closed: any git error or empty output is
-// an error result, never a guess.
+// AIDEV-NOTE: PMR-1KAE — merge-base is the rebase-aware staleness anchor:
+// for an unrebased flow branch it equals the recorded
+// branch.<branch>.flowbasesha (the pre-rebase base), and after the branch
+// is rebased onto the base it equals the base tip — so staleness detection
+// self-heals where the recorded config value cannot (no rebase ever updates
+// flowbasesha). Fail-closed: any git error or empty output is an error
+// result, never a guess.
 export async function resolveMergeBase(
   exec: Exec,
   cwd: string,
