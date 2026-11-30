@@ -153,9 +153,10 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   aven_read_failed: 'machine',
   // AIDEV-NOTE: PMR-5THZ — machine wait: the personal merge-main landing
   // gate at the validate settle could not obtain a git ancestry proof (the
-  // isFlowBranchLanded dep is absent or the probe failed). Nothing
-  // interactive to answer; recovery is fixing git/the bound flow worktree
-  // and rerunning /flow <ref>.
+  // probe dep was absent or the probe failed). Nothing interactive to
+  // answer; recovery is fixing git/the bound flow worktree and rerunning
+  // /flow <ref>. PMR-V31Z 2.1 deleted the gate (personal delivers via PR);
+  // this reason is dead vocabulary pending deletion in PMR-V31Z 2.2.
   landing_check_failed: 'machine',
   // AIDEV-NOTE: PMR-HG75 — machine wait: the landing-continuation budget
   // (MAX_ATTEMPTS - 1 consecutive re-prompts) is exhausted with the flow

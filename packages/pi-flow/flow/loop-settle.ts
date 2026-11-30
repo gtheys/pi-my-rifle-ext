@@ -10,23 +10,15 @@
 // implement/retry.ts and the prompt builders are session-side machinery.
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
 import type { LoopRunStatus } from '../run-state.ts'
-import type { AncestryResult } from '../shared/flow-base.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
 import {
   checkCloseout,
-  checkPhaseEntry,
   closeoutHaltReason,
-  phaseEntryHaltReason,
-  probeLanded,
   resolveCloseoutProofs,
 } from './lifecycle-policy.ts'
 import type { FlowLoopDeps, FlowLoopState } from './loop-deps.ts'
 import { PHASE_LABEL, type Phase } from './orchestrate.ts'
-import {
-  buildPhasePrompt,
-  fixRoundSuffix,
-  landingContinuationSuffix,
-} from './phase-prompts.ts'
+import { buildPhasePrompt, fixRoundSuffix } from './phase-prompts.ts'
 import { isPrePromptSettle } from './turn-generation.ts'
 import type { V2EmissionGuard } from './v2-emission.ts'
 import { v2StateForStatus } from './v2-resume.ts'
@@ -155,18 +147,12 @@ export class FlowSettleEngine {
     if (isPrePromptSettle(this.promptTurnGeneration, this.deps)) return
     this.runState.awaitingOutcome = false
     const phase = this.runState.currentPhase
-    // AIDEV-NOTE: PMR-HG75 — the landing-continuation budget counts
-    // CONSECUTIVE landing-blocked validate settles. Every settle DEFAULTS to
-    // a reset: the pre-settle count is captured here, the state collapses to
-    // zero, and the ONLY branch that restores + increments it is the
-    // unmerged-branch continuation below. Any other settle outcome — a
-    // successful landing (advance), a halt, an in-flight wait, the blocker
-    // route-back, an approval pause — therefore leaves the budget at zero.
-    // Budget N = MAX_ATTEMPTS (3) consecutive landing-blocked settles, i.e.
-    // MAX_ATTEMPTS - 1 (= 2) continuation re-prompts, mirroring the
-    // blockerRetries route-back budget (implement/retry.ts) so both budget
-    // families share one escalation shape.
-    const prevLandingContinuations = this.runState.landingContinuations
+    // AIDEV-NOTE: PMR-V31Z 2.1 — the landing-continuation budget mechanism
+    // (PMR-HG75) is gone: personal validate→feedback entry is label-ordered
+    // now, so no settle outcome is "landing-blocked" and nothing reads this
+    // counter. The default-to-zero write stays only as the last writer of
+    // the landingContinuations field until PMR-V31Z 2.2 deletes the field
+    // (flow/loop-deps.ts), its seed, and this line together.
     this.runState.landingContinuations = 0
     const labels = await this.deps.readLabels(this.runState.ref)
     if (labels === null) {
@@ -274,119 +260,33 @@ export class FlowSettleEngine {
       )
       return
     }
-    // AIDEV-NOTE: PMR-5THZ — landing gate on the personal merge-main
-    // validate→feedback transition. The label-present branch is the only
-    // advance path, so a stale 'review-passed' (or a projected-but-unlanded
-    // run) may never authorize feedback: fresh git ancestry of the flow
-    // branch in the main checkout's checked-out branch (the merge-main
-    // landing target flow_land pins the merge into) is required, probed
-    // through the optional isFlowBranchLanded dep (production: currentBranch
-    // + refIsAncestor in shared/flow-base.ts over the ref-matched bound
-    // worktree + main checkout, wired in index.ts; PMR-GX1V replaced the
-    // literal-'main' descendant — a checkout on master/develop has no 'main'
-    // ref and the old probe failed closed on a landed branch). Fail-closed:
-    // dep absent or a failed probe halts with landing_check_failed. Git
-    // healthy but unmerged is a CONTINUATION, not a halt — the agent is
-    // mid-landing, so the validate prompt is re-sent with the
-    // landing-continuation suffix; sendPhasePrompt re-arms (awaitingOutcome
-    // + running snapshot) and refreshing validateStartedAt is sound because
-    // the hoisted in-flight/blocker guards above run before any re-send, so
-    // pre-watermark notes were already evaluated. Yolo landing stays
-    // agent-owned and work mode lands via PR — neither is gated (ISC-8/9).
-    // This is the settle-site half of the shared guard vocabulary in
-    // flow/landing-guard.ts (the /flow start/resume reconciliation is the
-    // other call site).
-    if (phase === 'validate') {
-      const promptInput = this.runState.promptInput
-      if (promptInput.mode === 'personal' && promptInput.yolo !== true) {
-        let proof: AncestryResult | undefined
-        try {
-          proof = await this.deps.isFlowBranchLanded?.(this.runState.ref)
-        } catch (error) {
-          // AIDEV-NOTE: PMR-AKX1 — a dep throw must fail closed exactly like
-          // a failed probe: it maps to the same {ok:false} shape the handler
-          // site's catch (index.ts) produces, so the landing_check_failed
-          // halt below fires identically (halt journaled, armed state
-          // cleared) instead of leaving the run armed-but-inert.
-          let cause: string
-          if (error instanceof Error) {
-            cause = error.message
-          } else {
-            cause = String(error)
-          }
-          proof = { ok: false, reason: cause }
-        }
-        if (proof === undefined || !proof.ok) {
-          let cause: string
-          if (proof === undefined) {
-            cause =
-              'the isFlowBranchLanded dep is not wired (absent is fail-closed)'
-          } else {
-            cause = proof.reason
-          }
-          await this.host.halt(
-            'validate',
-            `landing check failed: ${cause} — cannot prove the flow branch is merged into the main checkout's checked-out branch, so the loop refuses to enter feedback; fix git/the bound flow worktree and rerun /flow ${this.runState.ref}`,
-            'landing_check_failed',
-          )
-          return
-        }
-        if (!proof.value) {
-          const state = this.runState
-          // AIDEV-NOTE: PMR-HG75 — BOUNDED continuation, mirroring the
-          // blockerRetries budget shape (check >= MAX_ATTEMPTS - 1 at entry,
-          // halt fail-closed, increment only on the retry): without a budget
-          // a confused agent could loop full model turns indefinitely, and
-          // a landing that re-prompting cannot converge (the branch keeps
-          // settling unmerged) must halt instead of looping forever. The
-          // check runs on
-          // prevLandingContinuations (the count BEFORE this settle) so the
-          // halting settle consumes no re-prompt; the increment lands before
-          // the note/prompt so sendPhasePrompt's snapshot journals the
-          // incremented budget (a restart restores it, never the pre-retry
-          // count).
-          if (prevLandingContinuations >= MAX_ATTEMPTS - 1) {
-            await this.host.halt(
-              'validate',
-              `landing continuation budget exhausted after ${prevLandingContinuations} consecutive re-prompts — validate keeps settling with the flow branch not merged into the main checkout's checked-out branch and re-prompting cannot fix that; finish the landing manually (merge the flow branch into the branch the main checkout has checked out, or land via flow_land with route=merge-main) and rerun /flow ${state.ref}`,
-              'landing_continuation_exhausted',
-            )
-            return
-          }
-          state.landingContinuations = prevLandingContinuations + 1
-          const ref = state.ref
-          const text = `validate settled with "${label}" present but the flow branch is not yet an ancestor of the main checkout's checked-out branch — continuing the landing instead of entering feedback (continuation ${state.landingContinuations}/${MAX_ATTEMPTS - 1})`
-          this.deps.journal({ kind: 'note', at: now(), ref, text })
-          this.deps.notify(`/flow ${ref}: ${text}`, 'info')
-          await this.sendPhasePrompt('validate', landingContinuationSuffix(ref))
-          return
-        }
-      }
-    }
+    // AIDEV-NOTE: PMR-V31Z 2.1 — the personal merge-main landing gate that
+    // used to sit here (PMR-5THZ ancestry probe via the optional dep in
+    // flow/loop-deps.ts, its fail-closed halt, the landing-continuation
+    // re-send and its PMR-HG75 budget) is deleted: personal mode delivers
+    // via PR, so the local merge it proved never happens. The label mapping
+    // below is the whole decision — validate with "review-passed" advances
+    // into feedback by label order alone, exactly like every other phase.
     // AIDEV-NOTE: PMR-VE27 — the feedback CLOSE-OUT gate at the settle (the
-    // matrix's "live feedback settle (label present)" row): a settle whose
-    // feedback label ("done") is present re-verifies the mode-appropriate
-    // close-out evidence BEFORE advanceAfter — labels are claims, not proof,
-    // and external aven edits are uninterceptable, so this consumer
-    // reconciles. Mode/yolo come from the run state's promptInput (the same
-    // source the validate landing gate reads); proofs run through the shared
-    // fail-closed probes (an absent dep or a throwing probe maps to the
-    // null/failure leg — never a pass). Verified → the existing advanceAfter
-    // path byte-identical (the gate journals nothing). Unmerged or refused →
-    // halt closeout_check_failed with no terminal teardown (advanceAfter's
-    // done branch — snapshot done, onFlowDone cleanup — is unreachable).
-    // PMR-2H3R composition: isPrePromptSettle above already consumed stale
-    // pre-prompt settles, so only a genuine post-prompt settle reaches this
-    // gate. The PMR-5NZB boundary holds: the evidence legs are
-    // ancestry/PR-effect only — never review freshness.
+    // matrix's "live feedback settle (label present)" row), re-based by
+    // PMR-V31Z: the ancestry evidence leg is superseded — personal delivers
+    // via PR and is unmerged BY DESIGN at close-out — so every mode verifies
+    // the journaled gh-pr-create effect instead; the PR is the close-out
+    // evidence. A settle whose feedback label ("done") is present
+    // re-verifies BEFORE advanceAfter — labels are claims, not proof, and
+    // external aven edits are uninterceptable, so this consumer reconciles.
+    // Refused → halt closeout_check_failed with no terminal teardown
+    // (advanceAfter's done branch is unreachable). PMR-2H3R composition:
+    // isPrePromptSettle above already consumed stale pre-prompt settles, so
+    // only a genuine post-prompt settle reaches this gate. The PMR-5NZB
+    // boundary holds: the evidence leg is PR-effect only — never review
+    // freshness.
     if (phase === 'feedback') {
       const state = this.runState
-      const yolo = state.promptInput.yolo === true
       const closeout = checkCloseout({
         mode: state.promptInput.mode,
-        yolo,
+        yolo: state.promptInput.yolo === true,
         proofs: await resolveCloseoutProofs(state.ref, {
-          landedFn: this.deps.isFlowBranchLanded,
           prEffectFn: this.deps.prEffectFn,
         }),
       })
@@ -524,44 +424,11 @@ export class FlowSettleEngine {
 
   async sendPhasePrompt(phase: Phase, suffix = ''): Promise<void> {
     if (this.runState === null) return
-    // AIDEV-NOTE: PMR-VE27 (decision 4) — the phase-ENTRY guard at the
-    // common prompt sink: EVERY injection of the feedback prompt — direct
-    // FlowLoop.start({phase:'feedback'}), advanceAfter, and any future
-    // route-back injection — reconciles the personal non-yolo mapping
-    // against the PMR-5THZ landing proof BEFORE any prompt build or journal
-    // write, reusing checkPhaseEntry → reconcileStartPhase (the ONE proven
-    // reconcile, by import — no copied conditional). Work skips the block
-    // (lands via PR) and personal yolo skips it (entry is intentionally
-    // pre-landing). Fail-closed: an absent dep (null proof) or a failed
-    // probe halts closeout_check_failed; so does unmerged — recovery
-    // composes with PMR-5THZ (a /flow re-entry maps the labels through
-    // reconcileStartPhase into the validate landing continuation). The
-    // redundant probes with the /flow reconcile and the validate settle gate
-    // are accepted (ms-scale local git; one policy keeps them consistent).
-    if (phase === 'feedback') {
-      const promptInput = this.runState.promptInput
-      const yolo = promptInput.yolo === true
-      if (promptInput.mode === 'personal' && !yolo) {
-        const proof = await probeLanded(
-          this.runState.ref,
-          this.deps.isFlowBranchLanded,
-        )
-        const entry = checkPhaseEntry({
-          phase,
-          mode: promptInput.mode,
-          yolo,
-          proof,
-        })
-        if (entry.kind !== 'phase' || entry.phase !== 'feedback') {
-          await this.host.halt(
-            phase,
-            phaseEntryHaltReason(entry, this.runState.ref),
-            'closeout_check_failed',
-          )
-          return
-        }
-      }
-    }
+    // AIDEV-NOTE: PMR-V31Z 2.1 — the VE27 phase-ENTRY gate that stood here
+    // (checkPhaseEntry → reconcileStartPhase over the landing proof before
+    // every feedback prompt injection) is superseded: feedback entry is
+    // label-ordered for every mode (the PR, not a local merge, is the
+    // delivery), so there is no entry decision left to reconcile.
     const labels = await this.deps.readLabels(this.runState.ref)
     if (labels === null) {
       await this.host.halt(

@@ -18,7 +18,6 @@ import { after, test } from 'node:test'
 import type { PrEffectProbe } from '../flow/lifecycle-policy.ts'
 import { setAvenSessionCwd } from '../index.ts'
 import type { ReceiptJournal, ReceiptQuery } from '../run-state.ts'
-import type { AncestryResult } from '../shared/flow-base.ts'
 import { registerPhaseCompleteTool } from '../tools/phase-complete.ts'
 import { mkTmpDir } from './tmpdir.ts'
 
@@ -139,12 +138,12 @@ function memReceipts(options?: {
 function phaseCompleteExecute(
   receipts?: ReceiptJournal,
   isYoloRunFn?: (ref: string) => Promise<boolean>,
-  // PMR-VE27 — injected close-out deps. Absent members keep the tool's
-  // production defaults: readMode undefined = the real run-journal reader,
-  // landed/prEffect undefined = no probe dep wired (fail-closed null proof).
+  // PMR-VE27 — injected close-out deps; PMR-V31Z (rebase supersede) dropped
+  // the landed/ancestry probe. Absent members keep the tool's production
+  // defaults: readMode undefined = the real run-journal reader, prEffect
+  // undefined = no probe dep wired (fail-closed null proof).
   deps?: {
     readMode?: (ref: string) => Promise<'work' | 'personal' | null>
-    landed?: (ref: string) => Promise<AncestryResult>
     prEffect?: (ref: string) => Promise<PrEffectProbe>
   },
 ): PhaseCompleteExecute {
@@ -160,7 +159,6 @@ function phaseCompleteExecute(
     undefined,
     isYoloRunFn,
     deps?.readMode,
-    deps?.landed,
     deps?.prEffect,
   )
   if (!execute) throw new Error('flow_phase_complete tool not registered')
@@ -488,11 +486,15 @@ test('receipts parameter is optional (defaulted, index.ts untouched)', () => {
 // consult the shared close-out policy (flow/lifecycle-policy.ts
 // checkCloseout) BEFORE any PMR-4S6V receipt: mode from the run journal
 // (readModeFn — last run-start wins, null = fail-closed refusal), yolo from
-// the existing isYoloRunFn, proofs from the injected probes (landed =
-// ancestry tri-state, prEffect = journaled gh-pr-create tri-state).
-// Refusals are isError results with mode-appropriate recovery text and
-// journal NO receipt; plan/implement/validate never consult the gate
-// (ISC-A-1 byte-identical fast paths).
+// the existing isYoloRunFn, and the prEffect proof (journaled gh-pr-create
+// tri-state). RE-BASED by PMR-V31Z (rebase supersede): the landed =
+// ancestry-tri-state proof leg the VE27 table also exercised is DELETED
+// with the local-merge landing it proved — every mode now verifies the
+// same journaled gh-pr-create effect, so the former personal-ordinary
+// ancestry scenarios were re-pinned onto the prEffect leg. Refusals are
+// isError results with recovery text and journal NO receipt;
+// plan/implement/validate never consult the gate (ISC-A-1 byte-identical
+// fast paths).
 // ---------------------------------------------------------------------------
 
 // The label state that passes the pure label-order gate for feedback
@@ -501,24 +503,13 @@ const FEEDBACK_ORDER = 'planned\nactive\nreview-passed\n'
 const FEEDBACK_DONE = `${FEEDBACK_ORDER}done\n`
 
 // Injected close-out fakes: every mode variant and evidence leg the policy
-// dispatches on. Yolo variants pair modePersonal with the yolo bit (the
-// run-journal projection's input.yolo), work uses modeWork.
+// verifies on (PMR-V31Z: the prEffect tri-state only — the ancestry fakes
+// were deleted with that superseded leg). Yolo variants pair modePersonal
+// with the yolo bit (the run-journal projection's input.yolo), work uses
+// modeWork.
 const modePersonal = async (): Promise<'personal'> => 'personal'
 const modeWork = async (): Promise<'work'> => 'work'
 const modeUnreadable = async (): Promise<null> => null
-const landedMerged = async (): Promise<AncestryResult> => ({
-  ok: true,
-  value: true,
-})
-const landedUnmerged = async (): Promise<AncestryResult> => ({
-  ok: true,
-  value: false,
-})
-const landedProbeFail = async (): Promise<AncestryResult> => ({
-  ok: false,
-  reason:
-    'no flow worktree is bound — cannot tell which branch to prove merged',
-})
 const prEffectFound = async (): Promise<PrEffectProbe> => ({ kind: 'found' })
 const prEffectMissing = async (): Promise<PrEffectProbe> => ({
   kind: 'missing',
@@ -533,7 +524,6 @@ interface CloseoutScenario {
   labels: string
   yolo?: boolean
   readMode?: (ref: string) => Promise<'work' | 'personal' | null>
-  landed?: (ref: string) => Promise<AncestryResult>
   prEffect?: (ref: string) => Promise<PrEffectProbe>
   expectError: boolean
   errorMatch?: RegExp
@@ -543,65 +533,58 @@ interface CloseoutScenario {
 }
 
 const closeoutScenarios: CloseoutScenario[] = [
-  // personal ordinary — fresh ancestry evidence
+  // personal ordinary — journaled gh-pr-create evidence (PMR-V31Z: the
+  // former ancestry scenarios were re-pinned onto this leg when the
+  // local-merge landing they proved was deleted)
   {
-    name: 'personal ordinary fresh: verified ancestry writes done and journals the receipt',
+    name: 'personal ordinary fresh: journaled gh-pr-create effect writes done',
     labels: FEEDBACK_ORDER,
     readMode: modePersonal,
-    landed: landedMerged,
+    prEffect: prEffectFound,
     expectError: false,
     expectDoneWritten: true,
     receipts: 1,
   },
   {
-    name: 'personal ordinary already-done: verified ancestry re-verifies to ok (receipt kept)',
+    name: 'personal ordinary already-done: journaled effect re-verifies to ok (receipt kept)',
     labels: FEEDBACK_DONE,
     readMode: modePersonal,
-    landed: landedMerged,
+    prEffect: prEffectFound,
     expectError: false,
     receipts: 1,
   },
   {
-    name: 'personal ordinary fresh: unmerged branch refused with landing recovery',
+    name: 'personal ordinary fresh: missing effect refused naming flow_land route=pr',
     labels: FEEDBACK_ORDER,
     readMode: modePersonal,
-    landed: landedUnmerged,
+    prEffect: prEffectMissing,
     expectError: true,
-    errorMatch: /finish the landing/,
+    errorMatch: /flow_land PMR-TEST route=pr/,
     expectDoneWritten: false,
     receipts: 0,
   },
   {
-    name: 'personal ordinary already-done: unmerged branch refused (the ISC-2 re-verification)',
+    name: 'personal ordinary already-done: missing effect refused (the ISC-2 re-verification)',
     labels: FEEDBACK_DONE,
     readMode: modePersonal,
-    landed: landedUnmerged,
+    prEffect: prEffectMissing,
     expectError: true,
-    errorMatch: /finish the landing/,
+    errorMatch: /gh-pr-create/,
     errorNotMatch: /already recorded/,
     receipts: 0,
   },
   {
-    name: 'personal ordinary fresh: failed ancestry probe refused fail-closed',
+    name: 'personal ordinary fresh: unreadable journal refused distinct from missing',
     labels: FEEDBACK_ORDER,
     readMode: modePersonal,
-    landed: landedProbeFail,
+    prEffect: prEffectUnreadable,
     expectError: true,
-    errorMatch: /close-out ancestry check failed/,
+    errorMatch: /journal unreadable/,
     expectDoneWritten: false,
     receipts: 0,
   },
   {
-    name: 'personal ordinary already-done: failed ancestry probe refused fail-closed',
-    labels: FEEDBACK_DONE,
-    readMode: modePersonal,
-    landed: landedProbeFail,
-    expectError: true,
-    errorMatch: /close-out ancestry check failed/,
-    receipts: 0,
-  },
-  {
-    name: 'personal ordinary fresh: absent ancestry dep refused fail-closed (null proof)',
+    name: 'personal ordinary fresh: absent prEffect dep refused fail-closed (null proof)',
     labels: FEEDBACK_ORDER,
     readMode: modePersonal,
     expectError: true,
@@ -609,16 +592,7 @@ const closeoutScenarios: CloseoutScenario[] = [
     expectDoneWritten: false,
     receipts: 0,
   },
-  {
-    name: 'personal ordinary already-done: absent ancestry dep refused fail-closed',
-    labels: FEEDBACK_DONE,
-    readMode: modePersonal,
-    expectError: true,
-    errorMatch: /not wired/,
-    receipts: 0,
-  },
-  // personal yolo — journaled gh-pr-create evidence (the ancestry leg is
-  // ignored by the mode dispatch: no landed dep in these scenarios)
+  // personal yolo — journaled gh-pr-create evidence
   {
     name: 'personal yolo fresh: journaled gh-pr-create effect writes done (no ancestry dep)',
     labels: FEEDBACK_ORDER,
@@ -759,7 +733,6 @@ const closeoutScenarios: CloseoutScenario[] = [
     name: 'mode-unreadable fresh: no readable run-start refused',
     labels: FEEDBACK_ORDER,
     readMode: modeUnreadable,
-    landed: landedMerged,
     expectError: true,
     errorMatch: /cannot determine the run mode/,
     expectDoneWritten: false,
@@ -769,7 +742,6 @@ const closeoutScenarios: CloseoutScenario[] = [
     name: 'mode-unreadable already-done: refused before the fast path',
     labels: FEEDBACK_DONE,
     readMode: modeUnreadable,
-    landed: landedMerged,
     expectError: true,
     errorMatch: /cannot determine the run mode/,
     errorNotMatch: /already recorded/,
@@ -789,7 +761,6 @@ for (const scenario of closeoutScenarios) {
     }
     const execute = phaseCompleteExecute(receipts, yoloFn, {
       readMode: scenario.readMode,
-      landed: scenario.landed,
       prEffect: scenario.prEffect,
     })
     await withFakeAven(async () => {
@@ -830,21 +801,21 @@ for (const scenario of closeoutScenarios) {
 test('feedback close-out (PMR-VE27): order gate precedes the close-out consult', async () => {
   rmSync(LABEL_STATE, { force: true })
   writeFileSync(LABEL_STATE, '')
-  let landedCalls = 0
-  const landedSpy = async (): Promise<AncestryResult> => {
-    landedCalls += 1
-    return { ok: true, value: true }
+  let probeCalls = 0
+  const prEffectSpy = async (): Promise<PrEffectProbe> => {
+    probeCalls += 1
+    return { kind: 'found' }
   }
   const receipts = memReceipts()
   const execute = phaseCompleteExecute(receipts, undefined, {
     readMode: modePersonal,
-    landed: landedSpy,
+    prEffect: prEffectSpy,
   })
   await withFakeAven(async () => {
     const result = await execute('c2', { ref: 'PMR-TEST', phase: 'feedback' })
     assert.equal(result.isError, true)
     assert.match(result.content[0].text, /phase "plan" is not complete/)
-    assert.equal(landedCalls, 0)
+    assert.equal(probeCalls, 0)
     assert.equal(receipts.entries.length, 0)
   })
 })
@@ -852,12 +823,12 @@ test('feedback close-out (PMR-VE27): order gate precedes the close-out consult',
 test('feedback close-out (PMR-VE27): default readRunMode fails closed for an unjournaled ref', async () => {
   // No injected readModeFn: the production default reads the real run
   // journal; PMR-TEST has none, so mode resolves null and the gate must
-  // refuse before touching the ancestry probe.
+  // refuse before touching the prEffect probe.
   rmSync(LABEL_STATE, { force: true })
   writeFileSync(LABEL_STATE, FEEDBACK_ORDER)
   const receipts = memReceipts()
   const execute = phaseCompleteExecute(receipts, undefined, {
-    landed: landedMerged,
+    prEffect: prEffectFound,
   })
   await withFakeAven(async () => {
     const result = await execute('c3', { ref: 'PMR-TEST', phase: 'feedback' })
@@ -869,9 +840,9 @@ test('feedback close-out (PMR-VE27): default readRunMode fails closed for an unj
 })
 
 test('feedback close-out (PMR-VE27): writeAvenLabel reread catches a silent edit', async () => {
-  // The close-out gate passes (verified ancestry), `aven edit` exits 0 but
-  // writes nothing (EDIT_SILENT) — the reread must catch the absent label
-  // and the tool must report a write failure with NO receipt.
+  // The close-out gate passes (verified journaled PR effect), `aven edit`
+  // exits 0 but writes nothing (EDIT_SILENT) — the reread must catch the
+  // absent label and the tool must report a write failure with NO receipt.
   rmSync(LABEL_STATE, { force: true })
   writeFileSync(LABEL_STATE, FEEDBACK_ORDER)
   writeFileSync(EDIT_SILENT, 'x')
@@ -879,7 +850,7 @@ test('feedback close-out (PMR-VE27): writeAvenLabel reread catches a silent edit
     const receipts = memReceipts({ requireLabelWritten: true })
     const execute = phaseCompleteExecute(receipts, undefined, {
       readMode: modePersonal,
-      landed: landedMerged,
+      prEffect: prEffectFound,
     })
     await withFakeAven(async () => {
       const result = await execute('c4', {

@@ -101,11 +101,6 @@ import {
 } from './flow/label-gate.ts'
 import { landingIntercept } from './flow/land-gate.ts'
 import {
-  type LandingProof,
-  landingGateApplies,
-  reconcileStartPhase,
-} from './flow/landing-guard.ts'
-import {
   type PrEffectProbe,
   reconcileTerminalEntry,
   resolveCloseoutProofs,
@@ -116,12 +111,11 @@ import {
   resumePlanApprovalOpenFromEvents,
   resumeV2StateFromEvents,
 } from './flow/loop.ts'
-import { type NextPhase, nextPhase } from './flow/orchestrate.ts'
+import { nextPhase } from './flow/orchestrate.ts'
 import {
   commandPhaseInput,
   registerPhaseCommands,
 } from './flow/phase-command.ts'
-import { landingContinuationSuffix } from './flow/phase-prompts.ts'
 import {
   isPickerInvocation,
   planPickerOutcome,
@@ -221,12 +215,6 @@ import {
   createEventWriter,
   type EventWriter,
 } from './server/writer.ts'
-import type { Exec } from './shared/diff-base.ts'
-import {
-  type AncestryResult,
-  currentBranch,
-  refIsAncestor,
-} from './shared/flow-base.ts'
 import sonarqubeExtension from './sonarqube/sonarqube.ts'
 import { registerSpecCommands } from './spec-review/commands.ts'
 import { registerOpenInPane } from './spec-review/open-in-pane.ts'
@@ -245,7 +233,6 @@ import { registerFlowSubmitTool } from './tools/flow-submit.ts'
 import {
   createLandingState,
   defaultResolveHead,
-  defaultResolveMainRepo,
   defaultSuiteRunner,
   registerLandTool,
 } from './tools/land.ts'
@@ -1116,76 +1103,6 @@ export default function (
       .then(() => journal(event))
       .catch(() => undefined)
   }
-  // AIDEV-NOTE: PMR-VE27 — the parameterized ancestry probe behind
-  // isFlowBranchLanded: identical failure texts, but takes the worktree so
-  // the /flow all-labels terminal re-entry can probe through the
-  // binding-first/note-second resolution (resolveDoneWorktree) when the
-  // live binding is absent — PMR-5THZ's semantics stay byte-identical for
-  // the settle/start call sites that go through isFlowBranchLanded.
-  const probeBranchLanded = async (
-    wt: FlowWorktree,
-    ref: string,
-  ): Promise<AncestryResult> => {
-    if (wt.ref !== ref) {
-      return {
-        ok: false,
-        reason: `the bound flow worktree belongs to ${wt.ref}, not ${ref} — refusing to prove ancestry for a foreign branch`,
-      }
-    }
-    const mainRepo = await defaultResolveMainRepo()
-    if (mainRepo === null) {
-      return {
-        ok: false,
-        reason:
-          'cannot resolve the main checkout (git worktree list --porcelain failed or returned no worktree)',
-      }
-    }
-    const exec: Exec = (cmd, args, options) => pi.exec(cmd, args, options)
-    // PMR-GX1V — the merge target is whatever branch the main checkout has
-    // checked out (mirrors checkMainAdvancement's currentBranch usage in
-    // tools/land.ts), never a literal 'main' ref: the checkout may sit on
-    // master/develop/trunk, where 'main' does not resolve (exit 128).
-    const target = await currentBranch(exec, mainRepo)
-    if (!target.ok) {
-      return {
-        ok: false,
-        reason: `cannot read the branch checked out in ${mainRepo} (${target.reason}) — the landing target is the main checkout's checked-out branch, so the ancestry probe cannot run`,
-      }
-    }
-    return refIsAncestor(exec, mainRepo, wt.branch, target.branch)
-  }
-  // AIDEV-NOTE: PMR-5THZ / PMR-GX1V — production landing proof for the
-  // personal merge-main validate→feedback gate, shared by BOTH guarded call
-  // sites: the loop's validate settle (flow/loop-settle.ts, via the dep
-  // below) and the /flow start/resume reconciliation (the
-  // registerCommand('flow') handler). The branch comes STRICTLY from the
-  // ref-matched bound flow worktree — no silent rev-parse fallback, which
-  // could feed the gate a possibly-wrong branch. The main checkout is
-  // resolved with the land.ts porcelain parsing (defaultResolveMainRepo — no
-  // third parser) and the probe is the shared refIsAncestor tri-state
-  // (shared/flow-base.ts) against the branch the main checkout has CHECKED
-  // OUT (currentBranch, resolved at probe time) — the same target flow_land
-  // pins `git -C <main> merge --ff-only <sha>` into and the one
-  // checkMainAdvancement (tools/land.ts) reads via the same helper.
-  // PMR-GX1V: probing the literal 'main' ref bricked the gate when the
-  // checkout sat on master/develop — rev-parse of the missing ref exits 128
-  // → {ok:false} → landing_check_failed even though the branch WAS landed
-  // exactly as flow_land pinned it. An unreadable checkout branch (detached
-  // HEAD, broken git) maps to {ok:false} with the currentBranch reason —
-  // still fail-closed. Every failure leg returns {ok:false} so both call
-  // sites fail closed (landing_check_failed halt in the loop, pre-run-start
-  // abort in the handler) instead of advancing on a guess.
-  const isFlowBranchLanded = async (ref: string): Promise<AncestryResult> => {
-    const wt = getFlowWorktree()
-    if (wt === null) {
-      return {
-        ok: false,
-        reason:
-          'no flow worktree is bound — cannot tell which branch to prove merged',
-      }
-    }
-    return probeBranchLanded(wt, ref)
-  }
   // AIDEV-NOTE: PMR-VE27 — production PR-effect probe for the feedback
   // close-out gate (work + personal yolo legs), the plan's prLandingEffect
   // closure shape: a readRunEvents pre-check distinguishes an unreadable
@@ -1207,30 +1124,6 @@ export default function (
     const found = await effects.find({ ref, effect: 'gh-pr-create' })
     if (found === null) return { kind: 'missing' }
     return { kind: 'found' }
-  }
-  // AIDEV-NOTE: PMR-VE27 (decision 7, ISC-14) — the terminal re-entry's
-  // journal fallback: a tri-state scan for the EXACT receipt shape
-  // flow_phase_complete journals after the close-out gate passed
-  // (command-receipt, command flow_phase_complete, target feedback — see
-  // createReceiptJournal/recordPhaseReceipt in run-state.ts and
-  // tools/phase-complete.ts). true = the receipt proves the completed flow
-  // when no worktree is resolvable to probe (pre-gate writes are
-  // grandfathered as sanctioned-tool provenance — the matrix records this);
-  // false = readable journal without the receipt; null = the journal read
-  // itself failed (reconcileTerminalEntry aborts fail-closed on null).
-  const hasCloseoutReceipt = async (ref: string): Promise<boolean | null> => {
-    const events = await readRunEvents(getAgentDir(), ref)
-    if (events === null) return null
-    for (const event of events) {
-      if (
-        event.kind === 'command-receipt' &&
-        event.command === 'flow_phase_complete' &&
-        event.target === 'feedback'
-      ) {
-        return true
-      }
-    }
-    return false
   }
   // AIDEV-NOTE: PMR-2H3R — unlike Pi's per-agent-run turnIndex, this counter
   // never resets. It lets the loop distinguish a stale open-turn settle from
@@ -1268,10 +1161,6 @@ export default function (
     // completion gate through this dep (load-bearing: the loop halts
     // label_reset_failed when it is absent or fails).
     removeAvenLabel: (ref, label) => removeAvenLabel(ref, label),
-    // AIDEV-NOTE: PMR-5THZ — the shared production closure defined above
-    // createFlowLoop; the /flow start/resume reconciliation calls the SAME
-    // function so both call sites probe ancestry identically.
-    isFlowBranchLanded,
     // AIDEV-NOTE: PMR-VE27 — the feedback settle's close-out gate needs the
     // journaled gh-pr-create tri-state (work + personal-yolo evidence leg).
     // The SAME prLandingEffect closure the phase-complete tool uses (defined
@@ -1733,18 +1622,18 @@ export default function (
 
   // AIDEV-NOTE: PMR-VE27 — the phase-complete tool gets the production
   // close-out deps: journaled mode (readRunMode), the journaled yolo bit
-  // (isYoloRun), the PMR-5THZ landing closure (isFlowBranchLanded, shared
-  // with the loop's validate settle and the /flow start/resume
-  // reconciliation), and the prLandingEffect journal probe above. An absent
-  // probe dep would map to a null proof inside the tool and refuse
-  // fail-closed, so both closures are passed explicitly here.
+  // (isYoloRun), and the prLandingEffect journal probe above. RE-BASED by
+  // PMR-V31Z (rebase supersede): the PMR-5THZ landing closure
+  // (isFlowBranchLanded) is DELETED with the local-merge landing it proved —
+  // prEffect is the only close-out evidence left. An absent probe dep maps
+  // to a null proof inside the tool and refuses fail-closed, so the probe
+  // closure is passed explicitly here.
   registerPhaseCompleteTool(
     pi,
     undefined,
     writer,
     isYoloRun,
     readRunMode,
-    isFlowBranchLanded,
     prLandingEffect,
   )
   // AIDEV-NOTE: PMR-5NZB 2.4 — the head-unpinned durable-answer route
@@ -2709,111 +2598,67 @@ export default function (
       }
       const labels = snapshot.labels
       const next = nextPhase(labels, mode)
-      // AIDEV-NOTE: PMR-VE27 — the start path's label mapping. Identical to
-      // `next` EXCEPT on the done branch's landing-continuation leg (below),
-      // which re-maps it to phase-validate so the fall-through start path
-      // re-enters at validate. Keeping `next` const preserves the done-branch
-      // narrowing for the terminal treatment.
-      let startNext: NextPhase = next
-      // AIDEV-NOTE: PMR-VE27 — set ONLY on the done branch's
-      // landing-continuation leg (below): the suffix the first validate
-      // prompt carries when an all-labels re-entry falls through to the
-      // normal start path.
-      let terminalContinuationSuffix: string | undefined
+      // AIDEV-NOTE: PMR-VE27 — the start path's label mapping. PMR-V31Z: the
+      // done branch's landing-continuation leg is superseded (personal
+      // delivers via PR and is unmerged BY DESIGN at close-out), so the
+      // mapping IS the label mapping again — no re-mapping, no suffix.
       if (next.kind === 'done') {
-        // AIDEV-NOTE: PMR-VE27 (plan decision 5, ISC-6/ISC-12/ISC-14) — the
-        // all-labels re-entry consults the shared lifecycle policy BEFORE the
-        // terminal treatment (the deliberate change of the old label-only
-        // terminal pin). Provenance: yolo from the journaled run (isYoloRun,
-        // fail-closed false), proofs through the shared fail-closed closures
-        // — the terminal landing probe resolves the worktree
-        // binding-first/note-second (resolveDoneWorktree) so the probe works
-        // across sessions, mapping an unresolvable binding to a null landed
-        // proof (the policy's documented journal-fallback leg), and the PR
-        // effect from prLandingEffect above. VERIFIED → the existing terminal
-        // treatment byte-identical below. LANDING-CONTINUATION (ordinary
-        // personal, healthy git, unmerged) → fall through to the normal
-        // start path at validate with landingContinuationSuffix(ref) — the
-        // settle machinery, the PMR-HG75 budget, and the done teardown do
-        // the rest; the worktree survives via the existing unmerged-remove
-        // guards. ABORT → warning + return: nothing destroyed, no cleanup,
-        // no run.
+        // AIDEV-NOTE: PMR-VE27 (plan decision 5) — the all-labels re-entry
+        // consults the shared lifecycle policy BEFORE the terminal treatment,
+        // re-based by PMR-V31Z: the close-out evidence is the journaled
+        // gh-pr-create effect for EVERY mode (the ancestry leg guarded the
+        // deleted local merge; personal journals the PR effect in feedback
+        // now). VERIFIED → the existing terminal treatment unchanged.
+        // REFUSED → warning + return: nothing destroyed, no cleanup, no run.
         const yolo = await isYoloRun(ref)
         const proofs = await resolveCloseoutProofs(ref, {
-          landedFn: async (probeRef) => {
-            const resolved = await resolveDoneWorktree(pi, ctx.cwd, probeRef)
-            if (resolved === undefined || resolved.ref !== probeRef) {
-              return null
-            }
-            return probeBranchLanded(resolved, probeRef)
-          },
           prEffectFn: prLandingEffect,
         })
-        const closeoutReceipt = await hasCloseoutReceipt(ref)
         const terminal = reconcileTerminalEntry({
           next,
           mode,
           yolo,
           proofs,
-          closeoutReceipt,
         })
         if (terminal.kind === 'abort') {
           ctx.ui.notify(`/flow ${ref}: ${terminal.reason}`, 'warning')
           return
         }
-        if (terminal.kind === 'landing-continuation') {
-          // PMR-H0KK shape: the first prompt carries the landing-continuation
-          // suffix, so the re-entered agent's first turn points at FINISHING
-          // THE LANDING, and the reconcileStartPhase call below sees the
-          // validate mapping pass straight through (the gate never applies to
-          // a non-feedback mapping).
-          startNext = { kind: 'phase', phase: 'validate' }
-          terminalContinuationSuffix = landingContinuationSuffix(ref)
-          ctx.ui.notify(
-            `/flow ${ref}: branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation`,
-            'info',
-          )
+        // AIDEV-NOTE: PMR-V31Z 2.1 — the terminal leg returns UNCONDITIONALLY
+        // (after the abort check above `terminal` is the verified terminal
+        // decision): the done-branch must never fall through implicitly, or
+        // TS's control-flow analysis cannot narrow `next` to the phase
+        // variant for the startInput below (exhaustion through a second
+        // nested discriminant if is invisible to that narrowing).
+        const resolved = await resolveDoneWorktree(pi, ctx.cwd, ref)
+        let summary: CleanupFlowWorktreeSummary
+        if (onFlowDoneImpl === null) {
+          summary = { action: 'deferred', reason: 'cleanup not ready' }
+        } else {
+          try {
+            summary = await onFlowDoneImpl(ref, mode, resolved, ctx.cwd)
+          } catch {
+            summary = { action: 'deferred', reason: 'cleanup error' }
+          }
         }
-        if (terminal.kind === 'terminal') {
-          // AIDEV-NOTE: PMR-YG2N — harness-orchestrated flows never enter the
-          // loop, so this early return is their only cleanup trigger. Resolve
-          // the worktree binding-first/note-second, run the same onFlowDoneImpl
-          // the loop uses (summary discarded there), and surface the outcome
-          // without ever blocking the handler on cleanup failure.
-          const resolved = await resolveDoneWorktree(pi, ctx.cwd, ref)
-          let summary: CleanupFlowWorktreeSummary
-          if (onFlowDoneImpl === null) {
-            summary = { action: 'deferred', reason: 'cleanup not ready' }
-          } else {
-            try {
-              summary = await onFlowDoneImpl(ref, mode, resolved, ctx.cwd)
-            } catch {
-              summary = { action: 'deferred', reason: 'cleanup error' }
-            }
-          }
-          let cleanupLine: string
-          if (summary.action === 'removed') {
-            cleanupLine = `Worktree cleanup: removed ${resolved?.path ?? ''}.`
-          } else if (summary.action === 'noop') {
-            cleanupLine = 'Worktree cleanup: no flow worktree bound.'
-          } else if (summary.action === 'kept-all') {
-            // AIDEV-NOTE: PMR-YG2N fix round — kept-all is a deliberate KEEP
-            // (unmerged worktree), not a deferral; label it accordingly.
-            cleanupLine = `Worktree cleanup: kept (${summary.reason}).`
-          } else {
-            cleanupLine = `Worktree cleanup: deferred (${summary.reason}).`
-          }
-          if (summary.action === 'removed' && getActiveFlowRef() === ref) {
-            // Durable hygiene: the null-binding write also appends the
-            // session entry (see setActiveFlowRef).
-            setActiveFlowRef(null)
-          }
-          ctx.ui.notify(
-            `/flow ${ref}: all phase labels present (done) — nothing to run. ${cleanupLine}`,
-            'info',
-          )
-          return
+        let cleanupLine: string
+        if (summary.action === 'removed') {
+          cleanupLine = `Worktree cleanup: removed ${resolved?.path ?? ''}.`
+        } else if (summary.action === 'noop') {
+          cleanupLine = 'Worktree cleanup: no flow worktree bound.'
+        } else if (summary.action === 'deferred') {
+          cleanupLine = `Worktree cleanup: deferred (${summary.reason}).`
+        } else {
+          cleanupLine = `Worktree cleanup: kept (${summary.reason}).`
         }
+        if (summary.action === 'removed' && getActiveFlowRef() === ref) {
+          setActiveFlowRef(null)
+        }
+        ctx.ui.notify(
+          `/flow ${ref}: all phase labels present (done) — nothing to run. ${cleanupLine}`,
+          'info',
+        )
+        return
       }
       // AIDEV-NOTE: PMR-XTQQ phase 2 — resume seeding. The journal tail's
       // latest loop-state restores the blocker-retry budget and the validate
@@ -2841,6 +2686,9 @@ export default function (
       // mergeSeedInput — the journaled seed wins for yolo (flag-less resume of
       // a yolo run stays yolo; --yolo cannot upgrade a running non-yolo seed).
       // Config yolo only fills a FRESH start: absent flag (false) || config.
+      // PMR-V31Z 2.1: this resolution still runs before the run-input journal
+      // below; the landing reconciliation that motivated the original hoist
+      // (PMR-5THZ) is deleted — personal feedback entry is label-ordered.
       let promptInput = {
         ...(await commandPhaseInput(pi, {
           mode,
@@ -2852,84 +2700,6 @@ export default function (
       promptInput = mergeSeedInput(promptInput, seed)
       const yolo = promptInput.yolo === true
       promptInput = { ...promptInput, yolo }
-      // AIDEV-NOTE: PMR-5THZ — resume reconciliation at the /flow start
-      // site: the label-only nextPhase mapping is only the INPUT for the
-      // personal validate→feedback transition — labels alone never authorize
-      // feedback entry. When the landing gate applies (personal, non-yolo,
-      // mapped phase = feedback), a fresh git ancestry probe through the
-      // SAME production isFlowBranchLanded closure the loop's validate
-      // settle uses decides (pure decision: flow/landing-guard.ts):
-      // merged → feedback unchanged; git healthy but unmerged → re-enter at
-      // validate (the landing continuation); probe failure / dep throw →
-      // abort fail-closed BEFORE the run-start event is journaled
-      // (mirroring the readAvenSnapshot abort above). The probe runs ONLY
-      // when the gate applies, so work mode, yolo, done, and non-feedback
-      // mappings stay byte-identical (no extra git).
-      let landingProof: LandingProof | null = null
-      if (landingGateApplies({ next: startNext, mode, yolo })) {
-        try {
-          landingProof = await isFlowBranchLanded(ref)
-        } catch (error) {
-          landingProof = {
-            ok: false,
-            reason: error instanceof Error ? error.message : String(error),
-          }
-        }
-      }
-      const startDecision = reconcileStartPhase({
-        next: startNext,
-        mode,
-        yolo,
-        proof: landingProof,
-      })
-      if (startDecision.kind === 'abort') {
-        ctx.ui.notify(
-          `/flow ${ref}: ${startDecision.reason} — fix git/the bound flow worktree and rerun /flow ${ref}`,
-          'warning',
-        )
-        return
-      }
-      // AIDEV-NOTE: PMR-VE27 — past this point startNext is ALWAYS a phase
-      // mapping: the done branch above returns on terminal/abort and re-maps
-      // startNext to validate on landing-continuation. The guard keeps the
-      // type honest (fail-closed) for any future edit that reintroduces a
-      // done fall-through.
-      const startPhaseNext: NextPhase = startNext
-      if (startPhaseNext.kind === 'done') {
-        ctx.ui.notify(
-          `/flow ${ref}: the done mapping fell through the terminal treatment — aborting (PMR-VE27 guard)`,
-          'warning',
-        )
-        return
-      }
-      let startPhase = startPhaseNext.phase
-      // AIDEV-NOTE: PMR-H0KK — the guard's only re-entry (healthy-but-
-      // unmerged branch mapping feedback → validate) also carries
-      // landingContinuationSuffix(ref) onto the FIRST prompt (via the
-      // FlowStartInput.promptSuffix seeding in flow/loop.ts start()), so the
-      // re-entered agent's first turn points at FINISHING THE LANDING —
-      // explicitly not at redoing the already-passed review — instead of
-      // receiving bare re-validation instructions until the first settle.
-      let startPromptSuffix: string | undefined
-      if (
-        startDecision.kind === 'phase' &&
-        startDecision.phase !== startPhaseNext.phase
-      ) {
-        startPhase = startDecision.phase
-        startPromptSuffix = landingContinuationSuffix(ref)
-        ctx.ui.notify(
-          `/flow ${ref}: branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation`,
-          'info',
-        )
-      }
-      // AIDEV-NOTE: PMR-VE27 — the done branch's landing-continuation
-      // fall-through carries the SAME PMR-H0KK suffix on the first prompt
-      // (the reconcileStartPhase call above already passed the validate
-      // mapping straight through, so this never double-suffixes: the two
-      // sources are mutually exclusive).
-      if (terminalContinuationSuffix !== undefined) {
-        startPromptSuffix = terminalContinuationSuffix
-      }
       // AIDEV-NOTE: work/personal separation — the run is TRACKED by its Jira
       // key in work mode (typed Jira ID, else the epic's jira-ref metadata),
       // by the aven ref in personal mode. `ref` (aven) still drives the
@@ -3004,10 +2774,10 @@ export default function (
         pid: process.pid,
       })
       // AIDEV-NOTE: PMR-5THZ — the resume seeding + prompt-input/yolo
-      // resolution that used to live here is HOISTED above the landing
-      // reconciliation (before the run-start journal); the run-input
-      // journal below and the startInput seed usages keep consuming the
-      // hoisted seed/promptInput/yolo unchanged.
+      // resolution that used to live here is HOISTED above the (since
+      // PMR-V31Z 2.1, deleted) landing reconciliation and the run-start
+      // journal; the run-input journal below and the startInput seed usages
+      // keep consuming the hoisted seed/promptInput/yolo unchanged.
       // AIDEV-NOTE: serializable prompt-input subset; closures
       // (findTicketRef, ...) are rebuilt per invocation, never journaled.
       // mergeSeedInput (override rule) and runInputRecord (journaled shape)
@@ -3022,20 +2792,15 @@ export default function (
       const startInput: Parameters<typeof loop.start>[0] = {
         ref,
         trackRef,
-        // PMR-5THZ — the landing-reconciled phase (=== next.phase unless the
-        // guard re-entered validate on an unmerged branch).
-        phase: startPhase,
+        // AIDEV-NOTE: PMR-V31Z 2.1 — the label mapping IS the start phase:
+        // the landing reconciliation that could re-enter validate on an
+        // unmerged branch is deleted (personal delivers via PR).
+        phase: next.phase,
         promptInput,
         yolo,
       }
       if (seed.resume !== undefined) {
         startInput.resume = seed.resume
-      }
-      // AIDEV-NOTE: PMR-H0KK — attach the landing-continuation suffix only
-      // when the guard re-entered validate; absent otherwise, so every
-      // non-re-entry start keeps the bare first prompt (back-compat).
-      if (startPromptSuffix !== undefined) {
-        startInput.promptSuffix = startPromptSuffix
       }
       // AIDEV-NOTE: PMR-ZV9Y 2.1 — v2 emission seed (guarded, derived above).
       // resumeState absent on a genuinely fresh run → the loop seeds null and

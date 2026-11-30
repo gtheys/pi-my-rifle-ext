@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
@@ -16,22 +15,13 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { answerUsageText } from '../flow/answer.ts'
 import { wakeOnGateAnswer } from '../flow/answer-wake.ts'
 import { FLOW_USAGE, parseFlowArgs } from '../flow/args.ts'
-import {
-  landingGateApplies,
-  reconcileStartPhase,
-} from '../flow/landing-guard.ts'
 import { nextPhase, PHASE_LABEL } from '../flow/orchestrate.ts'
-import { landingContinuationSuffix } from '../flow/phase-prompts.ts'
 import {
   mergeSeedInput,
   resumeSeedFromEvents,
   runInputRecord,
 } from '../flow/resume.ts'
-import {
-  getActiveFlowRef,
-  getFlowWorktree,
-  restoreFlowBinding,
-} from '../flow/worktree-context.ts'
+import { restoreFlowBinding } from '../flow/worktree-context.ts'
 import { resolveRepoRoot } from '../herdr/sync.ts'
 import flowExtension, { setAvenSessionCwd } from '../index.ts'
 import { type FlowRunState, projectRunState } from '../run-state.ts'
@@ -136,12 +126,11 @@ test('nextPhase: active -> validate', () => {
   })
 })
 
-// AIDEV-NOTE: PMR-5THZ — the three pins below assert the PURE label-only
-// input mapping of nextPhase (the function is unchanged and stays pure).
-// They no longer pin the resume DECISION: labels alone never authorize
-// feedback entry — the guarded decision lives in reconcileStartPhase
-// (flow/landing-guard.ts), pinned by the landing-guard block right after
-// these tests.
+// AIDEV-NOTE: PMR-V31Z 2.1 — the three pins below assert the PURE label-only
+// input mapping of nextPhase, which since the landing-guard deletion IS the
+// whole feedback-entry decision: labels alone authorize feedback entry in
+// every mode (the personal reconcile gate that used to sit in
+// flow/landing-guard.ts is deleted).
 test('nextPhase (pure label-only input): review-passed -> feedback', () => {
   assert.deepEqual(nextPhase(['planned', 'active', 'review-passed']), {
     kind: 'phase',
@@ -164,139 +153,6 @@ test('nextPhase (pure label-only input): work review-passed -> feedback (explici
     kind: 'phase',
     phase: 'feedback',
   })
-})
-
-// --- landing-guard (pure decision functions, PMR-5THZ) ---
-// These pins supersede the old "labels alone decide resume" reading of the
-// nextPhase pins above: for the personal non-yolo validate→feedback
-// transition the label-only mapping is only the INPUT; feedback entry
-// additionally requires a fresh git ancestry proof.
-
-const FEEDBACK_NEXT = { kind: 'phase', phase: 'feedback' } as const
-
-test('landingGateApplies: personal non-yolo feedback mapping -> gate applies', () => {
-  assert.equal(
-    landingGateApplies({ next: FEEDBACK_NEXT, mode: 'personal', yolo: false }),
-    true,
-  )
-})
-
-test('landingGateApplies: work mode / yolo / non-feedback / done -> gate does not apply', () => {
-  assert.equal(
-    landingGateApplies({ next: FEEDBACK_NEXT, mode: 'work', yolo: false }),
-    false,
-  )
-  assert.equal(
-    landingGateApplies({ next: FEEDBACK_NEXT, mode: 'personal', yolo: true }),
-    false,
-  )
-  assert.equal(
-    landingGateApplies({
-      next: { kind: 'phase', phase: 'validate' },
-      mode: 'personal',
-      yolo: false,
-    }),
-    false,
-  )
-  assert.equal(
-    landingGateApplies({
-      next: { kind: 'done' },
-      mode: 'personal',
-      yolo: false,
-    }),
-    false,
-  )
-})
-
-test('reconcileStartPhase: personal non-yolo feedback + unmerged branch -> re-enter validate', () => {
-  assert.deepEqual(
-    reconcileStartPhase({
-      next: FEEDBACK_NEXT,
-      mode: 'personal',
-      yolo: false,
-      proof: { ok: true, value: false },
-    }),
-    { kind: 'phase', phase: 'validate' },
-  )
-})
-
-test('reconcileStartPhase: personal non-yolo feedback + merged branch -> feedback unchanged', () => {
-  assert.deepEqual(
-    reconcileStartPhase({
-      next: FEEDBACK_NEXT,
-      mode: 'personal',
-      yolo: false,
-      proof: { ok: true, value: true },
-    }),
-    { kind: 'phase', phase: 'feedback' },
-  )
-})
-
-test('reconcileStartPhase: git error or absent dep -> abort fail-closed, never feedback', () => {
-  const gitError = reconcileStartPhase({
-    next: FEEDBACK_NEXT,
-    mode: 'personal',
-    yolo: false,
-    proof: { ok: false, reason: 'git merge-base --is-ancestor exploded' },
-  })
-  assert.equal(gitError.kind, 'abort')
-  if (gitError.kind === 'abort') {
-    assert.match(gitError.reason, /git merge-base --is-ancestor exploded/)
-    assert.match(gitError.reason, /fail-closed/)
-  }
-  const depAbsent = reconcileStartPhase({
-    next: FEEDBACK_NEXT,
-    mode: 'personal',
-    yolo: false,
-    proof: null,
-  })
-  assert.equal(depAbsent.kind, 'abort')
-  if (depAbsent.kind === 'abort') {
-    assert.match(depAbsent.reason, /fail-closed/)
-  }
-})
-
-test('reconcileStartPhase: work mode / yolo / non-feedback mapping -> unchanged even when unmerged', () => {
-  const unmerged = { ok: true, value: false } as const
-  assert.deepEqual(
-    reconcileStartPhase({
-      next: FEEDBACK_NEXT,
-      mode: 'work',
-      yolo: false,
-      proof: unmerged,
-    }),
-    { kind: 'phase', phase: 'feedback' },
-  )
-  assert.deepEqual(
-    reconcileStartPhase({
-      next: FEEDBACK_NEXT,
-      mode: 'personal',
-      yolo: true,
-      proof: unmerged,
-    }),
-    { kind: 'phase', phase: 'feedback' },
-  )
-  assert.deepEqual(
-    reconcileStartPhase({
-      next: { kind: 'phase', phase: 'validate' },
-      mode: 'personal',
-      yolo: false,
-      proof: unmerged,
-    }),
-    { kind: 'phase', phase: 'validate' },
-  )
-})
-
-test('reconcileStartPhase: done mapping -> unchanged (no phase to start)', () => {
-  assert.deepEqual(
-    reconcileStartPhase({
-      next: { kind: 'done' },
-      mode: 'personal',
-      yolo: false,
-      proof: { ok: true, value: false },
-    }),
-    { kind: 'done' },
-  )
 })
 
 test('nextPhase: done label -> done (idempotent re-run)', () => {
@@ -1221,9 +1077,9 @@ interface CleanupExecOptions {
   // session repo root the sweep keys on). Defaults to the install root so
   // the pre-existing fixtures keep their old (install-root) pairing.
   sessionRoot?: string
-  // Exit code for `git merge-base --is-ancestor` — 1 simulates an unmerged
-  // branch (kept-all outcome) for the done-branch notify test.
-  mergeBaseCode?: number
+  // AIDEV-NOTE: PMR-V31Z — the PMR-YG2N mergeBaseCode knob (exit code for
+  // `git merge-base --is-ancestor`) was deleted with the ancestry probe it
+  // simulated; the merge-base mock leg now always serves "merged" (0).
 }
 
 function makeCleanupExec(options: CleanupExecOptions): FlowExec {
@@ -1270,11 +1126,9 @@ function makeCleanupExec(options: CleanupExecOptions): FlowExec {
       return { code: 0, stdout: `${root}\n`, stderr: '' }
     }
     if (command === 'git' && args[0] === 'merge-base') {
-      let mergeBaseCode = options.mergeBaseCode
-      if (mergeBaseCode === undefined) {
-        mergeBaseCode = 0
-      }
-      return { code: mergeBaseCode, stdout: '', stderr: '' }
+      // PMR-V31Z: the ancestry probe that consulted this is deleted; the
+      // mock keeps serving "merged" (0) for any latent caller.
+      return { code: 0, stdout: '', stderr: '' }
     }
     if (command === 'git' && argv === 'worktree list --porcelain') {
       return { code: 0, stdout: `worktree ${HANDLER_WS}\n`, stderr: '' }
@@ -1582,15 +1436,14 @@ test('session_start sweep keys on the session repo root, not the install root �
   rmSync(foreignRoot, { recursive: true, force: true })
 })
 
-// AIDEV-NOTE: PMR-VE27 (plan decision 5) — the deliberate change: done +
-// unmerged + unverified is NO LONGER the terminal kept treatment. The done
-// branch consults reconcileTerminalEntry, and the ordinary-personal unmerged
-// leg re-enters at validate with the landing-continuation suffix (the
-// worktree survives via the existing unmerged-remove guards; the PMR-HG75
-// budget and the done teardown do the rest). The OLD pure pin
-// (reconcileStartPhase done-mapping pass-through) stays green untouched —
-// the behavioral change is pinned HERE, at the sink.
-test('flow handler: done + unmerged worktree re-enters at validate with the landing-continuation suffix, no cleanup (PMR-VE27 ISC-6)', async () => {
+// AIDEV-NOTE: PMR-VE27 (plan decision 5) put a landing-continuation
+// re-entry here; RE-BASED by PMR-V31Z (rebase supersede): the ancestry leg
+// and its validate continuation are DELETED (personal is unmerged by design
+// at close-out — it delivers via PR). done + unverified evidence (the run
+// journal has no gh-pr-create effect) now REFUSES the terminal treatment
+// outright: warning + return, nothing destroyed (worktree kept, no run
+// prompt, no sweep marker, no phase-start).
+test('flow handler: done + unverified closeout evidence refuses the terminal treatment — nothing destroyed (PMR-V31Z supersedes ISC-6)', async () => {
   const ref = 'PMR-KEPT1'
   const wtDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-kept-wt-'))
   writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
@@ -1604,47 +1457,38 @@ test('flow handler: done + unmerged worktree re-enters at validate with the land
         wtBranch: 'feat/kept-one',
         dirty: false,
         calls,
-        mergeBaseCode: 1,
       }),
     )
     const notifications: Array<{ message: string; level: string }> = []
     await handler(ref, flowCtx(notifications))
-    // The unmerged re-entry takes the RUN path at validate, never the
-    // terminal treatment.
-    assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
-    assert.match(sent[0], /^Validate phase \(PIV flow\)\. Mode: personal\./)
-    assert.ok(
-      sent[0].endsWith(landingContinuationSuffix(ref)),
-      'the done re-entry validate prompt must carry landingContinuationSuffix(ref)',
-    )
+    // The refused terminal re-entry neither runs a phase nor cleans up.
+    assert.equal(sent.length, 0, 'no phase prompt on the refused leg')
     assert.ok(
       notifications.some(
         (n) =>
-          n.level === 'info' &&
-          n.message.includes(
-            "branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation",
-          ),
+          n.level === 'warning' &&
+          n.message.includes('no journaled gh-pr-create effect'),
       ),
-      'expected the landing-continuation info notify',
+      'expected the close-out refusal warning',
     )
     assert.ok(
       !notifications.some((n) => n.message.includes('Worktree cleanup')),
-      'no terminal cleanup notify may fire on the continuation leg',
+      'no terminal cleanup notify may fire on the refused leg',
     )
     assert.ok(
       !calls.some((call) => call.startsWith('herdr worktree remove')),
-      'the unmerged worktree must never be removed by the re-entry',
+      'the worktree must never be removed by the refused re-entry',
     )
     const journal = readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8')
     assert.doesNotMatch(
       journal,
       /"kind":"worktree-sweep"/,
-      'no terminal sweep marker may be journaled on the continuation leg',
+      'no terminal sweep marker may be journaled on the refused leg',
     )
-    await drainUntil(() =>
-      journalEvents(ref).some(
-        (event) => event.kind === 'phase-start' && event.phase === 'validate',
-      ),
+    assert.doesNotMatch(
+      journal,
+      /"kind":"phase-start"/,
+      'no phase-start may be journaled on the refused leg',
     )
   })
   rmSync(wtDir, { recursive: true, force: true })
@@ -1656,6 +1500,9 @@ test('flow handler: done + note-bound worktree is swept to removed (PMR-YG2N 3.2
   writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
   writeWorktreeNote(wtDir, 'feat/done-one')
   seedRunStart(ref)
+  // PMR-V31Z: the terminal re-entry verifies the journaled gh-pr-create
+  // effect for every mode — seed it so the sweep path is reachable.
+  seedPrEffect(ref)
   const calls: string[] = []
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand(
@@ -1689,18 +1536,18 @@ test('flow handler: done + note-bound worktree is swept to removed (PMR-YG2N 3.2
   rmSync(wtDir, { recursive: true, force: true })
 })
 
-// AIDEV-NOTE: PMR-VE27 (decision 7) — the deliberate change, part 2: done +
-// no resolvable worktree + NO feedback close-out receipt is no longer a
-// clean noop — the terminal re-entry is BLOCKED (informational refusal,
-// nothing destroyed, the label stays). The clean noop for this shape moved
-// to the receipt-carrying pin below (ISC-14 journal fallback).
-test('flow handler: done + no worktree + no closeout receipt is blocked, nothing destroyed (PMR-VE27)', async () => {
+// AIDEV-NOTE: PMR-VE27 (decision 7) blocked this shape on the ancestry
+// probe / feedback receipt; RE-BASED by PMR-V31Z (rebase supersede): the
+// terminal re-entry is BLOCKED by the missing journaled gh-pr-create effect
+// (informational refusal, nothing destroyed, the label stays) — the probe
+// and receipt legs it named are gone.
+test('flow handler: done + no worktree + no journaled effect is blocked, nothing destroyed (PMR-VE27, PMR-V31Z evidence)', async () => {
   const ref = 'PMR-DONE2'
   writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
   writeFileSync(HANDLER_WORKTREE, '')
   seedRunStart(ref)
-  // No live binding either: the ancestry probe cannot run and the journal
-  // has no receipt — the fail-closed block leg.
+  // No live binding either and the journal has no gh-pr-create effect — the
+  // fail-closed block leg.
   restoreFlowBinding({ ref: null, worktree: null })
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand()
@@ -1708,11 +1555,10 @@ test('flow handler: done + no worktree + no closeout receipt is blocked, nothing
     await handler(ref, flowCtx(notifications))
     assert.equal(sent.length, 0, 'no phase prompt may be sent on the block')
     const block = notifications.find(
-      (n) => n.level === 'warning' && n.message.includes('terminal re-entry'),
+      (n) => n.level === 'warning' && n.message.includes('no journaled gh-pr-create effect'),
     )
     assert.ok(block, 'expected a terminal-reentry block warning')
-    assert.match(block.message, /no bound flow worktree to probe/)
-    assert.match(block.message, /flow_phase_complete receipt for feedback/)
+    assert.match(block.message, /no journaled gh-pr-create effect/)
     assert.ok(
       !notifications.some((n) => n.message.includes('Worktree cleanup')),
       'nothing may be cleaned up on the block leg',
@@ -1726,23 +1572,18 @@ test('flow handler: done + no worktree + no closeout receipt is blocked, nothing
   })
 })
 
-// AIDEV-NOTE: PMR-VE27 (decision 7, ISC-14) — the journal fallback: a
-// genuinely completed ordinary-personal flow (flow_phase_complete minted the
-// feedback command-receipt after the gate passed) re-enters terminal even
-// with the worktree gone — the clean no-op, not a false block.
-test('flow handler: done + no worktree + journaled feedback receipt keeps the clean no-op (ISC-14 journal fallback)', async () => {
+// AIDEV-NOTE: PMR-VE27 (ISC-14) pinned the command-receipt journal
+// fallback; RE-BASED by PMR-V31Z (rebase supersede): the receipt leg died
+// with the PMR-5THZ reconcile — the journaled gh-pr-create effect is the
+// evidence, and a genuinely completed flow (the effect declared by its PR
+// delivery) still re-enters terminal with the worktree gone: the clean
+// no-op, not a false block.
+test('flow handler: done + no worktree + journaled effect keeps the clean no-op (ISC-14, PMR-V31Z evidence)', async () => {
   const ref = 'PMR-DONE2R'
   writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
   writeFileSync(HANDLER_WORKTREE, '')
   seedRunStart(ref)
-  appendJournalEvent(ref, {
-    kind: 'command-receipt',
-    at: 't',
-    ref,
-    command: 'flow_phase_complete',
-    target: 'feedback',
-    status: 'ok',
-  })
+  seedPrEffect(ref)
   restoreFlowBinding({ ref: null, worktree: null })
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand()
@@ -2016,13 +1857,13 @@ test('flow handler: the answer-wake injected run reaches the guarded done branch
     })
     await Promise.all(injectedRuns)
     const block = notifications.find(
-      (n) => n.level === 'warning' && n.message.includes('terminal re-entry'),
+      (n) => n.level === 'warning' && n.message.includes('no journaled gh-pr-create effect'),
     )
     assert.ok(
       block,
       `the injected run must go through the terminal reconciliation (blocked here: no evidence); got: ${JSON.stringify(notifications)}`,
     )
-    assert.match(block.message, /no bound flow worktree to probe/)
+    assert.match(block.message, /no journaled gh-pr-create effect/)
     assert.doesNotMatch(
       readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8'),
       /"kind":"worktree-sweep"/,
@@ -2094,13 +1935,13 @@ test('flow handler: the parked-run resume injected run reaches the guarded done 
     })
     await Promise.all(injectedRuns)
     const block = notifications.find(
-      (n) => n.level === 'warning' && n.message.includes('terminal re-entry'),
+      (n) => n.level === 'warning' && n.message.includes('no journaled gh-pr-create effect'),
     )
     assert.ok(
       block,
       `the injected parked run must go through the terminal reconciliation; got: ${JSON.stringify(notifications)}`,
     )
-    assert.match(block.message, /no bound flow worktree to probe/)
+    assert.match(block.message, /no journaled gh-pr-create effect/)
     assert.doesNotMatch(
       readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8'),
       /"kind":"worktree-sweep"/,
@@ -2114,6 +1955,9 @@ test('flow handler: done + note-bound dirty worktree is deferred, never removed 
   writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
   writeWorktreeNote(wtDir, 'feat/done-three')
   seedRunStart(ref)
+  // PMR-V31Z: the terminal re-entry verifies the journaled gh-pr-create
+  // effect for every mode — seed it so the deferred-sweep path is reachable.
+  seedPrEffect(ref)
   const calls: string[] = []
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand(
@@ -2361,295 +2205,37 @@ test('flow handler: work-mode run-start timestamp predates the acli title lookup
   }
 })
 
-// --- /flow start/resume landing reconciliation (PMR-5THZ subtask 3.1) ---
-// The handler-level half of the landing guard: when the label-only nextPhase
-// mapping selects feedback in a personal non-yolo run, the handler reconciles
-// it through the SAME production isFlowBranchLanded closure the loop's
-// validate settle uses. That closure resolves the main checkout with REAL git
-// (defaultResolveMainRepo runs `git worktree list --porcelain` in the bound
-// worktree path) and probes ancestry through pi.exec — so these tests bind a
-// throwaway `git init` dir as the flow worktree and let the FlowExec override
-// answer the merge-base probe (exit 0 = merged, 1 = unmerged), mirroring
-// refIsAncestor's tri-state.
-
-/** FlowExec that answers the ancestry probe with the given exit code. */
-function landingExec(ancestryCode: number): FlowExec {
-  return async (command, args) => {
-    const argv = args.join(' ')
-    if (command === 'git' && argv.startsWith('merge-base --is-ancestor')) {
-      return { code: ancestryCode, stdout: '', stderr: '' }
-    }
-    return { code: 0, stdout: `${HANDLER_WS}\n`, stderr: '' }
-  }
-}
-
-// Binds a real (throwaway) git repo as the flow worktree for ref and returns
-// a restore function: defaultResolveMainRepo's real `git worktree list`
-// succeeds there, while the ancestry probe itself is routed by landingExec.
-function bindLandingWorktree(ref: string): () => void {
-  const previousRef = getActiveFlowRef()
-  const previousWorktree = getFlowWorktree()
-  const wtDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-landing-wt-'))
-  execFileSync('git', ['init', '-q', wtDir])
-  restoreFlowBinding({
-    ref,
-    worktree: { ref, path: wtDir, branch: 'feat/landing-guard' },
-  })
-  return () => {
-    restoreFlowBinding({ ref: previousRef, worktree: previousWorktree })
-    rmSync(wtDir, { recursive: true, force: true })
-  }
-}
-
-test('flow handler: PMR-5THZ resume with review-passed + unmerged branch re-enters at validate, never feedback (ISC-4)', async () => {
-  const ref = 'PMR-LANDUNM'
-  // planned+active+review-passed IS the projected feedback run: nextPhase
-  // maps it to feedback, and the guard must reconcile it back to validate.
+// --- /flow start: personal feedback entry is label-ordered (PMR-V31Z 2.1) ---
+// Handler-level half of the deleted landing guard: the label-only nextPhase
+// mapping IS the start decision now. No flow worktree is bound on purpose —
+// the deleted gate's ancestry probe would have aborted fail-closed
+// ({ok:false}) without one, so reaching feedback proves the run starts on
+// labels alone.
+test('flow handler: personal non-yolo resume with review-passed starts at feedback by label order alone (PMR-V31Z)', async () => {
+  const ref = 'PMR-LABELFB'
   writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
   writeFileSync(HANDLER_WORKTREE, '')
-  const restore = bindLandingWorktree(ref)
-  try {
-    await withHandlerEnv(async () => {
-      const { handler, sent } = captureFlowCommand(landingExec(1))
-      const notifications: Array<{ message: string; level: string }> = []
-      await handler(ref, flowCtx(notifications))
-      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
-      assert.match(sent[0], /^Validate phase \(PIV flow\)\. Mode: personal\./)
-      assert.ok(
-        !sent.some((message) => message.startsWith('Feedback phase')),
-        'the feedback prompt must never be sent on an unmerged branch',
-      )
-      assert.ok(
-        notifications.some(
-          (n) =>
-            n.level === 'info' &&
-            n.message.includes(
-              "branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation",
-            ),
-        ),
-        'expected the landing-continuation info notify',
-      )
-      assert.ok(
-        !notifications.some(
-          (n) => n.level === 'warning' && n.message.includes('landing'),
-        ),
-        'a healthy-but-unmerged probe is a continuation, never an abort',
-      )
-      // The run DID start (at validate): run-start is journaled and the
-      // loop's phase-start lands on validate.
-      assert.ok(journalEvents(ref).some((event) => event.kind === 'run-start'))
-      await drainUntil(() =>
-        journalEvents(ref).some(
-          (event) => event.kind === 'phase-start' && event.phase === 'validate',
-        ),
-      )
-    })
-  } finally {
-    restore()
-    writeFileSync(HANDLER_LABELS, '')
-  }
-})
-
-test('flow handler: PMR-5THZ resume with review-passed + merged branch starts at feedback (unchanged)', async () => {
-  const ref = 'PMR-LANDMRG'
-  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
-  writeFileSync(HANDLER_WORKTREE, '')
-  const restore = bindLandingWorktree(ref)
-  try {
-    await withHandlerEnv(async () => {
-      const { handler, sent } = captureFlowCommand(landingExec(0))
-      const notifications: Array<{ message: string; level: string }> = []
-      await handler(ref, flowCtx(notifications))
-      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
-      assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: personal\./)
-      assert.ok(
-        !notifications.some((n) => n.message.includes('landing')),
-        'a merged branch starts at feedback with no landing notify',
-      )
-      await drainUntil(() =>
-        journalEvents(ref).some(
-          (event) => event.kind === 'phase-start' && event.phase === 'feedback',
-        ),
-      )
-    })
-  } finally {
-    restore()
-    writeFileSync(HANDLER_LABELS, '')
-  }
-})
-
-test('flow handler: PMR-H0KK resume re-entry on an unmerged branch sends the validate prompt WITH the landing-continuation suffix on the first turn', async () => {
-  const ref = 'PMR-SUFFIXUNM'
-  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
-  writeFileSync(HANDLER_WORKTREE, '')
-  const restore = bindLandingWorktree(ref)
-  try {
-    await withHandlerEnv(async () => {
-      const { handler, sent } = captureFlowCommand(landingExec(1))
-      const notifications: Array<{ message: string; level: string }> = []
-      await handler(ref, flowCtx(notifications))
-      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
-      assert.match(sent[0], /^Validate phase \(PIV flow\)\. Mode: personal\./)
-      // PMR-H0KK — the suffix rides the agent's FIRST turn (prompt + suffix,
-      // the same composition the settle path uses), not only after the first
-      // settle, so the re-entered agent never sees bare re-validation
-      // instructions that could redo an already-passed review.
-      assert.ok(
-        sent[0].endsWith(landingContinuationSuffix(ref)),
-        'the unmerged re-entry validate prompt must end with landingContinuationSuffix(ref)',
-      )
-      assert.ok(journalEvents(ref).some((event) => event.kind === 'run-start'))
-      await drainUntil(() =>
-        journalEvents(ref).some(
-          (event) => event.kind === 'phase-start' && event.phase === 'validate',
-        ),
-      )
-    })
-  } finally {
-    restore()
-    writeFileSync(HANDLER_LABELS, '')
-  }
-})
-
-test('flow handler: PMR-H0KK resume on a merged branch starts at feedback WITHOUT the landing-continuation suffix', async () => {
-  const ref = 'PMR-SUFFIXMRG'
-  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
-  writeFileSync(HANDLER_WORKTREE, '')
-  const restore = bindLandingWorktree(ref)
-  try {
-    await withHandlerEnv(async () => {
-      const { handler, sent } = captureFlowCommand(landingExec(0))
-      const notifications: Array<{ message: string; level: string }> = []
-      await handler(ref, flowCtx(notifications))
-      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
-      assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: personal\./)
-      assert.ok(
-        !sent.some((message) => message.includes('LANDING CONTINUATION')),
-        'a merged-branch resume must not carry the landing-continuation suffix',
-      )
-      await drainUntil(() =>
-        journalEvents(ref).some(
-          (event) => event.kind === 'phase-start' && event.phase === 'feedback',
-        ),
-      )
-    })
-  } finally {
-    restore()
-    writeFileSync(HANDLER_LABELS, '')
-  }
-})
-
-test('flow handler: PMR-5THZ landing proof failure aborts with a warning BEFORE run-start is journaled (ISC-6)', async () => {
-  const ref = 'PMR-LANDERR'
-  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
-  writeFileSync(HANDLER_WORKTREE, '')
-  // No flow worktree bound: the production closure fails closed
-  // ({ok:false}) — the guard-error leg of the reconciliation.
+  // No flow worktree bound: if any ancestry probe still guarded the start,
+  // the run would abort fail-closed instead of prompting.
   restoreFlowBinding({ ref: null, worktree: null })
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand()
     const notifications: Array<{ message: string; level: string }> = []
     await handler(ref, flowCtx(notifications))
-    assert.equal(sent.length, 0, 'no phase prompt may be sent on abort')
-    const abort = notifications.find(
-      (n) => n.level === 'warning' && n.message.includes('landing'),
-    )
-    assert.ok(abort, 'expected a landing abort warning')
-    assert.match(abort.message, /fail-closed/)
-    assert.match(abort.message, new RegExp(`rerun /flow ${ref}`))
-    assert.ok(
-      !existsSync(journalPath(HANDLER_AGENT_DIR, ref)),
-      'the abort must happen BEFORE the run-start event is journaled',
-    )
-  })
-  writeFileSync(HANDLER_LABELS, '')
-})
-
-test('flow handler: PMR-5THZ personal yolo resume skips the landing gate (starts at feedback, no probe)', async () => {
-  const ref = 'PMR-LANDYOL'
-  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
-  writeFileSync(HANDLER_WORKTREE, '')
-  // No worktree bound: if the gate wrongly applied, the run would abort.
-  restoreFlowBinding({ ref: null, worktree: null })
-  await withHandlerEnv(async () => {
-    const { handler, sent } = captureFlowCommand()
-    const notifications: Array<{ message: string; level: string }> = []
-    await handler(`${ref} --yolo`, flowCtx(notifications))
     assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
     assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: personal\./)
     assert.ok(
       !notifications.some(
         (n) => n.level === 'warning' && n.message.includes('landing'),
       ),
-      'yolo must bypass the landing gate entirely',
+      'no landing reconciliation may warn or abort the start',
     )
     assert.ok(journalEvents(ref).some((event) => event.kind === 'run-start'))
+    await drainUntil(() =>
+      journalEvents(ref).some(
+        (event) => event.kind === 'phase-start' && event.phase === 'feedback',
+      ),
+    )
   })
   writeFileSync(HANDLER_LABELS, '')
-})
-
-test('flow handler: PMR-5THZ work-mode resume with review-passed skips the landing gate (starts at feedback)', async () => {
-  const ref = 'PMR-LANDWRK'
-  const ws = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-handler-work-'))
-  mkdirSync(path.join(ws, '.pi', 'pi-flow'), { recursive: true })
-  // workRoots = the session toplevel the git stub reports, so resolveMode
-  // returns 'work'; runServer stays off so no daemon is spawned by the run.
-  writeFileSync(
-    path.join(ws, '.pi', 'pi-flow', 'config.json'),
-    JSON.stringify({ workRoots: [ws], runServer: { enabled: false } }),
-  )
-  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
-  writeFileSync(HANDLER_WORKTREE, '')
-  // No worktree bound: if the gate wrongly applied, the run would abort.
-  restoreFlowBinding({ ref: null, worktree: null })
-  const exec: FlowExec = async (command, args) => {
-    const argv = args.join(' ')
-    if (command === 'git' && argv === 'rev-parse --show-toplevel') {
-      return { code: 0, stdout: `${ws}\n`, stderr: '' }
-    }
-    if (command === 'acli') {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          fields: {
-            summary: 'Landing gate work-mode skip',
-            issuetype: { name: 'Story' },
-          },
-        }),
-        stderr: '',
-      }
-    }
-    return { code: 0, stdout: '', stderr: '' }
-  }
-  try {
-    await withHandlerEnv(async () => {
-      setAvenSessionCwd(ws)
-      const { handler, sent } = captureFlowCommand(exec)
-      const notifications: Array<{ message: string; level: string }> = []
-      await handler(ref, {
-        cwd: ws,
-        hasUI: true,
-        ui: {
-          notify: (message: string, level: string) =>
-            notifications.push({ message, level }),
-        },
-      })
-      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
-      assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: work\./)
-      assert.ok(
-        !notifications.some(
-          (n) => n.level === 'warning' && n.message.includes('landing'),
-        ),
-        'work mode must bypass the landing gate entirely',
-      )
-      const runStart = journalEvents(ref).find(
-        (event) => event.kind === 'run-start',
-      )
-      assert.equal(runStart?.mode, 'work', 'the pin must exercise work mode')
-    })
-  } finally {
-    writeFileSync(HANDLER_WORKTREE, '')
-    writeFileSync(HANDLER_LABELS, '')
-    rmSync(ws, { recursive: true, force: true })
-  }
 })

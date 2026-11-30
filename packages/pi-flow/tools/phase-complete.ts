@@ -17,12 +17,16 @@
 // shared policy (flow/lifecycle-policy.ts checkCloseout) is consulted AFTER
 // the pure label-order gate and BEFORE any PMR-4S6V receipt, with mode from
 // the run journal (readModeFn → readRunMode, fail-closed null), yolo from
-// the existing isYoloRunFn, and proofs from injected probes (landed = the
-// PMR-5THZ ancestry closure, prEffect = the journaled gh-pr-create
-// tri-state). A refusal is an isError result with mode-appropriate recovery
-// text and journals NO receipt (ISC-A-6). plan/implement/validate skip the
-// block entirely — their fast paths stay byte-identical (ISC-A-1). The
-// full decision contract is docs/piv-flow-lifecycle-matrix.md.
+// the existing isYoloRunFn, and the proof from the injected probe (prEffect
+// = the journaled gh-pr-create tri-state). RE-BASED by PMR-V31Z (rebase
+// resolution, human-approved supersede policy): the landed = PMR-5THZ
+// ancestry closure proof leg is SUPERSEDED — it guarded the deleted local
+// merge-main landing, and personal now delivers via PR, so every mode
+// verifies the journaled gh-pr-create effect (the PR is the close-out
+// evidence). A refusal is an isError result with recovery text and journals
+// NO receipt (ISC-A-6). plan/implement/validate skip the block entirely —
+// their fast paths stay byte-identical (ISC-A-1). The full decision
+// contract is docs/piv-flow-lifecycle-matrix.md.
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -35,7 +39,6 @@ import {
   writeAvenLabel,
 } from '../aven/client.ts'
 import { checkPhaseCompletion } from '../flow/label-gate.ts'
-import type { LandingProof } from '../flow/landing-guard.ts'
 import {
   type CloseoutDecision,
   checkCloseout,
@@ -74,25 +77,19 @@ async function recordPhaseReceipt(
     })
 }
 
-// AIDEV-NOTE: PMR-VE27 — mode-appropriate recovery text for a close-out
-// refusal: personal names the merge-main/flow_land landing recovery, work
-// and personal yolo name the flow_land route=pr effect declaration (the
-// gh-pr-create proof is journaled by that declaration, PMR-VDVJ). The
-// checkCloseout reason stays in the text so the fail-closed leg is
-// identifiable. `unmerged` only arises in personal ordinary (the policy's
-// mode dispatch), so its landing text IS the personal recovery.
+// AIDEV-NOTE: PMR-VE27 — recovery text for a close-out refusal, re-based by
+// PMR-V31Z (rebase supersede): every mode verifies the SAME journaled
+// gh-pr-create effect now (the ancestry/merge-main recovery legs are
+// superseded with the deleted local-merge landing), so the recovery is
+// uniform — declare the effect via flow_land route=pr (personal feedback
+// journals the prUrl there too; PMR-VDVJ). The checkCloseout reason stays
+// in the text so the fail-closed leg is identifiable. mode/yolo stay in
+// the signature for call-site stability with the policy but no longer
+// shape the text.
 function closeoutRefusalText(
   decision: Exclude<CloseoutDecision, { kind: 'verified' }>,
-  mode: WorkMode,
-  yolo: boolean,
   ref: string,
 ): string {
-  if (decision.kind === 'unmerged') {
-    return `flow_phase_complete refused: the flow branch for ${ref} is not merged into the branch checked out in the main checkout — finish the landing first (run flow_land ${ref} for the merge-main route, or merge the flow branch ff-only into the main checkout's branch), then rerun flow_phase_complete for feedback.`
-  }
-  if (mode === 'personal' && !yolo) {
-    return `flow_phase_complete refused: ${decision.reason}. Recovery: finish the landing via flow_land ${ref} (merge-main) or an ff-only merge into the main checkout's branch, then rerun flow_phase_complete for feedback.`
-  }
   return `flow_phase_complete refused: ${decision.reason}. Recovery: run flow_land ${ref} route=pr so the gh-pr-create effect is declared in the run journal (PMR-VDVJ), then rerun flow_phase_complete for feedback.`
 }
 
@@ -133,7 +130,9 @@ export function registerPhaseCompleteTool(
   // index.ts passes the production closures, and an ABSENT probe maps to a
   // null proof, which checkCloseout refuses fail-closed ("dep not wired").
   readModeFn: (ref: string) => Promise<WorkMode | null> = readRunMode,
-  isFlowBranchLandedFn?: (ref: string) => Promise<LandingProof>,
+  // AIDEV-NOTE: PMR-V31Z (rebase supersede) — the isFlowBranchLandedFn
+  // ancestry param PMR-VE27 added here is DELETED with the local-merge
+  // landing it proved; prEffectFn is the only proof probe left.
   prEffectFn?: (ref: string) => Promise<PrEffectProbe>,
 ): void {
   let effectiveReceipts = receipts
@@ -148,14 +147,14 @@ export function registerPhaseCompleteTool(
     name: 'flow_phase_complete',
     label: 'flow phase complete',
     description:
-      "Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for tickets carrying the oneshot label, which complete plan receipt-free. The feedback phase additionally requires close-out evidence before done — ordinary personal runs need the flow branch merged into the main checkout's branch; work and personal-yolo runs need a gh-pr-create effect journaled by flow_land route=pr — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.",
+      "Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for tickets carrying the oneshot label, which complete plan receipt-free. The feedback phase additionally requires close-out evidence before done — every run needs a gh-pr-create effect journaled by flow_land route=pr (personal delivers via PR, PMR-V31Z) — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.",
     promptSnippet:
       'Gated lifecycle-label completion for PIV flow phases (plan/implement/validate/feedback).',
     promptGuidelines: [
       'Call flow_phase_complete to close a flow phase — never run `aven edit <ref> --label <lifecycle>` yourself; that mutation is blocked.',
       'A refusal carries the gate reason (missing prior phase); run the missing phase, do not retry the call.',
       'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt) — call flow_phase_complete right away for oneshots.',
-      "flow_phase_complete(feedback) is close-out gated: ordinary personal mode needs the flow branch merged into the main checkout's branch (finish the landing via flow_land or an ff-only merge, then re-call); work and personal-yolo mode need the gh-pr-create effect declared via `flow_land <ref> route=pr` first, then re-call. The gate re-verifies even when done is already recorded — never bypass it with raw aven commands.",
+      "flow_phase_complete(feedback) is close-out gated: every mode needs the gh-pr-create effect declared via `flow_land <ref> route=pr` first (personal delivers via PR, PMR-V31Z), then re-call. The gate re-verifies even when done is already recorded — never bypass it with raw aven commands.",
     ],
     parameters: Type.Object({
       ref: Type.String({ description: 'Aven ticket ref, e.g. PMR-ABC1' }),
@@ -213,10 +212,6 @@ export function registerPhaseCompleteTool(
           return closeoutRefusalResult(text)
         }
         const yolo = await isYoloRunFn(params.ref)
-        let landed: LandingProof | null = null
-        if (isFlowBranchLandedFn !== undefined) {
-          landed = await isFlowBranchLandedFn(params.ref)
-        }
         let prEffect: PrEffectProbe | null = null
         if (prEffectFn !== undefined) {
           prEffect = await prEffectFn(params.ref)
@@ -224,10 +219,10 @@ export function registerPhaseCompleteTool(
         const closeout = checkCloseout({
           mode,
           yolo,
-          proofs: { landed, prEffect },
+          proofs: { prEffect },
         })
         if (closeout.kind !== 'verified') {
-          const text = closeoutRefusalText(closeout, mode, yolo, params.ref)
+          const text = closeoutRefusalText(closeout, params.ref)
           return closeoutRefusalResult(text)
         }
       }

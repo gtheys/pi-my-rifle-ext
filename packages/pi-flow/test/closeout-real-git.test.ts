@@ -1,28 +1,31 @@
-// AIDEV-NOTE: PMR-VE27 (subtask 4.5) — REAL git on every git leg (same
-// pattern as landing-guard-real-git.test.ts): the close-out invariants are
-// "feedback done follows real landing ancestry (ordinary personal) or the
-// journaled gh-pr-create effect (work + personal yolo)", so the proof must
-// run the actual `git merge-base --is-ancestor` / `git merge --ff-only`
-// semantics over a sandbox main checkout, not boolean stubs. Only the
-// aven-facing deps are fakes (labels are ticket state, not git state — the
-// small makeHarness set copied from test/loop.test.ts and the stateful aven
-// shim copied from test/phase-complete-receipt.test.ts). The run journal is
-// the REAL fs journal under a temp PI_CODING_AGENT_DIR, so the close-out
-// receipts and effect declarations the tool/loop read are the production
-// records. Sandbox + process git-env isolation per test/git-sandbox.ts
-// (PMR-W9TE); node --test gives this file its own process.
+// AIDEV-NOTE: PMR-VE27 (subtask 4.5) — REAL git + the REAL run journal on
+// every close-out leg. RE-BASED by PMR-V31Z (rebase resolution,
+// human-approved supersede policy): the ancestry evidence legs PMR-VE27
+// covered here (real `git merge-base --is-ancestor` / ff-only-merge
+// semantics over a sandbox main checkout) are DELETED with the local-merge
+// landing they proved — the surviving close-out evidence is the journaled
+// gh-pr-create effect for EVERY mode, so the proofs below run the REAL
+// effect journal under a temp PI_CODING_AGENT_DIR (declare → verified;
+// missing → refuse) over a REAL git sandbox worktree (created and removed
+// with process git, PMR-W9TE isolation). Only the aven-facing deps are
+// fakes (labels are ticket state, not git state). node --test gives this
+// file its own process.
 //
-// Covered here (the plan's close-out evidence table, real-git column):
-//   ISC-12  ordinary-personal close-out blocked BEFORE a real ff-only merge
-//           and allowed AFTER — through the tool, the settle, and the
-//           all-labels /flow re-entry;
-//   ISC-14  post-cleanup /flow re-entry still yields the clean no-op via the
-//           journaled flow_phase_complete receipt (journal fallback);
+// Covered here (the plan's close-out evidence table, re-based):
+//   ISC-12  ordinary-personal close-out blocked BEFORE the effect is
+//           journaled and allowed AFTER — through the tool, the settle, and
+//           the all-labels /flow re-entry (the landing-continuation leg the
+//           original narrative exercised is superseded; the refused re-entry
+//           destroys nothing);
+//   ISC-14  post-cleanup /flow re-entry still yields the clean no-op — now
+//           via the journaled gh-pr-create effect (the receipt fallback leg
+//           is superseded);
 //   ISC-13  work and personal-yolo close-out pass on the journaled effect
-//           with NO local-main ancestry requirement (missing / wrong-ref /
-//           stale / unreadable / valid, all on the real journal);
+//           with NO ancestry requirement (missing / wrong-ref / stale /
+//           unreadable / valid, all on the real journal);
 //   ISC-A-5 a PMR-5NZB sanctioned-rebase lineage (HEAD rewritten, lineage
-//           receipt recorded) still closes out with no new review.
+//           receipt recorded) still closes out on the journaled effect with
+//           no new review.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
@@ -37,7 +40,6 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { after } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import type { LandingProof } from '../flow/landing-guard.ts'
 import type { PrEffectProbe } from '../flow/lifecycle-policy.ts'
 import { createFlowLoop, type FlowLoopDeps } from '../flow/loop.ts'
 import flowExtension, { setAvenSessionCwd } from '../index.ts'
@@ -50,21 +52,13 @@ import {
   recordIntegrationReceipt,
   recordRunEvent,
 } from '../run-state.ts'
-import type { Exec } from '../shared/diff-base.ts'
-import {
-  type AncestryResult,
-  currentBranch,
-  refIsAncestor,
-} from '../shared/flow-base.ts'
 import { registerPhaseCompleteTool } from '../tools/phase-complete.ts'
 import type { WorkMode } from '../work-mode.ts'
 import {
-  assertSandboxCwd,
   cleanupSandboxes,
   isolateProcessGitEnv,
   registerSandbox,
   runInSandbox,
-  sandboxEnv,
 } from './git-sandbox.ts'
 
 isolateProcessGitEnv()
@@ -95,11 +89,12 @@ interface CloseoutSandbox {
 }
 
 /**
- * A main checkout plus a REAL linked worktree carrying the flow branch as a
- * child commit of main's HEAD, so `git -C <main> merge --ff-only <branch>`
- * succeeds the moment the close-out gate should let the landing through, and
+ * A main checkout plus a REAL linked worktree carrying the flow branch, so
  * `git -C <main> worktree remove` performs the genuine post-cleanup state
- * for the ISC-14 journal-fallback leg.
+ * for the ISC-14 no-op leg and rev-parse serves realistic head SHAs for the
+ * journaled effect declarations. (PMR-V31Z: the ff-only-merge choreography
+ * the original fixture staged for the ancestry probe is deleted with that
+ * probe.)
  */
 function setupCloseoutSandbox(name: string): CloseoutSandbox {
   const root = registerSandbox(mkdtempSync(path.join(tmpdir(), name)))
@@ -119,51 +114,6 @@ function setupCloseoutSandbox(name: string): CloseoutSandbox {
     'fixture: the flow branch must start unmerged',
   )
   return { root, mainRepo, flowWorktree, flowBranch, flowHead }
-}
-
-/**
- * The REAL production ancestry probe shape (index.ts's probeBranchLanded
- * closure, minus the worktree resolution legs): resolve the branch the main
- * checkout has CHECKED OUT with currentBranch at probe time, then
- * refIsAncestor against THAT branch — real git, sandbox-isolated.
- */
-function realLandingDep(
-  mainRepo: string,
-  flowBranch: string,
-): (ref: string) => Promise<AncestryResult> {
-  const sandboxExec = realGitSandboxExec()
-  return async () => {
-    const target = await currentBranch(sandboxExec, mainRepo)
-    if (!target.ok) {
-      return { ok: false, reason: target.reason }
-    }
-    return refIsAncestor(sandboxExec, mainRepo, flowBranch, target.branch)
-  }
-}
-
-// AIDEV-NOTE: mirrors production pi.exec — REAL exit codes preserved (a
-// fixture convenience that collapses non-zero exits to 1 would make the
-// {ok:false} fail-closed leg unreachable); cwd guarded per PMR-W9TE.
-function realGitSandboxExec(): Exec {
-  return async (cmd, args, options) => {
-    assertSandboxCwd(options?.cwd, `realGitSandboxExec '${cmd}'`)
-    try {
-      const stdout = execFileSync(cmd, args, {
-        cwd: options?.cwd,
-        env: sandboxEnv(),
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-      return { stdout, code: 0 }
-    } catch (e) {
-      const err = e as { stdout?: string; stderr?: string; status?: number }
-      return {
-        stdout: err.stdout ?? '',
-        stderr: err.stderr ?? '',
-        code: err.status ?? 1,
-      }
-    }
-  }
 }
 
 /** The REAL journaled gh-pr-create tri-state (the prLandingEffect shape). */
@@ -489,7 +439,6 @@ type PhaseCompleteExecute = (
 function realPhaseCompleteTool(
   agentDir: string,
   deps: {
-    landed: (ref: string) => Promise<LandingProof>
     prEffect?: (ref: string) => Promise<PrEffectProbe>
   },
 ): PhaseCompleteExecute {
@@ -505,7 +454,6 @@ function realPhaseCompleteTool(
     undefined,
     undefined,
     undefined,
-    deps.landed,
     deps.prEffect,
   )
   if (!execute) throw new Error('flow_phase_complete tool not registered')
@@ -513,36 +461,42 @@ function realPhaseCompleteTool(
 }
 
 // ---------------------------------------------------------------------------
-// ISC-12 + ISC-14: one ordinary-personal narrative across all three seams
+// ---------------------------------------------------------------------------
+// ISC-12 + ISC-14: one ordinary-personal narrative across all three seams.
+// PMR-V31Z re-base: the evidence is the journaled gh-pr-create effect (the
+// ancestry choreography — ff-only merge, un-merge, landing continuation —
+// is deleted with the ancestry probe).
 // ---------------------------------------------------------------------------
 
-test('real git: ordinary-personal close-out blocked before the ff-only merge, allowed after — tool, settle, and all-labels re-entry (ISC-12/ISC-14)', async () => {
-  const { root, mainRepo, flowWorktree, flowBranch, flowHead } =
+test('real git + real journal: ordinary-personal close-out blocked before the effect is journaled, allowed after — tool, settle, and all-labels re-entry (ISC-12/ISC-14, PMR-V31Z evidence)', async () => {
+  const { mainRepo, flowWorktree, flowHead } =
     setupCloseoutSandbox('closeout-personal-')
   const agentDir = mkdtempSync(path.join(tmpdir(), 'closeout-personal-agent-'))
   const wsEnv = personalWorkspace('closeout-personal-ws-')
   await seedRunStart(agentDir, REF, 'personal')
 
-  // Bind the REAL worktree so the probes resolve through the live binding.
+  // Bind the REAL worktree so structural legs resolve through the live
+  // binding.
   const { restoreFlowBinding } = await import('../flow/worktree-context.ts')
   restoreFlowBinding({
     ref: REF,
-    worktree: { ref: REF, path: flowWorktree, branch: flowBranch },
+    worktree: { ref: REF, path: flowWorktree, branch: 'flow-closeout' },
   })
 
   try {
     const tool = realPhaseCompleteTool(agentDir, {
-      landed: realLandingDep(mainRepo, flowBranch),
+      prEffect: realPrEffectDep(agentDir),
     })
     await withCloseoutEnv(agentDir, wsEnv.ws, async () => {
       resetAvenLabels(REVIEW_PASSED_LABELS)
 
-      // --- Seam 1: the TOOL refuses pre-merge (real unmerged ancestry).
+      // --- Seam 1: the TOOL refuses pre-effect (real journal, no
+      // gh-pr-create declaration).
       const refused = await tool('t1', { ref: REF, phase: 'feedback' })
       assert.equal(refused.isError, true)
       assert.match(
         refused.content[0].text,
-        /not merged into the branch checked out in the main checkout/,
+        /no journaled gh-pr-create effect/,
       )
       // No receipt, no done label, nothing destroyed.
       const eventsAfterRefusal = journalEvents(agentDir, REF)
@@ -558,88 +512,9 @@ test('real git: ordinary-personal close-out blocked before the ff-only merge, al
       )
       assert.ok(!avenLabels().includes('done'))
 
-      // --- Seam 3 (pre-merge): the all-labels /flow re-entry takes the
-      // landing-continuation route on REAL unmerged ancestry — validate
-      // prompt with the continuation suffix, no cleanup, no run teardown.
-      resetAvenLabels(DONE_LABELS) // the pre-gate/forged done label
-      const exec: HandlerExec = async (command, args, options) => {
-        const argv = args.join(' ')
-        if (command === 'git' && args[0] === 'merge-base') {
-          const real = await realGitSandboxExec()(command, args, options)
-          return {
-            stdout: real.stdout,
-            stderr: real.stderr ?? '',
-            code: real.code,
-          }
-        }
-        if (
-          command === 'git' &&
-          argv === 'rev-parse --abbrev-ref HEAD' &&
-          options?.cwd === mainRepo
-        ) {
-          const real = await realGitSandboxExec()(command, args, options)
-          return {
-            stdout: real.stdout,
-            stderr: real.stderr ?? '',
-            code: real.code,
-          }
-        }
-        return { code: 0, stdout: `${wsEnv.ws}\n`, stderr: '' }
-      }
-      const { handler, sent } = captureFlowCommand(wsEnv.ws, exec)
-      const notifications: Array<{ message: string; level: string }> = []
-      await handler(REF, handlerCtx(wsEnv.ws, notifications))
-      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
-      assert.match(sent[0], /^Validate phase \(PIV flow\)\. Mode: personal\./)
-      assert.match(sent[0], /LANDING CONTINUATION/)
-      assert.ok(
-        !notifications.some((n) => n.message.includes('Worktree cleanup')),
-        'no terminal cleanup on the continuation leg',
-      )
-      await drainUntil(() =>
-        journalEvents(agentDir, REF).some(
-          (e) => e.kind === 'phase-start' && e.phase === 'validate',
-        ),
-      )
-      assert.ok(
-        !journalEvents(agentDir, REF).some((e) => e.kind === 'worktree-sweep'),
-        'no sweep marker may be journaled on the continuation leg',
-      )
-
-      // --- The landing itself: the ACTUAL ff-only merge.
-      runInSandbox(
-        'git',
-        ['-C', mainRepo, 'merge', '--ff-only', flowBranch],
-        root,
-      )
-      assert.equal(
-        git(mainRepo, 'rev-parse', 'main'),
-        flowHead,
-        'the ff-only merge really landed the flow tip on main',
-      )
-
-      // --- Seam 1 allowed: the tool's already-present path RE-VERIFIES on
-      // real ancestry and now passes — done + the close-out receipt.
-      const ok = await tool('t2', { ref: REF, phase: 'feedback' })
-      assert.equal(ok.isError, undefined)
-      assert.match(ok.content[0].text, /already recorded/)
-      assert.ok(avenLabels().includes('done'))
-      const receipt = await createReceiptJournal(agentDir).find({
-        ref: REF,
-        command: 'flow_phase_complete',
-        target: 'feedback',
-      })
-      assert.ok(receipt, 'the verified close-out journals the receipt')
-
-      // --- Seam 2: the settle on REAL ancestry. The loop enters feedback
-      // while main carries the merge; resetting main back re-creates the
-      // real unmerged state a forged/pre-gate done label would face — the
-      // settle must halt; re-merging lets the same settle advance.
+      // --- Seam 2 (pre-effect): the settle on the REAL journal halts —
+      // the missing effect is not evidence, whatever the labels claim.
       const settleHarness = makeHarness(DONE_LABELS)
-      settleHarness.deps.isFlowBranchLanded = realLandingDep(
-        mainRepo,
-        flowBranch,
-      )
       settleHarness.deps.prEffectFn = realPrEffectDep(agentDir)
       const loop = createFlowLoop(settleHarness.deps)
       await loop.start({
@@ -653,23 +528,12 @@ test('real git: ordinary-personal close-out blocked before the ff-only merge, al
         },
       })
       assert.equal(settleHarness.sent.length, 1)
-
-      // Un-merge (real git): the done label is now a claim without evidence.
-      runInSandbox(
-        'git',
-        ['-C', mainRepo, 'reset', '-q', '--hard', 'HEAD~1'],
-        root,
-      )
-      assert.equal(
-        git(mainRepo, 'rev-parse', 'main'),
-        git(mainRepo, 'merge-base', 'main', flowBranch),
-      )
       await loop.onSettled()
       assert.equal(loop.isActive(), false)
       const halt = settleHarness.events.find(
         (e) => e.kind === 'state-change' && e.state === 'halted',
       )
-      assert.ok(halt, 'the unmerged settle must halt')
+      assert.ok(halt, 'the pre-effect settle must halt')
       if (halt?.kind === 'state-change') {
         assert.equal(halt.reason, 'closeout_check_failed')
       }
@@ -679,12 +543,53 @@ test('real git: ordinary-personal close-out blocked before the ff-only merge, al
         'no phase-complete journaled on the halted settle',
       )
 
-      // Re-land (real git) — the same flow, evidence restored.
-      runInSandbox(
-        'git',
-        ['-C', mainRepo, 'merge', '--ff-only', flowBranch],
-        root,
+      // --- Seam 3 (pre-effect): the all-labels /flow re-entry is REFUSED
+      // — warning + return, nothing destroyed, no cleanup, no run.
+      resetAvenLabels(DONE_LABELS) // the pre-gate/forged done label
+      const { handler, sent } = captureFlowCommand(wsEnv.ws)
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(REF, handlerCtx(wsEnv.ws, notifications))
+      assert.equal(
+        sent.length,
+        0,
+        'no phase prompt on the refused terminal re-entry',
       )
+      assert.ok(
+        notifications.some(
+          (n) =>
+            n.level === 'warning' &&
+            n.message.includes('no journaled gh-pr-create effect'),
+        ),
+        'expected the close-out refusal warning',
+      )
+      assert.ok(
+        !notifications.some((n) => n.message.includes('Worktree cleanup')),
+        'no terminal cleanup on the refused leg',
+      )
+      assert.ok(
+        !journalEvents(agentDir, REF).some((e) => e.kind === 'worktree-sweep'),
+        'no sweep marker may be journaled on the refused leg',
+      )
+
+      // --- The PR delivery itself: the ACTUAL journaled effect
+      // declaration (flow_land route=pr's shape, real fs journal).
+      await declarePrEffect(agentDir, REF, flowHead)
+
+      // --- Seam 1 allowed: the tool's already-present path RE-VERIFIES on
+      // the journaled effect and now passes — done + the close-out receipt.
+      const ok = await tool('t2', { ref: REF, phase: 'feedback' })
+      assert.equal(ok.isError, undefined)
+      assert.match(ok.content[0].text, /already recorded/)
+      assert.ok(avenLabels().includes('done'))
+      const receipt = await createReceiptJournal(agentDir).find({
+        ref: REF,
+        command: 'flow_phase_complete',
+        target: 'feedback',
+      })
+      assert.ok(receipt, 'the verified close-out journals the receipt')
+
+      // --- Seam 2 allowed: a fresh settle with the effect journaled
+      // advances through the unchanged done path.
       const loop2 = createFlowLoop(settleHarness.deps)
       await loop2.start({
         ref: REF,
@@ -701,7 +606,7 @@ test('real git: ordinary-personal close-out blocked before the ff-only merge, al
         settleHarness.notifications.some((n) =>
           n.message.includes('all phases complete'),
         ),
-        'the settle advances once the real ancestry verifies',
+        'the settle advances once the journaled effect verifies',
       )
       assert.equal(
         settleHarness.events.filter((e) => e.kind === 'phase-complete').length,
@@ -709,23 +614,19 @@ test('real git: ordinary-personal close-out blocked before the ff-only merge, al
       )
     })
 
-    // --- Seam 3 (post-cleanup, ISC-14): the worktree is genuinely REMOVED
-    // (real git), no binding, no note — the journaled receipt from the tool
-    // leg above verifies the completed flow: the clean no-op, not a block.
+    // --- Post-cleanup (ISC-14): the worktree is genuinely REMOVED (real
+    // git), no binding, no note — the journaled EFFECT from the delivery
+    // above verifies the completed flow (the receipt fallback leg is
+    // superseded): the clean no-op, not a block.
     runInSandbox(
       'git',
       ['-C', mainRepo, 'worktree', 'remove', flowWorktree],
-      root,
+      mainRepo,
     )
     restoreFlowBinding({ ref: null, worktree: null })
     await withCloseoutEnv(agentDir, wsEnv.ws, async () => {
       resetAvenLabels(DONE_LABELS)
-      const exec: HandlerExec = async () => ({
-        code: 0,
-        stdout: `${wsEnv.ws}\n`,
-        stderr: '',
-      })
-      const { handler, sent } = captureFlowCommand(wsEnv.ws, exec)
+      const { handler, sent } = captureFlowCommand(wsEnv.ws)
       const notifications: Array<{ message: string; level: string }> = []
       await handler(REF, handlerCtx(wsEnv.ws, notifications))
       assert.equal(sent.length, 0)
@@ -749,22 +650,15 @@ test('real git: ordinary-personal close-out blocked before the ff-only merge, al
 })
 
 // ---------------------------------------------------------------------------
-// ISC-13 + ISC-A-7: the work leg — journaled effect only, ancestry ignored
+// ISC-13 + ISC-A-7: the work leg — journaled effect only (PMR-V31Z: there is
+// no ancestry dep anywhere to ignore)
 // ---------------------------------------------------------------------------
 
-test('real git + real journal: work close-out verifies on the journaled gh-pr-create effect with NO local-main ancestry (ISC-13/ISC-A-7)', async () => {
-  const { mainRepo, flowBranch, flowHead } =
-    setupCloseoutSandbox('closeout-work-')
+test('real git + real journal: work close-out verifies on the journaled gh-pr-create effect (ISC-13/ISC-A-7)', async () => {
+  const { mainRepo, flowHead } = setupCloseoutSandbox('closeout-work-')
   const agentDir = mkdtempSync(path.join(tmpdir(), 'closeout-work-agent-'))
-  // The branch stays UNMERGED the whole test — the real ancestry probe would
-  // refuse; the work leg must not care.
-  const landed = realLandingDep(mainRepo, flowBranch)
-  const preMerge = await landed(REF)
-  assert.equal(preMerge.ok, true)
-  assert.equal(preMerge.value, false, 'fixture: the work branch is unmerged')
 
   const tool = realPhaseCompleteTool(agentDir, {
-    landed,
     prEffect: realPrEffectDep(agentDir),
   })
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
@@ -945,20 +839,14 @@ test('real git + real journal: the work settle verifies on the journaled effect 
 
 // ---------------------------------------------------------------------------
 // ISC-13 + ISC-A-7: the personal-yolo leg — journaled effect over the real
-// projection, ancestry ignored
+// projection (PMR-V31Z: there is no ancestry dep anywhere to ignore)
 // ---------------------------------------------------------------------------
 
-test('real git + real journal: personal-yolo close-out verifies on the journaled effect, never ancestry (ISC-13/ISC-A-7)', async () => {
-  const { mainRepo, flowBranch, flowHead } =
-    setupCloseoutSandbox('closeout-yolo-')
+test('real git + real journal: personal-yolo close-out verifies on the journaled effect (ISC-13/ISC-A-7)', async () => {
+  const { mainRepo, flowHead } = setupCloseoutSandbox('closeout-yolo-')
   const agentDir = mkdtempSync(path.join(tmpdir(), 'closeout-yolo-agent-'))
-  const landed = realLandingDep(mainRepo, flowBranch)
-  const preMerge = await landed(REF)
-  assert.equal(preMerge.ok, true)
-  assert.equal(preMerge.value, false, 'fixture: the yolo branch is unmerged')
 
   const tool = realPhaseCompleteTool(agentDir, {
-    landed,
     prEffect: realPrEffectDep(agentDir),
   })
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
@@ -1022,11 +910,14 @@ test('real git + real journal: personal-yolo close-out verifies on the journaled
 })
 
 // ---------------------------------------------------------------------------
-// ISC-A-5: the PMR-5NZB sanctioned-rebase lineage still closes out
+// ISC-A-5: the PMR-5NZB sanctioned-rebase lineage still closes out. Re-based
+// by PMR-V31Z: the evidence is the journaled gh-pr-create effect over the
+// rewritten HEAD — the ancestry leg the original test merged for is gone,
+// the review-freshness pin (zero code_review receipts) stays.
 // ---------------------------------------------------------------------------
 
-test('real git: a sanctioned-rebase lineage (HEAD rewritten, receipt recorded) closes out with no new review (ISC-A-5)', async () => {
-  const { root, mainRepo, flowWorktree, flowBranch } =
+test('real git: a sanctioned-rebase lineage (HEAD rewritten, receipt recorded) closes out on the journaled effect with no new review (ISC-A-5)', async () => {
+  const { mainRepo, flowWorktree, flowBranch } =
     setupCloseoutSandbox('closeout-rebase-')
   const agentDir = mkdtempSync(path.join(tmpdir(), 'closeout-rebase-agent-'))
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
@@ -1047,7 +938,9 @@ test('real git: a sanctioned-rebase lineage (HEAD rewritten, receipt recorded) c
       'fixture: the sanctioned rebase must rewrite the flow HEAD',
     )
     // The lineage receipt flow_land records (PMR-5NZB 2.4) — the strict
-    // gate-blocking shape, journaled through the real writer.
+    // gate-blocking shape, journaled through the real writer. The PR
+    // delivery declares the effect for the REBASED head (what the PR
+    // actually carries after flow_land's rebase flow).
     await recordIntegrationReceipt(agentDir, {
       kind: 'integration-receipt',
       at: new Date().toISOString(),
@@ -1059,22 +952,18 @@ test('real git: a sanctioned-rebase lineage (HEAD rewritten, receipt recorded) c
       suiteOk: true,
       attempt: 1,
     })
-    // Land the REBASED branch (the ff-only merge main's tip consumes).
-    runInSandbox(
-      'git',
-      ['-C', mainRepo, 'merge', '--ff-only', flowBranch],
-      root,
-    )
+    await declarePrEffect(agentDir, REF, rebasedHead)
 
     const tool = realPhaseCompleteTool(agentDir, {
-      landed: realLandingDep(mainRepo, flowBranch),
+      prEffect: realPrEffectDep(agentDir),
     })
     resetAvenLabels(REVIEW_PASSED_LABELS)
     const result = await tool('r1', { ref: REF, phase: 'feedback' })
     assert.equal(result.isError, undefined)
     assert.ok(avenLabels().includes('done'))
-    // The close-out evidence is ancestry only — NO review-freshness gate
-    // fired anywhere: the journal carries zero code_review receipts.
+    // The close-out evidence is the journaled effect only — NO
+    // review-freshness gate fired anywhere: the journal carries zero
+    // code_review receipts.
     assert.equal(
       journalEvents(agentDir, REF).some(
         (e) => e.kind === 'command-receipt' && e.command === 'code_review',

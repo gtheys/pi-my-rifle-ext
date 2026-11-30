@@ -5,7 +5,6 @@
 // (`export type { ... } from './loop-deps.ts'`) so index.ts and every loop
 // test harness keep resolving them from flow/loop.ts unchanged.
 import type { FlowRunEvent } from '../run-state.ts'
-import type { AncestryResult } from '../shared/flow-base.ts'
 import type { FlowEnv } from './attribution.ts'
 import type { PrEffectProbe } from './lifecycle-policy.ts'
 import type { Phase } from './orchestrate.ts'
@@ -86,24 +85,9 @@ export interface FlowLoopDeps {
    */
   removeAvenLabel?(ref: string, label: string): Promise<boolean>
   /**
-   * PMR-5THZ: fresh git ancestry proof for the personal merge-main
-   * validate→feedback gate — resolves {ok:true, value:true} iff the bound
-   * flow branch is an ancestor of the branch the main checkout has checked
-   * out — the merge-main landing target flow_land pins the merge into
-   * (production: currentBranch + refIsAncestor in shared/flow-base.ts over
-   * the ref-matched flow worktree + main checkout, wired in index.ts;
-   * PMR-GX1V replaced the literal-'main' descendant). Optional for type
-   * compatibility only — ABSENT IS
-   * FAIL-CLOSED: like removeAvenLabel (PMR-B033) the proof is load-bearing
-   * (unlike the best-effort avenLabel), so a missing dep halts/aborts with
-   * landing_check_failed instead of letting a stale review-passed label
-   * advance into feedback on an unlanded branch.
-   */
-  isFlowBranchLanded?(ref: string): Promise<AncestryResult>
-  /**
    * AIDEV-NOTE: PMR-VE27 — the journaled gh-pr-create effect probe for the
-   * feedback CLOSE-OUT gate at the settle (the work + personal-yolo
-   * evidence leg; personal ordinary reads the ancestry dep above instead).
+   * feedback CLOSE-OUT gate at the settle (all modes read this leg — PMR-V31Z superseded the ancestry leg:
+   * personal delivers via PR and journals the gh-pr-create effect too).
    * Tri-state per lifecycle-policy.ts's PrEffectProbe: `missing` = a
    * readable run journal with no declaration, `unreadable` = the journal
    * read failed. Production: the prLandingEffect closure in index.ts
@@ -116,6 +100,7 @@ export interface FlowLoopDeps {
    * evidence.
    */
   prEffectFn?(ref: string): Promise<PrEffectProbe>
+
   /** True when the ref is an epic with open children (implement routing guard). */
   epicHasOpenChildren(ref: string): Promise<boolean>
   /** True while this session has an in-flight subagent (mid-phase async wait). */
@@ -240,11 +225,12 @@ export interface FlowStartInput {
    * AIDEV-NOTE: PMR-H0KK — optional suffix appended to the FIRST phase prompt
    * start() sends (the same result.prompt + suffix composition the settle
    * path uses in sendPhasePrompt). Absent → today's behavior: the bare
-   * phase prompt, byte-identical to the pre-PMR-H0KK seeding. The /flow
-   * resume reconciliation sets it to landingContinuationSuffix(ref) when the
-   * landing guard re-enters validate on an unmerged branch, so the agent's
-   * first turn carries the landing-continuation guidance instead of bare
-   * re-validation instructions that could redo an already-passed review.
+   * phase prompt, byte-identical to the pre-PMR-H0KK seeding. PMR-V31Z 2.1
+   * removed the landing guard that used to set it (the /flow resume
+   * reconciliation passed landingContinuationSuffix(ref) here when the gate
+   * re-entered validate on an unmerged branch) — nothing produces a suffix
+   * anymore; this field and flow/loop.ts's seeding remain only until the
+   * landing-continuation cleanup (PMR-V31Z 2.2) deletes them.
    */
   promptSuffix?: string
 }

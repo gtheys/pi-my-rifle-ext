@@ -1,21 +1,20 @@
 // AIDEV-NOTE: PMR-VE27 1.1 — pins the pure lifecycle policy decision matrix
 // (flow/lifecycle-policy.ts) against the checked-in as-designed record
-// (docs/piv-flow-lifecycle-matrix.md). Every mode variant × evidence leg is
-// covered: personal ordinary close-out on fresh git ancestry, work and
-// personal-yolo close-out on the journaled gh-pr-create effect, terminal
-// re-entry (verified → terminal; unmerged → landing continuation; receipt
-// fallback only for the no-binding personal-ordinary leg), the phase-entry
-// adapter (a thin delegate to the PMR-5THZ reconcileStartPhase), and landing
-// route eligibility. Fail-closed is the invariant under test: an absent probe
-// dep (null), an unreadable journal, or a failed git probe NEVER yields
-// verified/terminal — and every refusal carries a non-empty reason
-// (no default-allow anywhere).
+// (docs/piv-flow-lifecycle-matrix.md). RE-BASED by PMR-V31Z (rebase
+// resolution, human-approved supersede policy): the ancestry evidence leg
+// and the receipt-fallback leg are DELETED with the local-merge landing
+// they served — EVERY mode verifies the journaled gh-pr-create effect at
+// close-out, the terminal re-entry maps verified → terminal and refused →
+// abort, and the phase-entry adapter is gone (feedback entry is
+// label-ordered). The landing-route eligibility pins stay until PMR-V31Z
+// 4.1 deletes eligibleLandingRoute with its flow_land consumer.
+// Fail-closed is the invariant under test: an absent probe dep (null) or an
+// unreadable journal NEVER yields verified/terminal — and every refusal
+// carries a non-empty reason (no default-allow anywhere).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { LandingProof } from '../flow/landing-guard.ts'
 import {
   checkCloseout,
-  checkPhaseEntry,
   eligibleLandingRoute,
   type PrEffectProbe,
   reconcileTerminalEntry,
@@ -24,10 +23,6 @@ import {
 
 // --- proof fixtures (dep-injected types; no git in this suite) ---
 
-const MERGED: LandingProof = { ok: true, value: true }
-const UNMERGED: LandingProof = { ok: true, value: false }
-const PROBE_FAILED: LandingProof = { ok: false, reason: 'git died (exit 128)' }
-
 const EFFECT_FOUND: PrEffectProbe = { kind: 'found' }
 const EFFECT_MISSING: PrEffectProbe = { kind: 'missing' }
 const EFFECT_UNREADABLE: PrEffectProbe = {
@@ -35,31 +30,24 @@ const EFFECT_UNREADABLE: PrEffectProbe = {
   reason: 'journal read failed: EACCES',
 }
 
-// --- checkCloseout: personal ordinary (fresh ancestry evidence) ---
+// --- checkCloseout: ONE evidence leg for every mode (PMR-V31Z) — the
+// journaled gh-pr-create effect (personal ordinary included; it delivers
+// via PR and is unmerged by design at close-out).
 
-test('personal ordinary: merged flow branch verifies close-out', () => {
+test('personal ordinary: journaled gh-pr-create effect verifies close-out', () => {
   const decision = checkCloseout({
     mode: 'personal',
     yolo: false,
-    proofs: { landed: MERGED, prEffect: null },
+    proofs: { prEffect: EFFECT_FOUND },
   })
   assert.deepEqual(decision, { kind: 'verified' })
 })
 
-test('personal ordinary: healthy-but-unmerged flow branch is unmerged (landing recovery)', () => {
+test('personal ordinary: missing effect refuses fail-closed', () => {
   const decision = checkCloseout({
     mode: 'personal',
     yolo: false,
-    proofs: { landed: UNMERGED, prEffect: null },
-  })
-  assert.deepEqual(decision, { kind: 'unmerged' })
-})
-
-test('personal ordinary: absent ancestry probe dep refuses fail-closed', () => {
-  const decision = checkCloseout({
-    mode: 'personal',
-    yolo: false,
-    proofs: { landed: null, prEffect: null },
+    proofs: { prEffect: EFFECT_MISSING },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
@@ -68,35 +56,37 @@ test('personal ordinary: absent ancestry probe dep refuses fail-closed', () => {
   )
 })
 
-test('personal ordinary: failed ancestry probe refuses fail-closed carrying the probe reason', () => {
+test('personal ordinary: unreadable journal refuses fail-closed carrying the read reason', () => {
   const decision = checkCloseout({
     mode: 'personal',
     yolo: false,
-    proofs: { landed: PROBE_FAILED, prEffect: null },
+    proofs: { prEffect: EFFECT_UNREADABLE },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
-    decision.kind === 'refuse' && decision.reason.includes('git died'),
-    'refusal must carry the probe failure reason',
+    decision.kind === 'refuse' && decision.reason.includes('EACCES'),
+    'refusal must carry the journal read failure reason',
   )
 })
 
-test('personal ordinary: never consults the PR-effect journal (ancestry decides even with prEffect null)', () => {
+test('personal ordinary: absent prEffect dep refuses fail-closed', () => {
   const decision = checkCloseout({
     mode: 'personal',
     yolo: false,
-    proofs: { landed: MERGED, prEffect: null },
+    proofs: { prEffect: null },
   })
-  assert.deepEqual(decision, { kind: 'verified' })
+  assert.equal(decision.kind, 'refuse')
+  assert.ok(
+    decision.kind === 'refuse' && decision.reason.length > 0,
+    'refusal must carry a reason',
+  )
 })
-
-// --- checkCloseout: personal yolo (journaled effect evidence) ---
 
 test('personal yolo: journaled gh-pr-create effect verifies close-out', () => {
   const decision = checkCloseout({
     mode: 'personal',
     yolo: true,
-    proofs: { landed: null, prEffect: EFFECT_FOUND },
+    proofs: { prEffect: EFFECT_FOUND },
   })
   assert.deepEqual(decision, { kind: 'verified' })
 })
@@ -105,7 +95,7 @@ test('personal yolo: missing effect refuses fail-closed', () => {
   const decision = checkCloseout({
     mode: 'personal',
     yolo: true,
-    proofs: { landed: null, prEffect: EFFECT_MISSING },
+    proofs: { prEffect: EFFECT_MISSING },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
@@ -118,7 +108,7 @@ test('personal yolo: unreadable journal refuses fail-closed carrying the read re
   const decision = checkCloseout({
     mode: 'personal',
     yolo: true,
-    proofs: { landed: null, prEffect: EFFECT_UNREADABLE },
+    proofs: { prEffect: EFFECT_UNREADABLE },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
@@ -131,7 +121,7 @@ test('personal yolo: absent prEffect dep refuses fail-closed', () => {
   const decision = checkCloseout({
     mode: 'personal',
     yolo: true,
-    proofs: { landed: null, prEffect: null },
+    proofs: { prEffect: null },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
@@ -140,22 +130,11 @@ test('personal yolo: absent prEffect dep refuses fail-closed', () => {
   )
 })
 
-test('personal yolo: never consults ancestry (effect evidence decides even with landed null)', () => {
-  const decision = checkCloseout({
-    mode: 'personal',
-    yolo: true,
-    proofs: { landed: null, prEffect: EFFECT_FOUND },
-  })
-  assert.deepEqual(decision, { kind: 'verified' })
-})
-
-// --- checkCloseout: work (journaled effect evidence) ---
-
 test('work: journaled gh-pr-create effect verifies close-out', () => {
   const decision = checkCloseout({
     mode: 'work',
     yolo: false,
-    proofs: { landed: null, prEffect: EFFECT_FOUND },
+    proofs: { prEffect: EFFECT_FOUND },
   })
   assert.deepEqual(decision, { kind: 'verified' })
 })
@@ -164,7 +143,7 @@ test('work: missing effect refuses fail-closed', () => {
   const decision = checkCloseout({
     mode: 'work',
     yolo: false,
-    proofs: { landed: null, prEffect: EFFECT_MISSING },
+    proofs: { prEffect: EFFECT_MISSING },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
@@ -177,7 +156,7 @@ test('work: unreadable journal refuses fail-closed carrying the read reason', ()
   const decision = checkCloseout({
     mode: 'work',
     yolo: false,
-    proofs: { landed: null, prEffect: EFFECT_UNREADABLE },
+    proofs: { prEffect: EFFECT_UNREADABLE },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
@@ -190,7 +169,7 @@ test('work: absent prEffect dep refuses fail-closed', () => {
   const decision = checkCloseout({
     mode: 'work',
     yolo: false,
-    proofs: { landed: null, prEffect: null },
+    proofs: { prEffect: null },
   })
   assert.equal(decision.kind, 'refuse')
   assert.ok(
@@ -199,31 +178,21 @@ test('work: absent prEffect dep refuses fail-closed', () => {
   )
 })
 
-test('work: never consults ancestry (effect evidence decides even with landed null)', () => {
-  const decision = checkCloseout({
-    mode: 'work',
-    yolo: false,
-    proofs: { landed: null, prEffect: EFFECT_FOUND },
-  })
-  assert.deepEqual(decision, { kind: 'verified' })
-})
-
 // --- reconcileTerminalEntry: the done mapping of the /flow all-labels
-// re-entry (PMR-VE27 decision 5/7; the unmerged leg falls through to the
-// PMR-5THZ landing continuation, verified legs keep the terminal treatment).
+// re-entry (PMR-VE27 decision 5/7; re-based by PMR-V31Z: verified →
+// terminal, refused → abort — the landing-continuation and receipt
+// fallback legs are superseded).
 
 function terminalEntry(input: {
   mode: 'work' | 'personal'
   yolo: boolean
-  proofs: { landed: LandingProof | null; prEffect: PrEffectProbe | null }
-  closeoutReceipt: boolean | null
+  proofs: { prEffect: PrEffectProbe | null }
 }): TerminalEntryDecision {
   return reconcileTerminalEntry({
     next: { kind: 'done' },
     mode: input.mode,
     yolo: input.yolo,
     proofs: input.proofs,
-    closeoutReceipt: input.closeoutReceipt,
   })
 }
 
@@ -232,22 +201,9 @@ test('terminal re-entry: verified personal ordinary maps to terminal', () => {
     terminalEntry({
       mode: 'personal',
       yolo: false,
-      proofs: { landed: MERGED, prEffect: null },
-      closeoutReceipt: false,
+      proofs: { prEffect: EFFECT_FOUND },
     }),
     { kind: 'terminal' },
-  )
-})
-
-test('terminal re-entry: unmerged personal ordinary continues the landing (validate re-entry)', () => {
-  assert.deepEqual(
-    terminalEntry({
-      mode: 'personal',
-      yolo: false,
-      proofs: { landed: UNMERGED, prEffect: null },
-      closeoutReceipt: true,
-    }),
-    { kind: 'landing-continuation' },
   )
 })
 
@@ -256,8 +212,7 @@ test('terminal re-entry: work with journaled effect maps to terminal', () => {
     terminalEntry({
       mode: 'work',
       yolo: false,
-      proofs: { landed: null, prEffect: EFFECT_FOUND },
-      closeoutReceipt: false,
+      proofs: { prEffect: EFFECT_FOUND },
     }),
     { kind: 'terminal' },
   )
@@ -268,19 +223,17 @@ test('terminal re-entry: personal yolo with journaled effect maps to terminal', 
     terminalEntry({
       mode: 'personal',
       yolo: true,
-      proofs: { landed: null, prEffect: EFFECT_FOUND },
-      closeoutReceipt: false,
+      proofs: { prEffect: EFFECT_FOUND },
     }),
     { kind: 'terminal' },
   )
 })
 
-test('terminal re-entry: work missing effect aborts (journal evidence is the only work evidence)', () => {
+test('terminal re-entry: work missing effect aborts', () => {
   const decision = terminalEntry({
     mode: 'work',
     yolo: false,
-    proofs: { landed: null, prEffect: EFFECT_MISSING },
-    closeoutReceipt: true,
+    proofs: { prEffect: EFFECT_MISSING },
   })
   assert.equal(decision.kind, 'abort')
   assert.ok(
@@ -289,24 +242,11 @@ test('terminal re-entry: work missing effect aborts (journal evidence is the onl
   )
 })
 
-test('terminal re-entry: no binding + journal receipt maps to terminal (post-cleanup fallback)', () => {
-  assert.deepEqual(
-    terminalEntry({
-      mode: 'personal',
-      yolo: false,
-      proofs: { landed: null, prEffect: null },
-      closeoutReceipt: true,
-    }),
-    { kind: 'terminal' },
-  )
-})
-
-test('terminal re-entry: no binding + no receipt aborts', () => {
+test('terminal re-entry: personal ordinary missing effect aborts (no continuation, PMR-V31Z)', () => {
   const decision = terminalEntry({
     mode: 'personal',
     yolo: false,
-    proofs: { landed: null, prEffect: null },
-    closeoutReceipt: false,
+    proofs: { prEffect: EFFECT_MISSING },
   })
   assert.equal(decision.kind, 'abort')
   assert.ok(
@@ -315,12 +255,11 @@ test('terminal re-entry: no binding + no receipt aborts', () => {
   )
 })
 
-test('terminal re-entry: unreadable receipt journal + no binding aborts fail-closed', () => {
+test('terminal re-entry: no binding + no effect aborts', () => {
   const decision = terminalEntry({
     mode: 'personal',
     yolo: false,
-    proofs: { landed: null, prEffect: null },
-    closeoutReceipt: null,
+    proofs: { prEffect: null },
   })
   assert.equal(decision.kind, 'abort')
   assert.ok(
@@ -329,31 +268,29 @@ test('terminal re-entry: unreadable receipt journal + no binding aborts fail-clo
   )
 })
 
-test('terminal re-entry: failed probe with a resolvable binding aborts even with a receipt (fallback is no-binding only)', () => {
-  const decision = terminalEntry({
-    mode: 'personal',
-    yolo: false,
-    proofs: { landed: PROBE_FAILED, prEffect: null },
-    closeoutReceipt: true,
-  })
-  assert.equal(decision.kind, 'abort')
-  assert.ok(
-    decision.kind === 'abort' && decision.reason.includes('git died'),
-    'abort must carry the probe failure reason',
-  )
-})
-
-test('terminal re-entry: personal yolo missing effect never falls back to the receipt', () => {
+test('terminal re-entry: personal yolo missing effect aborts', () => {
   const decision = terminalEntry({
     mode: 'personal',
     yolo: true,
-    proofs: { landed: null, prEffect: EFFECT_MISSING },
-    closeoutReceipt: true,
+    proofs: { prEffect: EFFECT_MISSING },
   })
   assert.equal(decision.kind, 'abort')
   assert.ok(
     decision.kind === 'abort' && decision.reason.length > 0,
     'abort must carry a reason',
+  )
+})
+
+test('terminal re-entry: unreadable effect journal aborts fail-closed', () => {
+  const decision = terminalEntry({
+    mode: 'personal',
+    yolo: false,
+    proofs: { prEffect: EFFECT_UNREADABLE },
+  })
+  assert.equal(decision.kind, 'abort')
+  assert.ok(
+    decision.kind === 'abort' && decision.reason.includes('EACCES'),
+    'abort must carry the journal read failure reason',
   )
 })
 
@@ -362,8 +299,7 @@ test('terminal re-entry: a non-done mapping aborts as a misuse (this function ow
     next: { kind: 'phase', phase: 'feedback' },
     mode: 'personal',
     yolo: false,
-    proofs: { landed: MERGED, prEffect: null },
-    closeoutReceipt: true,
+    proofs: { prEffect: EFFECT_FOUND },
   })
   assert.equal(decision.kind, 'abort')
   assert.ok(
@@ -372,98 +308,9 @@ test('terminal re-entry: a non-done mapping aborts as a misuse (this function ow
   )
 })
 
-// --- checkPhaseEntry: thin adapter delegating to the PMR-5THZ
-// reconcileStartPhase (entry guard at the common prompt sink, decision 4).
-
-test('phase entry: personal ordinary feedback with merged proof enters feedback', () => {
-  assert.deepEqual(
-    checkPhaseEntry({
-      phase: 'feedback',
-      mode: 'personal',
-      yolo: false,
-      proof: MERGED,
-    }),
-    { kind: 'phase', phase: 'feedback' },
-  )
-})
-
-test('phase entry: personal ordinary feedback with unmerged proof re-enters validate', () => {
-  assert.deepEqual(
-    checkPhaseEntry({
-      phase: 'feedback',
-      mode: 'personal',
-      yolo: false,
-      proof: UNMERGED,
-    }),
-    { kind: 'phase', phase: 'validate' },
-  )
-})
-
-test('phase entry: personal ordinary feedback with failed probe aborts fail-closed', () => {
-  const decision = checkPhaseEntry({
-    phase: 'feedback',
-    mode: 'personal',
-    yolo: false,
-    proof: PROBE_FAILED,
-  })
-  assert.equal(decision.kind, 'abort')
-  assert.ok(
-    decision.kind === 'abort' && decision.reason.length > 0,
-    'abort must carry a reason',
-  )
-})
-
-test('phase entry: personal ordinary feedback with absent proof dep aborts fail-closed', () => {
-  const decision = checkPhaseEntry({
-    phase: 'feedback',
-    mode: 'personal',
-    yolo: false,
-    proof: null,
-  })
-  assert.equal(decision.kind, 'abort')
-  assert.ok(
-    decision.kind === 'abort' && decision.reason.length > 0,
-    'abort must carry a reason',
-  )
-})
-
-test('phase entry: work feedback passes through without a proof', () => {
-  assert.deepEqual(
-    checkPhaseEntry({
-      phase: 'feedback',
-      mode: 'work',
-      yolo: false,
-      proof: null,
-    }),
-    { kind: 'phase', phase: 'feedback' },
-  )
-})
-
-test('phase entry: personal yolo feedback passes through without a proof (pre-landing entry is intentional)', () => {
-  assert.deepEqual(
-    checkPhaseEntry({
-      phase: 'feedback',
-      mode: 'personal',
-      yolo: true,
-      proof: null,
-    }),
-    { kind: 'phase', phase: 'feedback' },
-  )
-})
-
-test('phase entry: personal ordinary validate passes through without a proof (the gate scopes to feedback)', () => {
-  assert.deepEqual(
-    checkPhaseEntry({
-      phase: 'validate',
-      mode: 'personal',
-      yolo: false,
-      proof: null,
-    }),
-    { kind: 'phase', phase: 'validate' },
-  )
-})
-
 // --- eligibleLandingRoute: strict, fail-safe route selection (decision 8).
+// AIDEV-NOTE: PMR-V31Z — KEPT until 4.1 deletes it with the flow_land route
+// parameter; personal ordinary's merge-main route is dead after that.
 
 test('landing route: work is pr', () => {
   assert.equal(eligibleLandingRoute('work', false), 'pr')
@@ -485,21 +332,30 @@ const REFUSAL_LEGS: {
   run: () => { kind: string; reason?: string }
 }[] = [
   {
-    name: 'closeout personal ordinary, probe dep absent',
+    name: 'closeout personal ordinary, effect missing',
     run: () =>
       checkCloseout({
         mode: 'personal',
         yolo: false,
-        proofs: { landed: null, prEffect: null },
+        proofs: { prEffect: EFFECT_MISSING },
       }),
   },
   {
-    name: 'closeout personal ordinary, probe failed',
+    name: 'closeout personal ordinary, journal unreadable',
     run: () =>
       checkCloseout({
         mode: 'personal',
         yolo: false,
-        proofs: { landed: PROBE_FAILED, prEffect: null },
+        proofs: { prEffect: EFFECT_UNREADABLE },
+      }),
+  },
+  {
+    name: 'closeout personal ordinary, effect dep absent',
+    run: () =>
+      checkCloseout({
+        mode: 'personal',
+        yolo: false,
+        proofs: { prEffect: null },
       }),
   },
   {
@@ -508,7 +364,7 @@ const REFUSAL_LEGS: {
       checkCloseout({
         mode: 'personal',
         yolo: true,
-        proofs: { landed: null, prEffect: EFFECT_MISSING },
+        proofs: { prEffect: EFFECT_MISSING },
       }),
   },
   {
@@ -517,7 +373,7 @@ const REFUSAL_LEGS: {
       checkCloseout({
         mode: 'personal',
         yolo: true,
-        proofs: { landed: null, prEffect: EFFECT_UNREADABLE },
+        proofs: { prEffect: EFFECT_UNREADABLE },
       }),
   },
   {
@@ -526,7 +382,7 @@ const REFUSAL_LEGS: {
       checkCloseout({
         mode: 'personal',
         yolo: true,
-        proofs: { landed: null, prEffect: null },
+        proofs: { prEffect: null },
       }),
   },
   {
@@ -535,7 +391,7 @@ const REFUSAL_LEGS: {
       checkCloseout({
         mode: 'work',
         yolo: false,
-        proofs: { landed: null, prEffect: EFFECT_MISSING },
+        proofs: { prEffect: EFFECT_MISSING },
       }),
   },
   {
@@ -544,7 +400,7 @@ const REFUSAL_LEGS: {
       checkCloseout({
         mode: 'work',
         yolo: false,
-        proofs: { landed: null, prEffect: EFFECT_UNREADABLE },
+        proofs: { prEffect: EFFECT_UNREADABLE },
       }),
   },
   {
@@ -553,37 +409,25 @@ const REFUSAL_LEGS: {
       checkCloseout({
         mode: 'work',
         yolo: false,
-        proofs: { landed: null, prEffect: null },
+        proofs: { prEffect: null },
       }),
   },
   {
-    name: 'terminal re-entry personal ordinary, no binding no receipt',
+    name: 'terminal re-entry personal ordinary, effect missing',
     run: () =>
       terminalEntry({
         mode: 'personal',
         yolo: false,
-        proofs: { landed: null, prEffect: null },
-        closeoutReceipt: false,
+        proofs: { prEffect: EFFECT_MISSING },
       }),
   },
   {
-    name: 'terminal re-entry personal ordinary, receipt journal unreadable',
+    name: 'terminal re-entry personal ordinary, effect dep absent',
     run: () =>
       terminalEntry({
         mode: 'personal',
         yolo: false,
-        proofs: { landed: null, prEffect: null },
-        closeoutReceipt: null,
-      }),
-  },
-  {
-    name: 'terminal re-entry personal ordinary, probe failed despite receipt',
-    run: () =>
-      terminalEntry({
-        mode: 'personal',
-        yolo: false,
-        proofs: { landed: PROBE_FAILED, prEffect: null },
-        closeoutReceipt: true,
+        proofs: { prEffect: null },
       }),
   },
   {
@@ -592,8 +436,7 @@ const REFUSAL_LEGS: {
       terminalEntry({
         mode: 'work',
         yolo: false,
-        proofs: { landed: null, prEffect: EFFECT_MISSING },
-        closeoutReceipt: true,
+        proofs: { prEffect: EFFECT_MISSING },
       }),
   },
   {
@@ -602,8 +445,7 @@ const REFUSAL_LEGS: {
       terminalEntry({
         mode: 'personal',
         yolo: true,
-        proofs: { landed: null, prEffect: EFFECT_MISSING },
-        closeoutReceipt: true,
+        proofs: { prEffect: EFFECT_MISSING },
       }),
   },
   {
@@ -613,28 +455,7 @@ const REFUSAL_LEGS: {
         next: { kind: 'phase', phase: 'feedback' },
         mode: 'personal',
         yolo: false,
-        proofs: { landed: MERGED, prEffect: null },
-        closeoutReceipt: true,
-      }),
-  },
-  {
-    name: 'phase entry personal ordinary feedback, probe failed',
-    run: () =>
-      checkPhaseEntry({
-        phase: 'feedback',
-        mode: 'personal',
-        yolo: false,
-        proof: PROBE_FAILED,
-      }),
-  },
-  {
-    name: 'phase entry personal ordinary feedback, proof dep absent',
-    run: () =>
-      checkPhaseEntry({
-        phase: 'feedback',
-        mode: 'personal',
-        yolo: false,
-        proof: null,
+        proofs: { prEffect: EFFECT_FOUND },
       }),
   },
 ]
