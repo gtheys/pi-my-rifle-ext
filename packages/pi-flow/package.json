@@ -197,7 +197,7 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@mariozechner/pi-tui": "npm:@earendil-works/pi-tui@^1.4.0"
+    "@mariozechner/pi-tui": "npm:@earendil-works/pi-tui@^1.7.0"
   },
   "dependencies": {
     "@gtheys/pi-interactive-subagents": "workspace:*"
