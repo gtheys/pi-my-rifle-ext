@@ -172,9 +172,9 @@ export function registerCodeReviewTool(
     name: 'code_review',
     label: 'code review gate',
     description:
-      "Human code-review gate for a flow run: resolves the ref's worktree, opens tuicr (branch-scope diff) in a focused herdr tab for the human, then asks them pass/fail. Pass records the human-review marker (required by flow_land merge-main later); fail records the tuicr findings as an aven note and routes back to /implement.",
+      "Human code-review gate for a flow run: resolves the ref's worktree, opens tuicr (branch-scope diff) in a focused herdr tab for the human, then asks them pass/fail. Pass records the human-review marker on the run journal; fail records the tuicr findings as an aven note and routes back to /implement.",
     promptSnippet:
-      'Human code-review gate — call for the active flow ref before flow_land (personal mode merge-main).',
+      'Human code-review gate — call for the active flow ref during the validate phase.',
     promptGuidelines: [
       'Call code_review with the flow ref when the validate phase reaches the human review gate (step H1).',
       'A failure result names what broke and the manual tuicr command — fix the cause or open it manually, then re-call.',
@@ -246,10 +246,11 @@ export function registerCodeReviewTool(
         // AIDEV-NOTE: PMR-R5VB phase 4 — fail closed. The old agent-attested
         // fallback (re-call with outcome="pass") is gone; a pass recorded
         // here would rest on the agent's word alone. The human records the
-        // verdict durably via the human-only /flow answer command, which
-        // flow_land accepts for merge-main.
+        // verdict durably via the human-only /flow answer command (PMR-V31Z
+        // 4.2 wording sweep: flow_land no longer consumes it — the landing
+        // is the PR gate; phase 7 removes the receipt surface).
         return toolResult(
-          `code_review: ask_user_question is unavailable — recording a pass here would be agent-attested, which is not allowed. The human records the verdict with the human-only command /flow answer ${params.ref} pass (or fail); flow_land accepts that durable answer for merge-main.\ntuicr is open for ${params.ref} in a herdr tab (${worktree.path}, ${worktree.branch || 'branch unverified'}).`,
+          `code_review: ask_user_question is unavailable — recording a pass here would be agent-attested, which is not allowed. The human records the verdict with the human-only command /flow answer ${params.ref} pass (or fail), which stores it durably on the run journal.\ntuicr is open for ${params.ref} in a herdr tab (${worktree.path}, ${worktree.branch || 'branch unverified'}).`,
           { ok: false, reason: 'ask extension unavailable' },
           { isError: true },
         )

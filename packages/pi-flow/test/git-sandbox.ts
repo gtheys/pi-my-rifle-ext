@@ -131,8 +131,10 @@ export function sandboxEnv(): NodeJS.ProcessEnv {
 }
 
 // AIDEV-NOTE: PMR-W9TE round 2 — process-level isolation. Production code
-// under test (tools/land.ts execAsFlowBase / defaultCheckMainAdvancement,
-// config.ts's main-checkout lookup) shells out
+// under test (tools/land.ts defaultResolveHead / defaultSuiteRunner — the
+// surviving no-env-option execFileAsync call sites after 4.2 deleted
+// execAsFlowBase / defaultCheckMainAdvancement, config.ts's main-checkout
+// lookup) shells out
 // through promisified execFile with NO env option, so a fixture-side
 // sandboxEnv() cannot reach those calls: an inherited GIT_DIR still re-points
 // them at the hook's repo. Repro from the review: with GIT_DIR leaked into
