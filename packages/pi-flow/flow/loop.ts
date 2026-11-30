@@ -299,12 +299,19 @@ class FlowLoopImpl implements FlowLoop {
       currentPhase: input.phase,
       awaitingOutcome: false,
       blockerRetries: 0,
+      landingContinuations: 0,
       validateStartedAt: now(),
       promptInput: input.promptInput,
     }
     if (resumed) {
       state.blockerRetries = resume.blockerRetries
       state.validateStartedAt = resume.validateStartedAt
+      // AIDEV-NOTE: PMR-HG75 — restore the landing-continuation budget when
+      // the journal carried one; absent (pre-PMR-HG75 journal) keeps the
+      // fresh zero-default above. Never seed a stale budget into a fresh run.
+      if (resume.landingContinuations !== undefined) {
+        state.landingContinuations = resume.landingContinuations
+      }
     }
     // AIDEV-NOTE: PMR-ZV9Y 2.1 — beginRun seeds the plan.spec-approval
     // pairing flag (overridden ONLY when supplied, so a same-instance

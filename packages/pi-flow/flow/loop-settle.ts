@@ -148,6 +148,19 @@ export class FlowSettleEngine {
     if (isPrePromptSettle(this.promptTurnGeneration, this.deps)) return
     this.runState.awaitingOutcome = false
     const phase = this.runState.currentPhase
+    // AIDEV-NOTE: PMR-HG75 — the landing-continuation budget counts
+    // CONSECUTIVE landing-blocked validate settles. Every settle DEFAULTS to
+    // a reset: the pre-settle count is captured here, the state collapses to
+    // zero, and the ONLY branch that restores + increments it is the
+    // unmerged-branch continuation below. Any other settle outcome — a
+    // successful landing (advance), a halt, an in-flight wait, the blocker
+    // route-back, an approval pause — therefore leaves the budget at zero.
+    // Budget N = MAX_ATTEMPTS (3) consecutive landing-blocked settles, i.e.
+    // MAX_ATTEMPTS - 1 (= 2) continuation re-prompts, mirroring the
+    // blockerRetries route-back budget (implement/retry.ts) so both budget
+    // families share one escalation shape.
+    const prevLandingContinuations = this.runState.landingContinuations
+    this.runState.landingContinuations = 0
     const labels = await this.deps.readLabels(this.runState.ref)
     if (labels === null) {
       await this.host.halt(
@@ -308,8 +321,29 @@ export class FlowSettleEngine {
           return
         }
         if (!proof.value) {
-          const ref = this.runState.ref
-          const text = `validate settled with "${label}" present but the flow branch is not yet an ancestor of main — continuing the landing instead of entering feedback`
+          const state = this.runState
+          // AIDEV-NOTE: PMR-HG75 — BOUNDED continuation, mirroring the
+          // blockerRetries budget shape (check >= MAX_ATTEMPTS - 1 at entry,
+          // halt fail-closed, increment only on the retry): without a budget
+          // a confused agent could loop full model turns indefinitely, and in
+          // the stale-'main' variant the gate is agent-UNRESOLVABLE, so
+          // re-prompting can never converge. The check runs on
+          // prevLandingContinuations (the count BEFORE this settle) so the
+          // halting settle consumes no re-prompt; the increment lands before
+          // the note/prompt so sendPhasePrompt's snapshot journals the
+          // incremented budget (a restart restores it, never the pre-retry
+          // count).
+          if (prevLandingContinuations >= MAX_ATTEMPTS - 1) {
+            await this.host.halt(
+              'validate',
+              `landing continuation budget exhausted after ${prevLandingContinuations} consecutive re-prompts — validate keeps settling with the flow branch not merged into local main and re-prompting cannot fix that (in the stale-main variant no agent action can); finish the landing manually (merge the flow branch into local main, or land via flow_land with route=merge-main) and rerun /flow ${state.ref}`,
+              'landing_continuation_exhausted',
+            )
+            return
+          }
+          state.landingContinuations = prevLandingContinuations + 1
+          const ref = state.ref
+          const text = `validate settled with "${label}" present but the flow branch is not yet an ancestor of main — continuing the landing instead of entering feedback (continuation ${state.landingContinuations}/${MAX_ATTEMPTS - 1})`
           this.deps.journal({ kind: 'note', at: now(), ref, text })
           this.deps.notify(`/flow ${ref}: ${text}`, 'info')
           await this.sendPhasePrompt('validate', landingContinuationSuffix(ref))
@@ -525,6 +559,7 @@ export class FlowSettleEngine {
         phase: this.runState.currentPhase,
         awaitingOutcome: this.runState.awaitingOutcome,
         blockerRetries: this.runState.blockerRetries,
+        landingContinuations: this.runState.landingContinuations,
         validateStartedAt: this.runState.validateStartedAt,
         status,
       },

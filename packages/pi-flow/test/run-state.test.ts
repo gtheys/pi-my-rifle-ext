@@ -831,6 +831,98 @@ test('loop-state: mismatched ref is ignored', () => {
   assert.equal(before.loop, undefined)
 })
 
+// PMR-HG75: the landing-continuation budget rides the loop-state snapshot.
+// Old journals lack the field and must stay guard-valid (back-compat).
+test('loop-state: applyEvent journals landingContinuations on the snapshot', () => {
+  let state = applyEvent(null, loopRun)
+  state = applyEvent(state, {
+    kind: 'loop-state',
+    at: 't1',
+    ref: 'PMR-LOOP',
+    loop: {
+      phase: 'validate',
+      awaitingOutcome: true,
+      blockerRetries: 0,
+      landingContinuations: 2,
+      validateStartedAt: 't1',
+      status: 'running',
+    },
+  })
+  assert.equal(state.loop?.landingContinuations, 2)
+})
+
+test('loop-state: a non-number landingContinuations is ignored (lenient-parse drift protection)', () => {
+  let state = applyEvent(null, loopRun)
+  state = applyEvent(state, {
+    kind: 'loop-state',
+    at: 't1',
+    ref: 'PMR-LOOP',
+    loop: {
+      phase: 'validate',
+      awaitingOutcome: true,
+      blockerRetries: 0,
+      landingContinuations: 'many' as unknown as number,
+      validateStartedAt: 't1',
+      status: 'running',
+    },
+  })
+  // The drifted event must not project (the guard would reject the state and
+  // the daemon would rewrite identical bytes forever — the hot-loop
+  // invariant), so the loop snapshot stays absent.
+  assert.equal(state.loop, undefined)
+})
+
+test('isFlowRunState: loop without landingContinuations stays valid; non-number rejected', () => {
+  const legacy = {
+    schema: 'gtheys.pi-flow.run.v1',
+    ref: 'PMR-1',
+    mode: 'work',
+    startedAt: 't0',
+    updatedAt: 't0',
+    completedPhases: [],
+    currentPhase: null,
+    notes: [],
+  }
+  assert.ok(
+    isFlowRunState({
+      ...legacy,
+      loop: {
+        phase: 'validate',
+        awaitingOutcome: true,
+        blockerRetries: 0,
+        validateStartedAt: 't1',
+        status: 'running',
+      },
+    }),
+  )
+  assert.ok(
+    isFlowRunState({
+      ...legacy,
+      loop: {
+        phase: 'validate',
+        awaitingOutcome: true,
+        blockerRetries: 0,
+        landingContinuations: 1,
+        validateStartedAt: 't1',
+        status: 'running',
+      },
+    }),
+  )
+  assert.ok(
+    !isFlowRunState({
+      ...legacy,
+      loop: {
+        phase: 'validate',
+        awaitingOutcome: true,
+        blockerRetries: 0,
+        landingContinuations: 'many',
+        validateStartedAt: 't1',
+        status: 'running',
+      },
+    }),
+  )
+})
+
 test('run-input / loop-state: old journals without them still project', () => {
   const state = projectRunState([inputRun])
   assert.ok(state)

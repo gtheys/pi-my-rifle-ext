@@ -53,7 +53,10 @@ export type FlowState =
  * `landing_check_failed` was added by PMR-5THZ (the personal merge-main
  * landing gate at the validate settle could not prove ancestry of the flow
  * branch in local main — dep absent or the git probe failed — so the run
- * halts fail-closed instead of entering feedback on an unlanded branch).
+ * halts fail-closed instead of entering feedback on an unlanded branch);
+ * `landing_continuation_exhausted` was added by PMR-HG75 (the unmerged-branch
+ * landing-continuation re-send hit its consecutive-attempt budget — the run
+ * halts instead of re-prompting full model turns forever).
  */
 export type FlowReason =
   | 'spec_approval_pending'
@@ -70,6 +73,7 @@ export type FlowReason =
   | 'prompt_send_failed'
   | 'aven_read_failed'
   | 'landing_check_failed'
+  | 'landing_continuation_exhausted'
 
 /** Who can unblock a wait: the operator (human) or the machine itself. */
 export type WaitKind = 'human' | 'machine'
@@ -100,6 +104,7 @@ export const FLOW_REASONS: readonly FlowReason[] = [
   'prompt_send_failed',
   'aven_read_failed',
   'landing_check_failed',
+  'landing_continuation_exhausted',
 ]
 
 /**
@@ -143,6 +148,12 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   // interactive to answer; recovery is fixing git/the bound flow worktree
   // and rerunning /flow <ref>.
   landing_check_failed: 'machine',
+  // AIDEV-NOTE: PMR-HG75 — machine wait: the landing-continuation budget
+  // (MAX_ATTEMPTS - 1 consecutive re-prompts) is exhausted with the flow
+  // branch still unmerged. Nothing interactive to answer; recovery is
+  // finishing the landing manually (merge the branch / flow_land) and
+  // rerunning /flow <ref>.
+  landing_continuation_exhausted: 'machine',
 }
 
 /**

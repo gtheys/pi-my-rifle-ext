@@ -195,6 +195,7 @@ test('start: journals a loop-state snapshot (running, awaitingOutcome=false)', a
     phase: 'plan',
     awaitingOutcome: false,
     blockerRetries: 0,
+    landingContinuations: 0,
     validateStartedAt: first.loop.validateStartedAt,
     status: 'running',
   })
@@ -665,6 +666,166 @@ test('personal: unmerged branch at validate settle re-sends the landing continua
     (e) => e.kind === 'phase-complete' && e.phase === 'validate',
   )
   assert.equal(advanced.length, 1)
+  assert.equal(loop.isActive(), true)
+})
+
+// AIDEV-NOTE: PMR-HG75 — the landing-continuation budget matrix. The
+// unmerged-branch continuation re-send used to be UNBOUNDED: every
+// landing-blocked validate settle re-sent the continuation prompt, so a
+// confused agent could loop full model turns forever (and in the
+// stale-'main' variant the gate is agent-unresolvable, so re-prompting can
+// never converge). N = MAX_ATTEMPTS (3) consecutive landing-blocked
+// settles: the first N-1 keep re-prompting (each journals the incremented
+// counter like blockerRetries), the Nth halts with an actionable
+// landing_continuation_exhausted reason. The counter resets on ANY
+// non-landing-blocked settle outcome (advance, wait, route-back, pause,
+// halt) and is journaled via snapshot + restored on resume exactly like
+// blockerRetries.
+test('personal: N-1 consecutive landing-blocked settles keep re-prompting (PMR-HG75)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled() // blocked 1 -> continuation 1/2
+  await loop.onSettled() // blocked 2 -> continuation 2/2
+  assert.equal(h.sent.length, 3, 'initial prompt + 2 continuation re-prompts')
+  assert.match(h.sent[1], /LANDING CONTINUATION/)
+  assert.match(h.sent[2], /LANDING CONTINUATION/)
+  assert.equal(loop.isActive(), true)
+  // The continuation wording is visible to the human via notify (and the
+  // journal note event) — the continuation path writes no aven note.
+  const contNotes = h.notifications.filter((n) =>
+    /continuing the landing/.test(n.message),
+  )
+  assert.equal(contNotes.length, 2)
+  assert.match(contNotes[0].message, /continuation 1\/2/)
+  assert.match(contNotes[1].message, /continuation 2\/2/)
+  // The incremented counter is journaled per re-prompt (snapshot, like
+  // blockerRetries) so a restart restores the incremented budget. Start
+  // journals two snapshots (pre-prompt + post-prompt); each continuation
+  // journals one.
+  const journaled = h.events
+    .filter((e) => e.kind === 'loop-state')
+    .map((e) => (e.kind === 'loop-state' ? e.loop.landingContinuations : null))
+  assert.deepEqual(journaled, [0, 0, 1, 2])
+})
+
+test('personal: the Nth consecutive landing-blocked settle halts with an actionable reason (PMR-HG75)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false
+  h.deps.journalV2 = (event) => {
+    h.events.push(event)
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled() // continuation 1
+  await loop.onSettled() // continuation 2
+  await loop.onSettled() // blocked 3 -> budget exhausted, NO third re-prompt
+  assert.equal(h.sent.length, 3, 'the halting settle re-sends nothing')
+  assert.equal(loop.isActive(), false)
+  const haltNote = h.notes.at(-1)?.text ?? ''
+  assert.match(
+    haltNote,
+    /flow halted at validate: landing continuation budget exhausted/,
+  )
+  assert.match(haltNote, /rerun \/flow TP-1/)
+  const last = h.events.filter((e) => e.kind === 'loop-state').at(-1)
+  assert.equal(last?.kind, 'loop-state')
+  if (last?.kind === 'loop-state') {
+    assert.equal(last.loop.status, 'halted')
+    assert.equal(last.loop.landingContinuations, 0)
+  }
+  assert.ok(
+    h.events.some(
+      (e) =>
+        e.kind === 'state-change' &&
+        e.state === 'halted' &&
+        e.reason === 'landing_continuation_exhausted',
+    ),
+    'the halt carries the landing_continuation_exhausted v2 reason',
+  )
+})
+
+test('personal: a successful landing resets the continuation budget (journal proof, PMR-HG75)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled() // blocked -> continuation 1
+  await loop.onSettled() // blocked -> continuation 2
+  h.landed = true
+  await loop.onSettled() // landing proven -> advance into feedback
+  assert.match(h.sent.at(-1) ?? '', /Feedback phase/)
+  assert.equal(loop.isActive(), true)
+  // The advance snapshot journals the reset counter (any non-landing-blocked
+  // outcome collapses the budget to zero).
+  const advance = h.events.at(-1)
+  assert.equal(advance?.kind, 'loop-state')
+  if (advance?.kind === 'loop-state') {
+    assert.equal(advance.loop.status, 'running')
+    assert.equal(advance.loop.landingContinuations, 0)
+  }
+})
+
+test('personal: any other settle outcome resets the budget — a blocked settle after an in-flight wait re-prompts instead of halting (PMR-HG75)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled() // blocked -> continuation 1
+  await loop.onSettled() // blocked -> continuation 2 (budget now full)
+  h.inFlight = true
+  await loop.onSettled() // in-flight wait: NOT a landing-blocked outcome -> reset
+  h.inFlight = false
+  await loop.onSettled() // blocked again — must RE-PROMPT (budget restarted), not halt
+  assert.equal(h.sent.length, 4, 'the post-wait blocked settle re-prompts')
+  assert.match(h.sent[3], /LANDING CONTINUATION/)
+  assert.equal(loop.isActive(), true)
+})
+
+test('resume restores the landing-continuation counter: exhausted seed halts instead of re-prompting (PMR-HG75)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ...startInput(),
+    phase: 'validate',
+    resume: {
+      blockerRetries: 0,
+      validateStartedAt: new Date().toISOString(),
+      landingContinuations: 2,
+    },
+  })
+  await loop.onSettled() // blocked with an exhausted seeded budget -> halt
+  assert.equal(h.sent.length, 1, 'no continuation re-prompt after resume')
+  assert.equal(loop.isActive(), false)
+  assert.match(
+    h.notes.at(-1)?.text ?? '',
+    /landing continuation budget exhausted/,
+  )
+})
+
+test('resume restores the landing-continuation counter exactly: mid-budget seed continues counting (PMR-HG75)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = false
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ...startInput(),
+    phase: 'validate',
+    resume: {
+      blockerRetries: 0,
+      validateStartedAt: new Date().toISOString(),
+      landingContinuations: 1,
+    },
+  })
+  await loop.onSettled() // blocked -> continuation 2/2 (counter restored to 1, then incremented)
+  assert.equal(h.sent.length, 2, 'one continuation re-prompt after resume')
+  assert.match(h.sent[1], /LANDING CONTINUATION/)
+  assert.match(h.notifications.at(-1)?.message ?? '', /continuation 2\/2/)
+  const snapshots = h.events.filter(
+    (e) => e.kind === 'loop-state' && e.loop.landingContinuations === 2,
+  )
+  assert.equal(snapshots.length >= 1, true)
   assert.equal(loop.isActive(), true)
 })
 

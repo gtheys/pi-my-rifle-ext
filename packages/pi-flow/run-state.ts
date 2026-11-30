@@ -526,6 +526,14 @@ export interface LoopStateRecord {
   phase: FlowPhase
   awaitingOutcome: boolean
   blockerRetries: number
+  /**
+   * AIDEV-NOTE: PMR-HG75 — consecutive landing-blocked validate settles
+   * (budget = MAX_ATTEMPTS - 1, mirrors blockerRetries). The writer
+   * (loop-settle.ts snapshot) always sets it; OPTIONAL so pre-PMR-HG75
+   * journals and projections stay valid, and so the resume seed and the
+   * projection guard can distinguish "absent (old journal)" from 0.
+   */
+  landingContinuations?: number
   validateStartedAt: string
   status: LoopRunStatus
 }
@@ -844,6 +852,15 @@ export function applyEvent(
       // phase events above (see the applyEvent AIDEV-NOTE).
       if (!PHASES.includes(event.loop.phase)) return state
       if (!LOOP_STATUSES.includes(event.loop.status)) return state
+      // AIDEV-NOTE: PMR-HG75 — landingContinuations lands in the projection
+      // verbatim (loop: event.loop), so a leniently parsed non-number value
+      // must be dropped here or the guard would reject the projection and
+      // the daemon would loop-rewrite identical bytes (the hot-loop
+      // invariant). Mirrors the run-input yolo check above.
+      const contOk =
+        event.loop.landingContinuations === undefined ||
+        typeof event.loop.landingContinuations === 'number'
+      if (!contOk) return state
       return {
         ...state,
         loop: event.loop,
@@ -1162,6 +1179,11 @@ export function isFlowRunState(value: unknown): value is FlowRunState {
       PHASES.includes(loop.phase as FlowPhase) &&
       typeof loop.awaitingOutcome === 'boolean' &&
       typeof loop.blockerRetries === 'number' &&
+      // AIDEV-NOTE: PMR-HG75 — optional so pre-PMR-HG75 journals (loop-state
+      // events without the field) still project; present-but-non-number is a
+      // lenient-parse drift the guard must reject.
+      (loop.landingContinuations === undefined ||
+        typeof loop.landingContinuations === 'number') &&
       typeof loop.validateStartedAt === 'string' &&
       LOOP_STATUSES.includes(loop.status as LoopRunStatus)
     if (!loopOk) return false
