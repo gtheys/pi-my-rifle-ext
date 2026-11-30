@@ -1830,6 +1830,78 @@ test('cleanupFlowWorktree: byte-identical .pi/plans residue is auto-removed and 
   )
 })
 
+// AIDEV-NOTE: PMR-D1AV — classification stays early and read-only, but a
+// matched agent must defer before residue unlink or its re-status. Cover both
+// a recognized working state and an unrecognized (unknown-means-live) state.
+test('cleanupFlowWorktree: live or unknown agent preserves byte-identical residue and skips re-status', async (t) => {
+  for (const agentStatus of ['working', 'mysterious-zombie']) {
+    await t.test(`agent_status=${agentStatus}`, async () => {
+      const mainPath = mkTmpDir('pi-flow-residue-agent-main-')
+      const wtPath = mkTmpDir('pi-flow-residue-agent-wt-')
+      const rel = '.pi/plans/feat-x/plan.md'
+      const planBytes = '# Plan\n\nresidue mirror bytes\n'
+      mkdirSync(path.join(mainPath, '.pi/plans/feat-x'), { recursive: true })
+      mkdirSync(path.join(wtPath, '.pi/plans/feat-x'), { recursive: true })
+      writeFileSync(path.join(mainPath, rel), planBytes)
+      writeFileSync(path.join(wtPath, rel), planBytes)
+
+      const { exec, herdrCalls } = makeCleanupExec({
+        wtPath,
+        mainPath,
+        residueRelpaths: [rel],
+        agents: [
+          {
+            agent: 'pi-worker',
+            agent_status: agentStatus,
+            workspace_id: CLEANUP_WORKSPACE_ID,
+            cwd: wtPath,
+          },
+        ],
+      })
+      let statusCalls = 0
+      const recordingExec = async (
+        command: string,
+        args: string[],
+        options?: { cwd?: string },
+      ) => {
+        if (command === 'git' && args[0] === 'status') {
+          statusCalls += 1
+        }
+        return exec(command, args, options)
+      }
+      const effects = makeFakeEffects(true)
+      const input = makeCleanupInput('personal', {
+        worktree: { ref: 'PMR-CLN', path: wtPath, branch: CLEANUP_BRANCH },
+      })
+      const summary = await cleanupFlowWorktree(
+        { exec: recordingExec } as unknown as ExtensionAPI,
+        effects,
+        input,
+      )
+
+      assert.equal(summary.action, 'deferred')
+      assert.match(summary.reason, /in-flight/)
+      assert.match(summary.reason, new RegExp(`state: ${agentStatus}`))
+      assert.equal(statusCalls, 1, 'only the initial read-only status runs')
+      assert.equal(
+        readFileSync(path.join(wtPath, rel), 'utf8'),
+        planBytes,
+        'worktree residue survives byte-for-byte',
+      )
+      assert.equal(
+        readFileSync(path.join(mainPath, rel), 'utf8'),
+        planBytes,
+        'main checkout mirror survives byte-for-byte',
+      )
+      assert.equal(
+        herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
+        false,
+      )
+      assert.equal(effects.declarations.length, 0)
+    })
+  }
+})
+
 // AIDEV-NOTE: PMR-PB3Z (1.2) + PMR-YBQ6 — the residue matrix below proves
 // both halves of the classification: ANY untracked `.pi/plans/` content
 // (byte-identical twin, changed bytes, or no twin at all — plans are
@@ -2019,7 +2091,11 @@ test('cleanupFlowWorktree: residue removal failure defers fail-closed with files
   assert.equal(summary.action, 'deferred')
   assert.match(summary.reason, /dirty/)
   assert.match(summary.reason, /residue removal incomplete/)
-  assert.equal(agentListCalls.length, 0, 'defer happens before agent probe')
+  assert.equal(
+    agentListCalls.length,
+    1,
+    'agent guard runs before residue deletion',
+  )
   assert.equal(
     herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
     false,

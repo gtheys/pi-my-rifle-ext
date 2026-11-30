@@ -379,6 +379,69 @@ test('cleanupOrphanedWorktree: byte-identical .pi/plans residue is removed and t
   })
 })
 
+// AIDEV-NOTE: PMR-D1AV — orphan classification also stays read-only and
+// early; any matched agent defers before residue unlink or its re-status.
+test('cleanupOrphanedWorktree: live or unknown agent preserves byte-identical residue and skips re-status', async (t) => {
+  for (const agentStatus of ['working', 'mysterious-zombie']) {
+    await t.test(`agent_status=${agentStatus}`, async () => {
+      await withPaneId(undefined, async () => {
+        const fixture = makeOrphanFixture('pi-flow-orphan-res-agent-')
+        const rel = '.pi/plans/feat-x/plan.md'
+        const planBytes = '# Plan\n\nresidue mirror bytes\n'
+        mkdirSync(path.join(fixture.repo, '.pi/plans/feat-x'), {
+          recursive: true,
+        })
+        mkdirSync(path.join(fixture.wtPath, '.pi/plans/feat-x'), {
+          recursive: true,
+        })
+        writeFileSync(path.join(fixture.repo, rel), planBytes)
+        writeFileSync(path.join(fixture.wtPath, rel), planBytes)
+
+        const { exec, executed } = makeOrphanExec({
+          agents: [
+            {
+              agent: 'pi-worker',
+              agent_status: agentStatus,
+              cwd: path.join(fixture.wtPath, 'sub'),
+              pane_id: 'other-pane',
+            },
+          ],
+        })
+        const effects = makeFakeEffects(true)
+        const summary = await cleanupOrphanedWorktree(
+          { exec } as unknown as ExtensionAPI,
+          effects,
+          makeInput(fixture),
+        )
+
+        assert.equal(summary.action, 'deferred')
+        assert.match(summary.reason, /in-flight/)
+        assert.match(summary.reason, new RegExp(`state: ${agentStatus}`))
+        assert.equal(
+          executed.filter((c) => c === 'git status --porcelain -uall').length,
+          1,
+          'only the initial read-only status runs',
+        )
+        assert.equal(
+          readFileSync(path.join(fixture.wtPath, rel), 'utf8'),
+          planBytes,
+          'worktree residue survives byte-for-byte',
+        )
+        assert.equal(
+          readFileSync(path.join(fixture.repo, rel), 'utf8'),
+          planBytes,
+          'main checkout mirror survives byte-for-byte',
+        )
+        assert.ok(
+          executed.every((c) => !c.startsWith('git worktree remove')),
+          'no orphan removal while an agent may be in-flight',
+        )
+        assert.equal(effects.declarations.length, 0)
+      })
+    })
+  }
+})
+
 test('cleanupOrphanedWorktree: changed residue is discarded and orphan cleanup proceeds (PMR-YBQ6)', async () => {
   await withPaneId(undefined, async () => {
     const fixture = makeOrphanFixture('pi-flow-orphan-chg-')

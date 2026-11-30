@@ -18,10 +18,11 @@
  *   line — no herdr record exists to inspect, so every deferred/kept-all
  *   reason must name the exact blocker AND a manual recovery action.
  *
- * Guard order mirrors cleanupFlowWorktree: branch capture → residue
+ * Guard order mirrors cleanupFlowWorktree: branch capture → read-only residue
  * classification (1.1/1.2, including the wt≠main invariant) → agent guard →
- * merged proof (decideAutoBranchDelete) → declared removal → branch
- * decision, best-effort prune + clearFlowBase → annotation. The engine
+ * residue unlink + re-status → merged proof (decideAutoBranchDelete) →
+ * declared removal → branch decision, best-effort prune + clearFlowBase →
+ * annotation. The engine
  * NEVER throws, NEVER passes --force, and has no rm -rf / git clean
  * fallback. Failures before removal keep the worktree; residue removal is
  * always followed by a fail-closed status check before removal can proceed.
@@ -185,6 +186,7 @@ export async function cleanupOrphanedWorktree(
     }
     // Resolve main only for dirty worktrees and reuse it for merged proof.
     let resolvedMain: string | undefined
+    let residueFiles: string[] = []
     if (status.stdout.trim() !== '') {
       try {
         resolvedMain = await mainCheckout(pi, input.cwd)
@@ -206,21 +208,7 @@ export async function cleanupOrphanedWorktree(
         )
       }
       if (classification.kind === 'generated-residue') {
-        // Removal is bounded to the proven files; the re-status below is the
-        // fail-closed decision — an fs error that leaves the tree dirty (or
-        // an unverifiable re-status) defers instead of proceeding.
-        removeGeneratedResidue(classification.files, wtPath)
-        const recheck = await pi.exec(
-          'git',
-          ['status', '--porcelain', '-uall'],
-          { cwd: wtPath },
-        )
-        if (recheck.code !== 0 || recheck.stdout.trim() !== '') {
-          return annotateOutcome(
-            'deferred',
-            `orphan worktree ${wtPath} is dirty (residue removal incomplete) — remove the remaining files under .pi/plans manually; the next sweep retries automatically`,
-          )
-        }
+        residueFiles = classification.files
       }
     }
 
@@ -256,6 +244,22 @@ export async function cleanupOrphanedWorktree(
         'deferred',
         `agent '${liveAgent.name}' (state: ${agentState}) may still be in-flight in ${wtPath} — wait for it to finish or close its pane; the next sweep retries automatically`,
       )
+    }
+
+    // AIDEV-NOTE: PMR-D1AV — classification above is early and read-only;
+    // destructive unlink + its fail-closed re-status happen ONLY after the
+    // agent guard passes, so live/unknown agents keep every plan file.
+    if (residueFiles.length > 0) {
+      removeGeneratedResidue(residueFiles, wtPath)
+      const recheck = await pi.exec('git', ['status', '--porcelain', '-uall'], {
+        cwd: wtPath,
+      })
+      if (recheck.code !== 0 || recheck.stdout.trim() !== '') {
+        return annotateOutcome(
+          'deferred',
+          `orphan worktree ${wtPath} is dirty (residue removal incomplete) — remove the remaining files under .pi/plans manually; the next sweep retries automatically`,
+        )
+      }
     }
 
     // Personal mode proves ancestry locally; work mode uses PR state.

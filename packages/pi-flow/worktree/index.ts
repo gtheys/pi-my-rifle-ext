@@ -890,6 +890,7 @@ export async function cleanupFlowWorktree(
     // Resolved lazily when the worktree is dirty; reused by Step 4 so a
     // residue-classifying cleanup never resolves the main checkout twice.
     let resolvedMain: string | undefined
+    let residueFiles: string[] = []
     if (status.stdout.trim() !== '') {
       try {
         resolvedMain = await mainCheckout(pi, input.cwd)
@@ -913,22 +914,7 @@ export async function cleanupFlowWorktree(
         )
       }
       if (classification.kind === 'generated-residue') {
-        // Removal is bounded to the proven files; the re-status below is the
-        // fail-closed decision — an fs error that leaves the tree dirty (or
-        // an unverifiable re-status) defers instead of proceeding.
-        removeGeneratedResidue(classification.files, wtPath)
-        const recheck = await pi.exec(
-          'git',
-          ['status', '--porcelain', '-uall'],
-          { cwd: wtPath },
-        )
-        if (recheck.code !== 0 || recheck.stdout.trim() !== '') {
-          return annotateOutcome(
-            'deferred',
-            `worktree ${wtPath} is dirty (residue removal incomplete) — remove the remaining files under .pi/plans manually; the next sweep retries automatically`,
-            wtPath,
-          )
-        }
+        residueFiles = classification.files
       }
     }
 
@@ -988,6 +974,23 @@ export async function cleanupFlowWorktree(
         `agent '${agent.name}' (state: ${agentState}) may still be in-flight in ${wtPath} — wait for it to finish or close its pane; the next sweep retries automatically`,
         wtPath,
       )
+    }
+
+    // AIDEV-NOTE: PMR-D1AV — classification above is early and read-only;
+    // destructive unlink + its fail-closed re-status happen ONLY after the
+    // agent guard passes, so live/unknown agents keep every plan file.
+    if (residueFiles.length > 0) {
+      removeGeneratedResidue(residueFiles, wtPath)
+      const recheck = await pi.exec('git', ['status', '--porcelain', '-uall'], {
+        cwd: wtPath,
+      })
+      if (recheck.code !== 0 || recheck.stdout.trim() !== '') {
+        return annotateOutcome(
+          'deferred',
+          `worktree ${wtPath} is dirty (residue removal incomplete) — remove the remaining files under .pi/plans manually; the next sweep retries automatically`,
+          wtPath,
+        )
+      }
     }
 
     let main: string
