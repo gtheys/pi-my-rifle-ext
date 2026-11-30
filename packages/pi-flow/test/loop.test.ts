@@ -646,7 +646,10 @@ test('personal: unmerged branch at validate settle re-sends the landing continua
   // finish the landing, do NOT redo review, do NOT re-call the gate.
   assert.match(h.sent[1], /Validate phase/)
   assert.match(h.sent[1], /LANDING CONTINUATION/)
-  assert.match(h.sent[1], /NOT yet an ancestor of local main/)
+  assert.match(
+    h.sent[1],
+    /NOT yet an ancestor of the main checkout's checked-out branch/,
+  )
   assert.match(h.sent[1], /flow_land with route=merge-main/)
   assert.match(h.sent[1], /do NOT redo review/)
   assert.match(h.sent[1], /Do NOT call flow_phase_complete again/)
@@ -672,9 +675,9 @@ test('personal: unmerged branch at validate settle re-sends the landing continua
 // AIDEV-NOTE: PMR-HG75 — the landing-continuation budget matrix. The
 // unmerged-branch continuation re-send used to be UNBOUNDED: every
 // landing-blocked validate settle re-sent the continuation prompt, so a
-// confused agent could loop full model turns forever (and in the
-// stale-'main' variant the gate is agent-unresolvable, so re-prompting can
-// never converge). N = MAX_ATTEMPTS (3) consecutive landing-blocked
+// confused agent could loop full model turns forever (and a landing that
+// re-prompting cannot converge must halt, never loop). N = MAX_ATTEMPTS (3)
+// consecutive landing-blocked
 // settles: the first N-1 keep re-prompting (each journals the incremented
 // counter like blockerRetries), the Nth halts with an actionable
 // landing_continuation_exhausted reason. The counter resets on ANY

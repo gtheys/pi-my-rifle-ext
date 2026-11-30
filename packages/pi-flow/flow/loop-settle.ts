@@ -271,20 +271,24 @@ export class FlowSettleEngine {
     // validate→feedback transition. The label-present branch is the only
     // advance path, so a stale 'review-passed' (or a projected-but-unlanded
     // run) may never authorize feedback: fresh git ancestry of the flow
-    // branch in local main is required, probed through the optional
-    // isFlowBranchLanded dep (production: refIsAncestor in
-    // shared/flow-base.ts over the ref-matched bound worktree + main
-    // checkout, wired in index.ts). Fail-closed: dep absent or a failed
-    // probe halts with landing_check_failed. Git healthy but unmerged is a
-    // CONTINUATION, not a halt — the agent is mid-landing, so the validate
-    // prompt is re-sent with the landing-continuation suffix; sendPhasePrompt
-    // re-arms (awaitingOutcome + running snapshot) and refreshing
-    // validateStartedAt is sound because the hoisted in-flight/blocker
-    // guards above run before any re-send, so pre-watermark notes were
-    // already evaluated. Yolo landing stays agent-owned and work mode lands
-    // via PR — neither is gated (ISC-8/9). This is the settle-site half of
-    // the shared guard vocabulary in flow/landing-guard.ts (the /flow
-    // start/resume reconciliation is the other call site).
+    // branch in the main checkout's checked-out branch (the merge-main
+    // landing target flow_land pins the merge into) is required, probed
+    // through the optional isFlowBranchLanded dep (production: currentBranch
+    // + refIsAncestor in shared/flow-base.ts over the ref-matched bound
+    // worktree + main checkout, wired in index.ts; PMR-GX1V replaced the
+    // literal-'main' descendant — a checkout on master/develop has no 'main'
+    // ref and the old probe failed closed on a landed branch). Fail-closed:
+    // dep absent or a failed probe halts with landing_check_failed. Git
+    // healthy but unmerged is a CONTINUATION, not a halt — the agent is
+    // mid-landing, so the validate prompt is re-sent with the
+    // landing-continuation suffix; sendPhasePrompt re-arms (awaitingOutcome
+    // + running snapshot) and refreshing validateStartedAt is sound because
+    // the hoisted in-flight/blocker guards above run before any re-send, so
+    // pre-watermark notes were already evaluated. Yolo landing stays
+    // agent-owned and work mode lands via PR — neither is gated (ISC-8/9).
+    // This is the settle-site half of the shared guard vocabulary in
+    // flow/landing-guard.ts (the /flow start/resume reconciliation is the
+    // other call site).
     if (phase === 'validate') {
       const promptInput = this.runState.promptInput
       if (promptInput.mode === 'personal' && promptInput.yolo !== true) {
@@ -315,7 +319,7 @@ export class FlowSettleEngine {
           }
           await this.host.halt(
             'validate',
-            `landing check failed: ${cause} — cannot prove the flow branch is merged into main, so the loop refuses to enter feedback; fix git/the bound flow worktree and rerun /flow ${this.runState.ref}`,
+            `landing check failed: ${cause} — cannot prove the flow branch is merged into the main checkout's checked-out branch, so the loop refuses to enter feedback; fix git/the bound flow worktree and rerun /flow ${this.runState.ref}`,
             'landing_check_failed',
           )
           return
@@ -325,9 +329,10 @@ export class FlowSettleEngine {
           // AIDEV-NOTE: PMR-HG75 — BOUNDED continuation, mirroring the
           // blockerRetries budget shape (check >= MAX_ATTEMPTS - 1 at entry,
           // halt fail-closed, increment only on the retry): without a budget
-          // a confused agent could loop full model turns indefinitely, and in
-          // the stale-'main' variant the gate is agent-UNRESOLVABLE, so
-          // re-prompting can never converge. The check runs on
+          // a confused agent could loop full model turns indefinitely, and
+          // a landing that re-prompting cannot converge (the branch keeps
+          // settling unmerged) must halt instead of looping forever. The
+          // check runs on
           // prevLandingContinuations (the count BEFORE this settle) so the
           // halting settle consumes no re-prompt; the increment lands before
           // the note/prompt so sendPhasePrompt's snapshot journals the
@@ -336,14 +341,14 @@ export class FlowSettleEngine {
           if (prevLandingContinuations >= MAX_ATTEMPTS - 1) {
             await this.host.halt(
               'validate',
-              `landing continuation budget exhausted after ${prevLandingContinuations} consecutive re-prompts — validate keeps settling with the flow branch not merged into local main and re-prompting cannot fix that (in the stale-main variant no agent action can); finish the landing manually (merge the flow branch into local main, or land via flow_land with route=merge-main) and rerun /flow ${state.ref}`,
+              `landing continuation budget exhausted after ${prevLandingContinuations} consecutive re-prompts — validate keeps settling with the flow branch not merged into the main checkout's checked-out branch and re-prompting cannot fix that; finish the landing manually (merge the flow branch into the branch the main checkout has checked out, or land via flow_land with route=merge-main) and rerun /flow ${state.ref}`,
               'landing_continuation_exhausted',
             )
             return
           }
           state.landingContinuations = prevLandingContinuations + 1
           const ref = state.ref
-          const text = `validate settled with "${label}" present but the flow branch is not yet an ancestor of main — continuing the landing instead of entering feedback (continuation ${state.landingContinuations}/${MAX_ATTEMPTS - 1})`
+          const text = `validate settled with "${label}" present but the flow branch is not yet an ancestor of the main checkout's checked-out branch — continuing the landing instead of entering feedback (continuation ${state.landingContinuations}/${MAX_ATTEMPTS - 1})`
           this.deps.journal({ kind: 'note', at: now(), ref, text })
           this.deps.notify(`/flow ${ref}: ${text}`, 'info')
           await this.sendPhasePrompt('validate', landingContinuationSuffix(ref))

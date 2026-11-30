@@ -1938,7 +1938,7 @@ test('flow handler: PMR-5THZ resume with review-passed + unmerged branch re-ente
           (n) =>
             n.level === 'info' &&
             n.message.includes(
-              'branch not yet merged into main — re-entering validation/landing continuation',
+              "branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation",
             ),
         ),
         'expected the landing-continuation info notify',

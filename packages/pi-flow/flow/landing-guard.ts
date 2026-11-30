@@ -6,18 +6,22 @@
 // through the functions below. This module stays PURE — no git/exec imports —
 // so the decision matrix is unit-testable next to the nextPhase pins
 // (test/flow.test.ts); the proof itself is produced at the call sites by
-// refIsAncestor (shared/flow-base.ts) behind the optional isFlowBranchLanded
-// dep (flow/loop-deps.ts). Fail-closed by construction: a missing dep
-// (proof === null), a git error ({ok:false}), or an unmerged branch
-// ({ok:true, value:false}) never yields feedback.
+// currentBranch + refIsAncestor (shared/flow-base.ts) behind the optional
+// isFlowBranchLanded dep (flow/loop-deps.ts) — the target is the branch the
+// main checkout has checked out, the one flow_land's pinned ff-only merge
+// lands into (PMR-GX1V; not a literal 'main' ref). Fail-closed by
+// construction: a missing dep (proof === null), a git error ({ok:false}), or
+// an unmerged branch ({ok:true, value:false}) never yields feedback.
 
 import type { AncestryResult } from '../shared/flow-base.ts'
 import type { WorkMode } from '../work-mode.ts'
 import type { NextPhase, Phase } from './orchestrate.ts'
 
 /**
- * Fresh git ancestry proof: the bound flow branch is an ancestor of local
- * main. Reuses the refIsAncestor tri-state (shared/flow-base.ts) unchanged —
+ * Fresh git ancestry proof: the bound flow branch is an ancestor of the
+ * branch the main checkout has checked out (the merge-main landing target;
+ * PMR-GX1V — not a literal 'main' ref). Reuses the refIsAncestor tri-state
+ * (shared/flow-base.ts) unchanged —
  * {ok:true, value:false} means "git healthy, not merged"; {ok:false} means
  * the probe itself failed.
  */

@@ -23,9 +23,9 @@ export interface FlowLoopState {
    * run. Budget = MAX_ATTEMPTS - 1 (= 2) continuation re-prompts, mirroring
    * blockerRetries: the Nth (= 3rd = MAX_ATTEMPTS-th) consecutive
    * landing-blocked settle halts with landing_continuation_exhausted instead
-   * of re-sending the landing continuation forever (in the stale-'main'
-   * variant the gate is agent-unresolvable, so unbounded re-prompting can
-   * never converge). Reset on ANY non-landing-blocked settle outcome
+   * of re-sending the landing continuation forever (a landing that
+   * re-prompting cannot converge must halt, never loop). Reset on ANY
+   * non-landing-blocked settle outcome
    * (advance, halt, wait, route-back, pause); persisted via snapshot() and
    * restored on resume exactly like blockerRetries.
    */
@@ -87,9 +87,12 @@ export interface FlowLoopDeps {
   /**
    * PMR-5THZ: fresh git ancestry proof for the personal merge-main
    * validate→feedback gate — resolves {ok:true, value:true} iff the bound
-   * flow branch is an ancestor of local main (production: refIsAncestor in
-   * shared/flow-base.ts over the ref-matched flow worktree + main checkout,
-   * wired in index.ts). Optional for type compatibility only — ABSENT IS
+   * flow branch is an ancestor of the branch the main checkout has checked
+   * out — the merge-main landing target flow_land pins the merge into
+   * (production: currentBranch + refIsAncestor in shared/flow-base.ts over
+   * the ref-matched flow worktree + main checkout, wired in index.ts;
+   * PMR-GX1V replaced the literal-'main' descendant). Optional for type
+   * compatibility only — ABSENT IS
    * FAIL-CLOSED: like removeAvenLabel (PMR-B033) the proof is load-bearing
    * (unlike the best-effort avenLabel), so a missing dep halts/aborts with
    * landing_check_failed instead of letting a stale review-passed label

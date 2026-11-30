@@ -243,14 +243,16 @@ FIX ROUND (automatic retry after validate): read the MOST RECENT aven note on ${
 
 // AIDEV-NOTE: PMR-5THZ — landing-continuation suffix for the personal
 // validate landing gate in flow/loop-settle.ts: the review-passed label is
-// present but git reports the flow branch is NOT yet an ancestor of local
-// main, so the loop re-sends the validate prompt with this suffix instead
-// of advancing into feedback. The suffix points the agent at FINISHING THE
-// LANDING — explicitly NOT at redoing review (the approval stands) and NOT
-// at re-calling the phase gate before the merge lands. Its only caller is
-// the settle engine's onSettled landing-gate branch.
+// present but git reports the flow branch is NOT yet an ancestor of the
+// main checkout's checked-out branch (the merge-main landing target;
+// PMR-GX1V — not a literal 'main' ref), so the loop re-sends the validate
+// prompt with this suffix instead of advancing into feedback. The suffix
+// points the agent at FINISHING THE LANDING — explicitly NOT at redoing
+// review (the approval stands) and NOT at re-calling the phase gate before
+// the merge lands. Its only caller is the settle engine's onSettled
+// landing-gate branch.
 export function landingContinuationSuffix(ref: string): string {
   return `
 
-LANDING CONTINUATION (automatic re-check after validate): the "review-passed" label is present and the review is DONE — do NOT redo review and do NOT re-run the reviewer. But git reports the flow branch is NOT yet an ancestor of local main, so the landing is unfinished. Continue the landing now: call flow_land with route=merge-main for ref=${ref}, then run the EXACT merge command it pins ALONE in the main checkout, nothing appended. Do NOT call flow_phase_complete again before the merge has landed — the loop re-checks the ancestry after your next settle and advances to feedback only once the branch is really merged into main.`
+LANDING CONTINUATION (automatic re-check after validate): the "review-passed" label is present and the review is DONE — do NOT redo review and do NOT re-run the reviewer. But git reports the flow branch is NOT yet an ancestor of the main checkout's checked-out branch (the merge-main landing target), so the landing is unfinished. Continue the landing now: call flow_land with route=merge-main for ref=${ref}, then run the EXACT merge command it pins ALONE in the main checkout, nothing appended. Do NOT call flow_phase_complete again before the merge has landed — the loop re-checks the ancestry after your next settle and advances to feedback only once the branch is really merged into the main checkout's checked-out branch.`
 }

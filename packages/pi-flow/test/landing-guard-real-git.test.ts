@@ -18,7 +18,11 @@ import test, { after } from 'node:test'
 import { createFlowLoop, type FlowLoopDeps } from '../flow/loop.ts'
 import type { FlowRunEvent } from '../run-state.ts'
 import type { Exec } from '../shared/diff-base.ts'
-import { type AncestryResult, refIsAncestor } from '../shared/flow-base.ts'
+import {
+  type AncestryResult,
+  currentBranch,
+  refIsAncestor,
+} from '../shared/flow-base.ts'
 import {
   assertSandboxCwd,
   cleanupSandboxes,
@@ -159,9 +163,13 @@ function realGitSandboxExec(): Exec {
 }
 
 /**
- * The REAL production probe shape (index.ts's isFlowBranchLanded closure,
- * minus the worktree/main-repo resolution legs): refIsAncestor over the
- * sandbox main checkout, against the literal 'main' descendant.
+ * The PRE-GX1V production probe shape (literal 'main' descendant), kept for
+ * the main-checkout sandboxes below — there the checkout is ON main, so the
+ * literal ref equals the actual merge target and both shapes agree. Since
+ * PMR-GX1V the production closure (index.ts's isFlowBranchLanded) resolves
+ * the checked-out branch with currentBranch instead — see
+ * realActualTargetLandingDep for the current shape and the trunk tests for
+ * the case that separates the two.
  */
 function realLandingDep(
   mainRepo: string,
@@ -169,6 +177,69 @@ function realLandingDep(
 ): (ref: string) => Promise<AncestryResult> {
   const sandboxExec = realGitSandboxExec()
   return async () => refIsAncestor(sandboxExec, mainRepo, flowBranch, 'main')
+}
+
+/**
+ * The REAL production probe shape (index.ts's isFlowBranchLanded closure,
+ * minus the worktree/main-repo resolution legs) since PMR-GX1V: resolve the
+ * branch the main checkout has CHECKED OUT with currentBranch at probe time
+ * (the target flow_land's pinned ff-only merge lands into — the
+ * checkMainAdvancement seam), then refIsAncestor against THAT branch, never
+ * a literal 'main' ref.
+ */
+function realActualTargetLandingDep(
+  mainRepo: string,
+  flowBranch: string,
+): (ref: string) => Promise<AncestryResult> {
+  const sandboxExec = realGitSandboxExec()
+  return async () => {
+    const target = await currentBranch(sandboxExec, mainRepo)
+    if (!target.ok) {
+      return { ok: false, reason: target.reason }
+    }
+    return refIsAncestor(sandboxExec, mainRepo, flowBranch, target.branch)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PMR-GX1V: the non-main-checkout case — the main checkout sits on another
+// branch (trunk), so no 'main' ref exists at all
+// ---------------------------------------------------------------------------
+
+interface TrunkLandingSandbox {
+  root: string
+  mainRepo: string
+  /** The branch checked out in the main checkout — deliberately NOT 'main'. */
+  trunkBranch: string
+  flowBranch: string
+  flowHead: string
+}
+
+/**
+ * A main checkout whose checked-out branch is `trunk` and which has NO 'main'
+ * ref (symbolic-ref moves HEAD before the first commit, so the init-default
+ * branch ref never materializes). This is the state that bricked the
+ * pre-GX1V landing gate: flow_land pins the merge into the checked-out
+ * branch, but the old probe compared against the literal 'main' ref, which
+ * exits 128 here → {ok:false} → landing_check_failed even though the branch
+ * WAS landed exactly as flow_land pinned it.
+ */
+function setupTrunkLandingSandbox(): TrunkLandingSandbox {
+  const root = registerSandbox(
+    mkdtempSync(path.join(tmpdir(), 'landing-trunk-')),
+  )
+  const mainRepo = path.join(root, 'main')
+  git(root, 'init', '-q', mainRepo)
+  // Point HEAD at trunk BEFORE the first commit: the init-default branch
+  // (master/main depending on git) never gets a ref, so 'main' cannot resolve.
+  git(mainRepo, 'symbolic-ref', 'HEAD', 'refs/heads/trunk')
+  commit(mainRepo, 'a.txt', 'initial on trunk')
+  const flowBranch = 'flow-trunk-landing'
+  git(mainRepo, 'checkout', '-q', '-b', flowBranch)
+  commit(mainRepo, 'f.txt', 'flow work')
+  const flowHead = git(mainRepo, 'rev-parse', flowBranch)
+  git(mainRepo, 'checkout', '-q', 'trunk')
+  return { root, mainRepo, trunkBranch: 'trunk', flowBranch, flowHead }
 }
 
 // ---------------------------------------------------------------------------
@@ -314,4 +385,107 @@ test('real git: broken git surface fails the probe closed — landing_check_fail
     ),
     'the halt carries the landing_check_failed v2 reason',
   )
+})
+
+// ---------------------------------------------------------------------------
+// PMR-GX1V: the probe must target the branch the main checkout has CHECKED
+// OUT (flow_land's pinned `git -C <main> merge --ff-only <sha>` lands into
+// exactly that branch, and checkMainAdvancement reads it via currentBranch) —
+// NOT the literal 'main' ref. A checkout on master/develop/trunk has no
+// 'main' ref: the literal probe exits 128 → {ok:false} → a permanent
+// landing_check_failed halt AFTER the landing — agent-unresolvable.
+// ---------------------------------------------------------------------------
+
+test('real git: main checkout on trunk — unmerged flow branch CONTINUES the landing instead of halting landing_check_failed (PMR-GX1V)', async () => {
+  const { mainRepo, flowBranch } = setupTrunkLandingSandbox()
+  // Document the pre-GX1V failure mode: no 'main' ref exists, so the literal
+  // descendant probe fails closed (exit 128) even though git is healthy —
+  // exactly the brick the actual-target probe removes.
+  const sandboxExec = realGitSandboxExec()
+  const literalMain = await refIsAncestor(
+    sandboxExec,
+    mainRepo,
+    flowBranch,
+    'main',
+  )
+  assert.equal(
+    literalMain.ok,
+    false,
+    "no 'main' ref exists — the literal-'main' probe must fail (the pre-GX1V brick)",
+  )
+
+  const h = makeHarness([...REVIEW_PASSED_LABELS])
+  h.deps.isFlowBranchLanded = realActualTargetLandingDep(mainRepo, flowBranch)
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ref: REF,
+    phase: 'validate',
+    promptInput: {
+      mode: 'personal',
+      ref: REF,
+      gitRoot: mainRepo,
+      workRoots: [],
+    },
+  })
+  await loop.onSettled()
+  // The branch is NOT merged into trunk yet: git healthy + unmerged maps to
+  // {ok:true, value:false} — the LANDING CONTINUATION, never a halt.
+  assert.equal(h.sent.length, 2, 'the validate prompt is re-sent')
+  assert.doesNotMatch(h.sent[1], /Feedback phase/)
+  assert.match(h.sent[1], /LANDING CONTINUATION/)
+  assert.equal(loop.isActive(), true, 'the run stays armed — no halt')
+  const halted = h.events.some(
+    (e) => e.kind === 'state-change' && e.state === 'halted',
+  )
+  assert.equal(
+    halted,
+    false,
+    'the non-main-checkout case must never halt landing_check_failed',
+  )
+})
+
+test('real git: main checkout on trunk — the ff-only merge into trunk proves ancestry and the settle advances to feedback (PMR-GX1V)', async () => {
+  const { root, mainRepo, flowBranch, flowHead, trunkBranch } =
+    setupTrunkLandingSandbox()
+  const h = makeHarness([...REVIEW_PASSED_LABELS])
+  h.deps.isFlowBranchLanded = realActualTargetLandingDep(mainRepo, flowBranch)
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ref: REF,
+    phase: 'validate',
+    promptInput: {
+      mode: 'personal',
+      ref: REF,
+      gitRoot: mainRepo,
+      workRoots: [],
+    },
+  })
+  // First settle: unmerged → landing continuation.
+  await loop.onSettled()
+  assert.equal(h.sent.length, 2)
+  assert.match(h.sent[1], /LANDING CONTINUATION/)
+
+  // The landing itself: the ACTUAL merge flow_land pins — into the branch
+  // the main checkout has checked out (trunk), not into 'main'.
+  runInSandbox('git', ['-C', mainRepo, 'merge', '--ff-only', flowBranch], root)
+  assert.equal(
+    git(mainRepo, 'rev-parse', trunkBranch),
+    flowHead,
+    'the ff-only merge really landed the flow tip on trunk',
+  )
+
+  // The next settle must PROVE ancestry against trunk and advance — never
+  // halt landing_check_failed because a 'main' ref does not exist.
+  await loop.onSettled()
+  assert.equal(h.sent.length, 3)
+  assert.match(h.sent[2], /Feedback phase/)
+  const completed = h.events.filter(
+    (e) => e.kind === 'phase-complete' && e.phase === 'validate',
+  )
+  assert.equal(completed.length, 1, 'validate phase-completes once landed')
+  assert.equal(loop.isActive(), true)
+  const halted = h.events.some(
+    (e) => e.kind === 'state-change' && e.state === 'halted',
+  )
+  assert.equal(halted, false, 'a landed branch on trunk never halts the gate')
 })

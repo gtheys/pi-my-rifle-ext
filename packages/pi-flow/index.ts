@@ -214,7 +214,11 @@ import {
   type EventWriter,
 } from './server/writer.ts'
 import type { Exec } from './shared/diff-base.ts'
-import { type AncestryResult, refIsAncestor } from './shared/flow-base.ts'
+import {
+  type AncestryResult,
+  currentBranch,
+  refIsAncestor,
+} from './shared/flow-base.ts'
 import sonarqubeExtension from './sonarqube/sonarqube.ts'
 import { registerSpecCommands } from './spec-review/commands.ts'
 import { registerOpenInPane } from './spec-review/open-in-pane.ts'
@@ -1079,18 +1083,26 @@ export default function (
       .then(() => journal(event))
       .catch(() => undefined)
   }
-  // AIDEV-NOTE: PMR-5THZ — production landing proof for the personal
-  // merge-main validate→feedback gate, shared by BOTH guarded call sites:
-  // the loop's validate settle (flow/loop-settle.ts, via the dep below) and
-  // the /flow start/resume reconciliation (the registerCommand('flow')
-  // handler). The branch comes STRICTLY from the ref-matched bound flow
-  // worktree — no silent rev-parse fallback, which could feed the gate a
-  // possibly-wrong branch. The main checkout is resolved with the land.ts
-  // porcelain parsing (defaultResolveMainRepo — no third parser) and the
-  // probe is the shared refIsAncestor tri-state (shared/flow-base.ts)
-  // against the literal 'main' descendant (the worktree/index.ts cleanup
-  // precedent). Every failure leg returns {ok:false} so both call sites
-  // fail closed (landing_check_failed halt in the loop, pre-run-start
+  // AIDEV-NOTE: PMR-5THZ / PMR-GX1V — production landing proof for the
+  // personal merge-main validate→feedback gate, shared by BOTH guarded call
+  // sites: the loop's validate settle (flow/loop-settle.ts, via the dep
+  // below) and the /flow start/resume reconciliation (the
+  // registerCommand('flow') handler). The branch comes STRICTLY from the
+  // ref-matched bound flow worktree — no silent rev-parse fallback, which
+  // could feed the gate a possibly-wrong branch. The main checkout is
+  // resolved with the land.ts porcelain parsing (defaultResolveMainRepo — no
+  // third parser) and the probe is the shared refIsAncestor tri-state
+  // (shared/flow-base.ts) against the branch the main checkout has CHECKED
+  // OUT (currentBranch, resolved at probe time) — the same target flow_land
+  // pins `git -C <main> merge --ff-only <sha>` into and the one
+  // checkMainAdvancement (tools/land.ts) reads via the same helper.
+  // PMR-GX1V: probing the literal 'main' ref bricked the gate when the
+  // checkout sat on master/develop — rev-parse of the missing ref exits 128
+  // → {ok:false} → landing_check_failed even though the branch WAS landed
+  // exactly as flow_land pinned it. An unreadable checkout branch (detached
+  // HEAD, broken git) maps to {ok:false} with the currentBranch reason —
+  // still fail-closed. Every failure leg returns {ok:false} so both call
+  // sites fail closed (landing_check_failed halt in the loop, pre-run-start
   // abort in the handler) instead of advancing on a guess.
   const isFlowBranchLanded = async (ref: string): Promise<AncestryResult> => {
     const wt = getFlowWorktree()
@@ -1116,7 +1128,18 @@ export default function (
       }
     }
     const exec: Exec = (cmd, args, options) => pi.exec(cmd, args, options)
-    return refIsAncestor(exec, mainRepo, wt.branch, 'main')
+    // PMR-GX1V — the merge target is whatever branch the main checkout has
+    // checked out (mirrors checkMainAdvancement's currentBranch usage in
+    // tools/land.ts), never a literal 'main' ref: the checkout may sit on
+    // master/develop/trunk, where 'main' does not resolve (exit 128).
+    const target = await currentBranch(exec, mainRepo)
+    if (!target.ok) {
+      return {
+        ok: false,
+        reason: `cannot read the branch checked out in ${mainRepo} (${target.reason}) — the landing target is the main checkout's checked-out branch, so the ancestry probe cannot run`,
+      }
+    }
+    return refIsAncestor(exec, mainRepo, wt.branch, target.branch)
   }
   // AIDEV-NOTE: PMR-2H3R — unlike Pi's per-agent-run turnIndex, this counter
   // never resets. It lets the loop distinguish a stale open-turn settle from
@@ -2678,7 +2701,7 @@ export default function (
       ) {
         startPhase = startDecision.phase
         ctx.ui.notify(
-          `/flow ${ref}: branch not yet merged into main — re-entering validation/landing continuation`,
+          `/flow ${ref}: branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation`,
           'info',
         )
       }
