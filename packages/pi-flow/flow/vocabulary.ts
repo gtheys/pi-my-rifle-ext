@@ -56,7 +56,14 @@ export type FlowState =
  * halts fail-closed instead of entering feedback on an unlanded branch);
  * `landing_continuation_exhausted` was added by PMR-HG75 (the unmerged-branch
  * landing-continuation re-send hit its consecutive-attempt budget — the run
- * halts instead of re-prompting full model turns forever).
+ * halts instead of re-prompting full model turns forever);
+ * `closeout_check_failed` was added by PMR-VE27 (the mode-aware close-out
+ * policy — flow/lifecycle-policy.ts — could not verify mode-appropriate
+ * completion evidence at a feedback close-out seam: ancestry probe absent or
+ * failed for ordinary personal, journaled gh-pr-create effect missing or the
+ * journal unreadable for work/personal-yolo — so the run halts fail-closed
+ * instead of advancing past feedback; the emitting sinks land with the
+ * policy's phase 2-4 wiring).
  */
 export type FlowReason =
   | 'spec_approval_pending'
@@ -74,6 +81,7 @@ export type FlowReason =
   | 'aven_read_failed'
   | 'landing_check_failed'
   | 'landing_continuation_exhausted'
+  | 'closeout_check_failed'
 
 /** Who can unblock a wait: the operator (human) or the machine itself. */
 export type WaitKind = 'human' | 'machine'
@@ -105,6 +113,7 @@ export const FLOW_REASONS: readonly FlowReason[] = [
   'aven_read_failed',
   'landing_check_failed',
   'landing_continuation_exhausted',
+  'closeout_check_failed',
 ]
 
 /**
@@ -154,6 +163,15 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   // finishing the landing manually (merge the branch / flow_land) and
   // rerunning /flow <ref>.
   landing_continuation_exhausted: 'machine',
+  // AIDEV-NOTE: PMR-VE27 — machine wait: the mode-aware close-out policy
+  // could not verify mode-appropriate completion evidence at a feedback
+  // close-out seam (ancestry probe absent/failed for ordinary personal,
+  // journaled gh-pr-create effect missing/journal unreadable for work and
+  // personal yolo). Nothing interactive to answer; recovery mirrors the
+  // landing_check_failed shape — finish the landing or gather the missing
+  // evidence, then rerun /flow <ref> (the PMR-5THZ reconcile re-probes and
+  // self-heals).
+  closeout_check_failed: 'machine',
 }
 
 /**

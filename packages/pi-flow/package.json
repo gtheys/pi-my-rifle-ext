@@ -77,6 +77,7 @@
     "flow/label-gate.ts",
     "flow/land-gate.ts",
     "flow/landing-guard.ts",
+    "flow/lifecycle-policy.ts",
     "flow/loop.ts",
     "flow/loop-deps.ts",
     "flow/loop-settle.ts",

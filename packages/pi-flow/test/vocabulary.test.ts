@@ -29,7 +29,7 @@ test('FLOW_STATES is the v2 state enum (6 values)', () => {
   )
 })
 
-test('FLOW_REASONS is the v2 reason enum (15 values)', () => {
+test('FLOW_REASONS is the v2 reason enum (16 values)', () => {
   assert.deepEqual(
     [...FLOW_REASONS],
     [
@@ -54,6 +54,10 @@ test('FLOW_REASONS is the v2 reason enum (15 values)', () => {
       // PMR-HG75: the unmerged-branch landing-continuation re-send hit its
       // consecutive-attempt budget — halt, machine wait.
       'landing_continuation_exhausted',
+      // PMR-VE27: the mode-aware close-out policy could not verify
+      // mode-appropriate completion evidence (ancestry probe / PR-effect
+      // journal) — fail-closed halt, machine wait.
+      'closeout_check_failed',
     ],
   )
 })
