@@ -287,6 +287,113 @@
           }
         }
       },
+      "panel-11": {
+        "kind": "Panel",
+        "spec": {
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "PBFA97CFB590B2093"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "label_join( ( sum by (ref) (pi_flow_tokens_total{mode=~\"${mode:raw}\", ref=~\"$ref\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)) ) * on (ref) group_left (title) topk by (ref) (1, pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}), \"ticket\", \" — \", \"ref\", \"title\" ) or label_replace( ( sum by (ref) (pi_flow_tokens_total{mode=~\"${mode:raw}\", ref=~\"$ref\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)) ) unless on (ref) pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}, \"ticket\", \"$1\", \"ref\", \"(.+)\")",
+                        "format": "table",
+                        "instant": true,
+                        "legendFormat": "__auto",
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "A"
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": [
+                {
+                  "group": "organize",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {
+                        "Time": true,
+                        "instance": true,
+                        "job": true,
+                        "mode": true,
+                        "title": true
+                      },
+                      "indexByName": {
+                        "Value": 2,
+                        "ref": 1,
+                        "ticket": 0
+                      },
+                      "renameByName": {
+                        "Value": "Tokens",
+                        "ref": "Ref",
+                        "ticket": "Ticket"
+                      }
+                    }
+                  }
+                },
+                {
+                  "group": "sortBy",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {
+                      "fields": {},
+                      "sort": [
+                        {
+                          "desc": true,
+                          "field": "Tokens"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "description": "All token kinds (input, output, cache read, cache write) summed per ticket for the orchestrator and all subagents. Title-less tickets remain visible by ref.",
+          "id": 11,
+          "links": [],
+          "title": "Tokens per ticket",
+          "vizConfig": {
+            "group": "table",
+            "kind": "VizConfig",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "noValue": "–",
+                  "unit": "short"
+                },
+                "overrides": []
+              },
+              "options": {
+                "cellHeight": "sm",
+                "showHeader": true
+              }
+            },
+            "version": ""
+          }
+        }
+      },
       "panel-2": {
         "kind": "Panel",
         "spec": {
@@ -957,7 +1064,7 @@
                       "group": "prometheus",
                       "kind": "DataQuery",
                       "spec": {
-                        "expr": "label_join(( label_replace(label_replace(label_join(label_replace(label_replace(label_replace(label_replace(topk(10, sum by (ref, agent, session, subtask, mode) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"})), \"role\", \"$1\", \"agent\", \"^([^:]*).*\"), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\"), \"subtask\", \"–\", \"subtask\", \"^$\"), \"key\", \"|\", \"ref\", \"session\"), \"url\", \"https://salaryhero.atlassian.net/browse/$1\", \"ref\", \"(.*)\"), \"url\", \"\", \"mode\", \"^$|personal\") ) * on (ref) group_left (title) topk by (ref) (1, pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}), \"ticket\", \" — \", \"ref\", \"title\") or label_replace(( label_replace(label_replace(label_join(label_replace(label_replace(label_replace(label_replace(topk(10, sum by (ref, agent, session, subtask, mode) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"})), \"role\", \"$1\", \"agent\", \"^([^:]*).*\"), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\"), \"subtask\", \"–\", \"subtask\", \"^$\"), \"key\", \"|\", \"ref\", \"session\"), \"url\", \"https://salaryhero.atlassian.net/browse/$1\", \"ref\", \"(.*)\"), \"url\", \"\", \"mode\", \"^$|personal\") ) unless on (ref) pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}, \"ticket\", \"$1\", \"ref\", \"(.+)\")",
+                        "expr": "label_join(( label_replace(label_replace(label_join(label_replace(label_replace(label_replace(label_replace(((topk(10, sum by (ref, agent, session, subtask, mode) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"})) * on (ref, session) group_left (model) pi_flow_run_model_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}) or (topk(10, sum by (ref, agent, session, subtask, mode) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"})) unless on (ref, session) pi_flow_run_model_info{mode=~\"${mode:raw}\", ref=~\"$ref\"})), \"role\", \"$1\", \"agent\", \"^([^:]*).*\"), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\"), \"subtask\", \"–\", \"subtask\", \"^$\"), \"key\", \"|\", \"ref\", \"session\"), \"url\", \"https://salaryhero.atlassian.net/browse/$1\", \"ref\", \"(.*)\"), \"url\", \"\", \"mode\", \"^$|personal\") ) * on (ref) group_left (title) topk by (ref) (1, pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}), \"ticket\", \" — \", \"ref\", \"title\") or label_replace(( label_replace(label_replace(label_join(label_replace(label_replace(label_replace(label_replace(((topk(10, sum by (ref, agent, session, subtask, mode) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"})) * on (ref, session) group_left (model) pi_flow_run_model_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}) or (topk(10, sum by (ref, agent, session, subtask, mode) (pi_flow_run_cost_usd{mode=~\"${mode:raw}\", ref=~\"$ref\", agent!=\"main\"})) unless on (ref, session) pi_flow_run_model_info{mode=~\"${mode:raw}\", ref=~\"$ref\"})), \"role\", \"$1\", \"agent\", \"^([^:]*).*\"), \"role\", \"review\", \"role\", \"^Review$\"), \"role\", \"deviation check\", \"role\", \"^Deviation check$\"), \"subtask\", \"–\", \"subtask\", \"^$\"), \"key\", \"|\", \"ref\", \"session\"), \"url\", \"https://salaryhero.atlassian.net/browse/$1\", \"ref\", \"(.*)\"), \"url\", \"\", \"mode\", \"^$|personal\") ) unless on (ref) pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}, \"ticket\", \"$1\", \"ref\", \"(.+)\")",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",
@@ -1009,16 +1116,18 @@
                   "spec": {
                     "options": {
                       "indexByName": {
-                        "Cost": 4,
+                        "Cost": 5,
                         "Jira": 1,
+                        "Model": 3,
                         "Role": 2,
-                        "Subtask": 3,
+                        "Subtask": 4,
                         "Ticket": 0,
-                        "Tokens": 5
+                        "Tokens": 6
                       },
                       "renameByName": {
                         "Value #A": "Cost",
                         "Value #B": "Tokens",
+                        "model": "Model",
                         "role": "Role",
                         "subtask": "Subtask",
                         "ticket": "Ticket",
@@ -1037,6 +1146,7 @@
                           "Ticket",
                           "Jira",
                           "Role",
+                          "Model",
                           "Subtask",
                           "Cost",
                           "Tokens"
@@ -1082,7 +1192,7 @@
               ]
             }
           },
-          "description": "The ten single subagent sessions with the highest cost. Role = the subagent role (agent name before the colon). Subtask = the plan subtask for 1:1 workers. Tokens = all token kinds (input, output, cache read, cache write) summed for that session.",
+          "description": "The ten single subagent sessions with the highest cost. Role = the subagent role (agent name before the colon). Model = the model recorded for that session; \"–\" = not recorded. Subtask = the plan subtask for 1:1 workers. Tokens = all token kinds (input, output, cache read, cache write) summed for that session.",
           "id": 8,
           "links": [],
           "title": "Most expensive subagent sessions (top 10)",
@@ -1793,12 +1903,25 @@
             "spec": {
               "element": {
                 "kind": "ElementReference",
+                "name": "panel-11"
+              },
+              "height": 12,
+              "width": 24,
+              "x": 0,
+              "y": 44
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "element": {
+                "kind": "ElementReference",
                 "name": "panel-10"
               },
               "height": 9,
               "width": 24,
               "x": 0,
-              "y": 44
+              "y": 56
             }
           }
         ]

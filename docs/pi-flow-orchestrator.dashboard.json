@@ -345,6 +345,113 @@
           }
         }
       },
+      "panel-12": {
+        "kind": "Panel",
+        "spec": {
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "PBFA97CFB590B2093"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "label_join( ( sum by (ref) (pi_flow_tokens_total{mode=~\"${mode:raw}\", ref=~\"$ref\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)) ) * on (ref) group_left (title) topk by (ref) (1, pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}), \"ticket\", \" — \", \"ref\", \"title\" ) or label_replace( ( sum by (ref) (pi_flow_tokens_total{mode=~\"${mode:raw}\", ref=~\"$ref\"}) and on (ref) (push_time_seconds{job=\"pi-flow\", mode=~\"${mode:raw}\"} \u003e= (time() - $__range_s)) ) unless on (ref) pi_flow_run_title_info{mode=~\"${mode:raw}\", ref=~\"$ref\"}, \"ticket\", \"$1\", \"ref\", \"(.+)\")",
+                        "format": "table",
+                        "instant": true,
+                        "legendFormat": "__auto",
+                        "range": false
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "A"
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": [
+                {
+                  "group": "organize",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {
+                        "Time": true,
+                        "instance": true,
+                        "job": true,
+                        "mode": true,
+                        "title": true
+                      },
+                      "indexByName": {
+                        "Value": 2,
+                        "ref": 1,
+                        "ticket": 0
+                      },
+                      "renameByName": {
+                        "Value": "Tokens",
+                        "ref": "Ref",
+                        "ticket": "Ticket"
+                      }
+                    }
+                  }
+                },
+                {
+                  "group": "sortBy",
+                  "kind": "Transformation",
+                  "spec": {
+                    "options": {
+                      "fields": {},
+                      "sort": [
+                        {
+                          "desc": true,
+                          "field": "Tokens"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "description": "All token kinds (input, output, cache read, cache write) summed per ticket for the orchestrator and all subagents. Title-less tickets remain visible by ref.",
+          "id": 12,
+          "links": [],
+          "title": "Tokens per ticket",
+          "vizConfig": {
+            "group": "table",
+            "kind": "VizConfig",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "noValue": "–",
+                  "unit": "short"
+                },
+                "overrides": []
+              },
+              "options": {
+                "cellHeight": "sm",
+                "showHeader": true
+              }
+            },
+            "version": ""
+          }
+        }
+      },
       "panel-2": {
         "kind": "Panel",
         "spec": {
@@ -1949,12 +2056,25 @@
             "spec": {
               "element": {
                 "kind": "ElementReference",
+                "name": "panel-12"
+              },
+              "height": 12,
+              "width": 24,
+              "x": 0,
+              "y": 34
+            }
+          },
+          {
+            "kind": "GridLayoutItem",
+            "spec": {
+              "element": {
+                "kind": "ElementReference",
                 "name": "panel-90"
               },
               "height": 9,
               "width": 24,
               "x": 0,
-              "y": 34
+              "y": 46
             }
           },
           {
@@ -1967,7 +2087,7 @@
               "height": 9,
               "width": 24,
               "x": 0,
-              "y": 43
+              "y": 55
             }
           },
           {
@@ -1980,7 +2100,7 @@
               "height": 9,
               "width": 12,
               "x": 0,
-              "y": 52
+              "y": 64
             }
           },
           {
@@ -1993,7 +2113,7 @@
               "height": 9,
               "width": 12,
               "x": 12,
-              "y": 52
+              "y": 64
             }
           },
           {
@@ -2006,7 +2126,7 @@
               "height": 4,
               "width": 24,
               "x": 0,
-              "y": 61
+              "y": 73
             }
           }
         ]
