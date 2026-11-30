@@ -955,6 +955,63 @@ test('cleanupOrphanedWorktree: unresolvable branch metadata defers with the exac
   })
 })
 
+// AIDEV-NOTE: PMR-RSC3 (related to PMR-PB3Z) — coverage symmetry with the
+// null-branch metadata failure above. Inject the supplied-branch probe
+// failure so its stderr is deterministic and the exact reason is portable.
+test('cleanupOrphanedWorktree: supplied branch probe failure defers with exact stderr and preserves the worktree', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-branch-probe-')
+    const preservedPath = path.join(fixture.wtPath, 'preserved-work.txt')
+    writeFileSync(preservedPath, 'user work survives probe failure\n')
+
+    const { exec: realExec, executed } = makeOrphanExec({ agents: [] })
+    const probeStderr = 'fatal: supplied-branch probe exploded'
+    let probeCalls = 0
+    const exec: typeof realExec = async (command, args, options) => {
+      if (
+        command === 'git' &&
+        args[0] === 'rev-parse' &&
+        args[1] === '--abbrev-ref' &&
+        args[2] === 'HEAD' &&
+        options?.cwd === fixture.wtPath
+      ) {
+        probeCalls += 1
+        return { code: 128, stdout: '', stderr: probeStderr }
+      }
+      return realExec(command, args, options)
+    }
+    const effects = makeFakeEffects(true)
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      effects,
+      makeInput(fixture),
+    )
+
+    assert.equal(summary.action, 'deferred')
+    assert.equal(
+      summary.reason,
+      `orphan worktree branch verification failed: ${probeStderr} — inspect the worktree manually; restore its git metadata or remove it manually (git worktree remove ${fixture.wtPath})`,
+    )
+    assert.equal(probeCalls, 1, 'the supplied branch is verified once')
+    assert.equal(
+      executed.length,
+      0,
+      'probe failure defers before any further git, herdr, or gh command',
+    )
+    assert.equal(effects.declarations.length, 0, 'nothing declared')
+    assert.ok(
+      executed.every((c) => !c.startsWith('git worktree remove')),
+      'no removal attempted',
+    )
+    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
+    assert.equal(
+      readFileSync(preservedPath, 'utf8'),
+      'user work survives probe failure\n',
+      'worktree content remains byte-for-byte intact',
+    )
+  })
+})
+
 test('cleanupOrphanedWorktree: status failure names metadata diagnosis and guarded manual recovery', async () => {
   await withPaneId(undefined, async () => {
     const fixture = makeOrphanFixture('pi-flow-orphan-status-')
