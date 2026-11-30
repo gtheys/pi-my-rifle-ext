@@ -10,6 +10,7 @@
 // implement/retry.ts and the prompt builders are session-side machinery.
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
 import type { LoopRunStatus } from '../run-state.ts'
+import type { AncestryResult } from '../shared/flow-base.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
 import type { FlowLoopDeps, FlowLoopState } from './loop-deps.ts'
 import { PHASE_LABEL, type Phase } from './orchestrate.ts'
@@ -274,7 +275,23 @@ export class FlowSettleEngine {
     if (phase === 'validate') {
       const promptInput = this.runState.promptInput
       if (promptInput.mode === 'personal' && promptInput.yolo !== true) {
-        const proof = await this.deps.isFlowBranchLanded?.(this.runState.ref)
+        let proof: AncestryResult | undefined
+        try {
+          proof = await this.deps.isFlowBranchLanded?.(this.runState.ref)
+        } catch (error) {
+          // AIDEV-NOTE: PMR-AKX1 — a dep throw must fail closed exactly like
+          // a failed probe: it maps to the same {ok:false} shape the handler
+          // site's catch (index.ts) produces, so the landing_check_failed
+          // halt below fires identically (halt journaled, armed state
+          // cleared) instead of leaving the run armed-but-inert.
+          let cause: string
+          if (error instanceof Error) {
+            cause = error.message
+          } else {
+            cause = String(error)
+          }
+          proof = { ok: false, reason: cause }
+        }
         if (proof === undefined || !proof.ok) {
           let cause: string
           if (proof === undefined) {

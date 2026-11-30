@@ -711,6 +711,42 @@ test('personal: absent isFlowBranchLanded dep halts fail-closed (PMR-5THZ)', asy
   assert.match(h.notes[0].text, /rerun \/flow TP-1/)
 })
 
+// AIDEV-NOTE: PMR-AKX1 — throw leg of the landing-gate fail-closed matrix:
+// a dep THROW at the settle site must map to the same landing_check_failed
+// halt as a failed probe ({ok:false}) and an absent dep — never an
+// armed-but-inert run with no halt journaled (mirrors the handler-site
+// catch in index.ts).
+test('personal: throwing isFlowBranchLanded dep halts fail-closed with landing_check_failed (PMR-AKX1)', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.deps.isFlowBranchLanded = async () => {
+    throw new Error('git probe exploded')
+  }
+  h.deps.journalV2 = (event) => {
+    h.events.push(event)
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  assert.equal(h.sent.length, 1, 'no feedback prompt, no continuation')
+  assert.equal(loop.isActive(), false, 'halted, not armed-but-inert')
+  assert.match(h.notes[0].text, /flow halted at validate: landing check failed/)
+  assert.match(
+    h.notes[0].text,
+    /git probe exploded/,
+    'the thrown message becomes the halt cause',
+  )
+  assert.match(h.notes[0].text, /rerun \/flow TP-1/)
+  assert.ok(
+    h.events.some(
+      (e) =>
+        e.kind === 'state-change' &&
+        e.state === 'halted' &&
+        e.reason === 'landing_check_failed',
+    ),
+    'the halt carries the landing_check_failed v2 reason',
+  )
+})
+
 // AIDEV-NOTE: PMR-5THZ — ISC-9: personal yolo landing stays agent-owned;
 // the gate must not run at all (even an unmerged fake dep never fires).
 test('personal yolo: no landing gate — validate settle advances unchanged (PMR-5THZ)', async () => {
