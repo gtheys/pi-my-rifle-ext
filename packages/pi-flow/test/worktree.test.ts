@@ -1456,7 +1456,6 @@ interface CleanupExecOpts {
     pane_id?: string
   }>
   agentListFails?: boolean
-  mergeBaseOk?: boolean
   prState?: string
   // Simulate gh being absent entirely (`gh pr view` fails with command-not-found).
   ghMissing?: boolean
@@ -1484,10 +1483,10 @@ interface CleanupExecOpts {
 // AIDEV-NOTE: routed exec fake serving every command cleanupFlowWorktree /
 // removeWorktreeCore / clearFlowBase issue: git status (dirty guard), herdr
 // agent list (in-flight guard), herdr worktree list (preflight + target),
-// git worktree list --porcelain (main checkout), merge-base (personal
-// merged-proof), gh pr view (work mode), rev-parse (branch capture +
-// reviewed-at), git branch -D, git fetch --prune, git config (flow-base
-// clear). herdr worktree remove, branch -D, and config calls are recorded
+// git worktree list --porcelain (main checkout), gh pr view (PR state for
+// BOTH modes, PMR-V31Z 3.2), rev-parse (branch capture), git branch -D,
+// git fetch --prune, git config (flow-base clear). herdr worktree remove,
+// branch -D, and config calls are recorded
 // WITH their cwd so tests can assert the main-checkout chore attribution.
 function makeCleanupExec(opts: CleanupExecOpts = {}): {
   exec: (
@@ -1507,16 +1506,12 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
   const agentListCalls: string[] = []
   const configCalls: Array<{ args: string; cwd: string | undefined }> = []
   const branchDeleteCalls: Array<{ args: string; cwd: string | undefined }> = []
-  // AIDEV-NOTE: PMR-81SX fix round — the gh fake defaults to NO_PR, the
-  // realistic state for personal mode (pushes are blocked, so no PR can
-  // ever exist). The MERGED default masked the P0 where the core's manual
-  // NO_PR refusal vetoed auto deletes; work-mode tests set prState
-  // explicitly.
-  const prState = opts.prState ?? 'NO_PR'
-  let mergeBaseCode = 0
-  if (opts.mergeBaseOk !== true) {
-    mergeBaseCode = 1
-  }
+  // AIDEV-NOTE: PMR-V31Z 3.2 — the gh fake defaults to MERGED, the done-flow
+  // happy path (the flow landed, the PR was merged on GitHub, cleanup runs).
+  // Personal and work modes consult the same gh oracle; unproven states
+  // (NO_PR/GH_MISSING/OPEN/CLOSED) are set explicitly by the keep-branch
+  // tests below.
+  const prState = opts.prState ?? 'MERGED'
   const exec = async (
     command: string,
     args: string[],
@@ -1602,9 +1597,6 @@ function makeCleanupExec(opts: CleanupExecOpts = {}): {
         stdout: `worktree ${opts.mainPath ?? CLEANUP_MAIN_CWD}\nbranch refs/heads/main\n`,
       }
     }
-    if (command === 'git' && args[0] === 'merge-base') {
-      return { code: mergeBaseCode, stdout: '', stderr: '' }
-    }
     if (command === 'gh') {
       if (opts.ghMissing === true) {
         return { code: 127, stdout: '', stderr: 'bash: gh: command not found' }
@@ -1648,9 +1640,9 @@ function makeCleanupInput(
     // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — priorOutcome drives the
     // annotation-dedupe tests below (historical: written RED first, when
     // production ignored the field; green since 3.1 wired the skip into
-    // annotateOutcome and the kept-all note).
+    // annotateOutcome).
     priorOutcome: {
-      action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+      action: 'noop' | 'deferred' | 'removed'
       reason: string
     }
   }>,
@@ -1661,7 +1653,7 @@ function makeCleanupInput(
   cwd: string
   annotate: (ref: string, body: string) => Promise<void>
   priorOutcome?: {
-    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    action: 'noop' | 'deferred' | 'removed'
     reason: string
   }
 } & { annotateCalls: Array<{ ref: string; body: string }> } {
@@ -1762,7 +1754,6 @@ test('cleanupFlowWorktree: byte-identical .pi/plans residue is auto-removed and 
     wtPath,
     mainPath,
     residueRelpaths: [rel],
-    mergeBaseOk: true,
   })
   const effects = makeFakeEffects(true)
   const input = makeCleanupInput('personal', {
@@ -1888,7 +1879,6 @@ test('cleanupFlowWorktree: changed residue is discarded and cleanup proceeds (PM
     wtPath,
     mainPath,
     residueRelpaths: [rel],
-    mergeBaseOk: true,
   })
   const effects = makeFakeEffects(true)
   const input = makeCleanupInput('personal', {
@@ -1932,7 +1922,6 @@ test('cleanupFlowWorktree: worktree-own .pi/plans dir with no twin in main is di
     wtPath,
     mainPath,
     residueRelpaths: [rel],
-    mergeBaseOk: true,
   })
   const effects = makeFakeEffects(true)
   const input = makeCleanupInput('personal', {
@@ -1969,7 +1958,6 @@ test('cleanupFlowWorktree: untracked files outside .pi/plans defer before the ag
     wtPath,
     mainPath,
     residueRelpaths: ['notes.txt'],
-    mergeBaseOk: true,
   })
   const effects = makeFakeEffects(true)
   const input = makeCleanupInput('personal', {
@@ -2030,7 +2018,6 @@ test('cleanupFlowWorktree: residue removal failure defers fail-closed with files
     wtPath,
     mainPath,
     residueRelpaths: [rel],
-    mergeBaseOk: true,
   })
   const effects = makeFakeEffects(true)
   const input = makeCleanupInput('personal', {
@@ -2116,7 +2103,6 @@ test('cleanupFlowWorktree: the session own herdr agent does not self-match the g
   // agent row (same workspace/cwd) must not defer cleanup forever — the
   // guard excludes the agent whose pane_id matches HERDR_PANE_ID.
   const { exec, herdrCalls } = makeCleanupExec({
-    mergeBaseOk: true,
     agents: [
       {
         agent: 'pi',
@@ -2318,7 +2304,6 @@ test('cleanupFlowWorktree: unresolvable main checkout defers fail-closed with a 
 
 test('cleanupFlowWorktree: removal failure defers with the exact blocker and a recovery action (PMR-PB3Z 3.2)', async () => {
   const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
-    mergeBaseOk: true,
     herdrRemoveFails: true,
   })
   const effects = makeFakeEffects(true)
@@ -2365,9 +2350,9 @@ test('cleanupFlowWorktree: unexpected cleanup error defers fail-closed with a re
 })
 
 test('cleanupFlowWorktree: personal + merged-proof removes with the explicit flow ref', async () => {
-  const { exec, herdrCalls, configCalls, branchDeleteCalls } = makeCleanupExec({
-    mergeBaseOk: true,
-  })
+  const { exec, herdrCalls, configCalls, branchDeleteCalls } = makeCleanupExec(
+    {},
+  )
   const effects = makeFakeEffects(true)
   const input = makeCleanupInput('personal', { ref: 'PMR-EXPLICIT' })
   const summary = await cleanupFlowWorktree(
@@ -2417,9 +2402,12 @@ test('cleanupFlowWorktree: personal + merged-proof removes with the explicit flo
   assert.doesNotMatch(input.annotateCalls[0].body, /work mode/)
 })
 
-test('cleanupFlowWorktree: personal + failed merged-proof keeps all and annotates', async () => {
+// PMR-V31Z 3.2 — personal cleanup decides on GitHub PR state. A done flow
+// whose PR is still OPEN removes the worktree but keeps the branch until the
+// human merges on GitHub.
+test('cleanupFlowWorktree: personal + OPEN PR removes worktree but keeps the branch', async () => {
   const { exec, herdrCalls, configCalls, branchDeleteCalls } = makeCleanupExec({
-    mergeBaseOk: false,
+    prState: 'OPEN',
   })
   const effects = makeFakeEffects(true)
   const input = makeCleanupInput('personal')
@@ -2428,20 +2416,30 @@ test('cleanupFlowWorktree: personal + failed merged-proof keeps all and annotate
     effects,
     input,
   )
-  assert.equal(summary.action, 'kept-all')
-  assert.match(summary.reason, /merge-base --is-ancestor/)
-  assert.equal(
-    herdrCalls.some((c) => c.startsWith('herdr worktree remove')),
-    false,
-    'worktree kept',
+  assert.equal(summary.action, 'removed')
+  assert.ok(
+    herdrCalls.includes(
+      `herdr worktree remove --workspace ${CLEANUP_WORKSPACE_ID}`,
+    ),
+    'worktree removed despite the open PR',
   )
-  assert.equal(branchDeleteCalls.length, 0, 'branch kept')
-  assert.equal(configCalls.length, 0, 'no flow-base clear on keep-all')
-  assert.equal(effects.declarations.length, 0)
+  assert.equal(branchDeleteCalls.length, 0, 'OPEN PR keeps the branch')
+  assert.deepEqual(
+    configCalls.map((c) => c.args),
+    [
+      `config --unset branch.${CLEANUP_BRANCH}.flowbase`,
+      `config --unset branch.${CLEANUP_BRANCH}.flowbasesha`,
+    ],
+    'stale flow-base config is cleared even when the branch is kept',
+  )
+  assert.equal(effects.declarations.length, 1)
   assert.equal(input.annotateCalls.length, 1)
-  assert.equal(input.annotateCalls[0].ref, 'PMR-CLN')
-  assert.match(input.annotateCalls[0].body, /worktree kept/)
-  assert.match(input.annotateCalls[0].body, /reviewed-at/)
+  assert.match(input.annotateCalls[0].body, /branch kept/)
+  assert.match(
+    input.annotateCalls[0].body,
+    /PR still open/,
+    'the annotation names the keep reason',
+  )
 })
 
 test('cleanupFlowWorktree: work + OPEN PR removes worktree but keeps the branch', async () => {
@@ -2497,12 +2495,12 @@ test('cleanupFlowWorktree: work + MERGED PR removes worktree and deletes the bra
   assert.match(input.annotateCalls[0].body, /branch deleted/)
 })
 
-// PMR-81SX fix round P0 regression: personal mode has NO gh PR by design
-// (pushes are blocked) — the auto delete decision must pass into the core
-// verbatim so the manual NO_PR refusal never vetoes the removal.
-test('cleanupFlowWorktree: personal + merged-proof + NO_PR still removes (P0 regression)', async () => {
+// PMR-V31Z 3.2 — NO_PR cannot prove a merge: the worktree is removed but
+// the branch is kept. (The old PMR-81SX P0 — the core's manual NO_PR
+// refusal vetoing an auto delete — is structurally dead: the unified
+// decision's delete verdict is injected, so the core never re-derives.)
+test('cleanupFlowWorktree: personal + NO_PR removes worktree but keeps the branch', async () => {
   const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
-    mergeBaseOk: true,
     prState: 'NO_PR',
   })
   const effects = makeFakeEffects(true)
@@ -2519,22 +2517,22 @@ test('cleanupFlowWorktree: personal + merged-proof + NO_PR still removes (P0 reg
     ),
     'worktree removed despite NO_PR',
   )
-  assert.equal(branchDeleteCalls.length, 1, 'branch -D executed')
-  assert.equal(branchDeleteCalls[0].args, `branch -D ${CLEANUP_BRANCH}`)
-  assert.equal(branchDeleteCalls[0].cwd, CLEANUP_MAIN_CWD)
+  assert.equal(
+    branchDeleteCalls.length,
+    0,
+    'unproven PR state keeps the branch',
+  )
   assert.equal(effects.declarations.length, 1)
   assert.equal(effects.declarations[0].ref, 'PMR-CLN')
-  assert.equal(effects.declarations[0].effect, 'worktree-remove')
   assert.equal(input.annotateCalls.length, 1)
-  assert.match(input.annotateCalls[0].body, /branch deleted/)
+  assert.match(input.annotateCalls[0].body, /branch kept/)
   assert.doesNotMatch(input.annotateCalls[0].body, /work mode/)
 })
 
-// Same regression with gh entirely absent (GH_MISSING) — the manual guard
-// refuses on GH_MISSING too, the injected auto decision must not.
-test('cleanupFlowWorktree: personal + merged-proof + gh absent still removes', async () => {
+// Same unproven state with gh entirely absent (GH_MISSING) — the unified
+// decision keeps the branch; the worktree removal still goes through.
+test('cleanupFlowWorktree: personal + gh absent removes worktree but keeps the branch', async () => {
   const { exec, herdrCalls, branchDeleteCalls } = makeCleanupExec({
-    mergeBaseOk: true,
     ghMissing: true,
   })
   const effects = makeFakeEffects(true)
@@ -2551,16 +2549,17 @@ test('cleanupFlowWorktree: personal + merged-proof + gh absent still removes', a
     ),
     'worktree removed despite gh being absent',
   )
-  assert.equal(branchDeleteCalls.length, 1)
-  assert.equal(branchDeleteCalls[0].args, `branch -D ${CLEANUP_BRANCH}`)
+  assert.equal(branchDeleteCalls.length, 0, 'GH_MISSING keeps the branch')
   assert.equal(effects.declarations.length, 1)
   assert.equal(effects.declarations[0].ref, 'PMR-CLN')
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(input.annotateCalls[0].body, /branch kept/)
 })
 
 // PMR-81SX fix round P1: after a supersede, a stale binding from the prior
 // flow must never be removed (or branch -D'd) under the new flow's ref.
 test('cleanupFlowWorktree: binding ref mismatch is a no-op with zero side-effects', async () => {
-  const { exec } = makeCleanupExec({ mergeBaseOk: true })
+  const { exec } = makeCleanupExec()
   const executed: string[] = []
   const recordingExec = async (
     command: string,
@@ -2595,8 +2594,8 @@ test('cleanupFlowWorktree: binding ref mismatch is a no-op with zero side-effect
 //
 // AIDEV-NOTE: PMR-PB3Z (3.1) — these tests pin the annotation-dedupe seam:
 // cleanupFlowWorktree takes an optional priorOutcome {action, reason} (the
-// sweep's last journaled diagnosis) and annotateOutcome — plus the kept-all
-// note — skips the aven note when action AND reason are byte-identical to
+// sweep's last journaled diagnosis) and annotateOutcome skips the aven note
+// when action AND reason are byte-identical to
 // the prior. Journal markers and the summary return are unaffected; dedupe
 // silences only the note. Historical note: the identical-prior tests were
 // written RED first (production ignored priorOutcome and re-annotated); the
@@ -2672,7 +2671,7 @@ test('cleanupFlowWorktree: changed priorOutcome action still annotates', async (
 
   const { exec } = makeCleanupExec({ dirty: ' M src/foo.ts\n' })
   const input = makeCleanupInput('personal', {
-    priorOutcome: { action: 'kept-all', reason: firstSummary.reason },
+    priorOutcome: { action: 'removed', reason: firstSummary.reason },
   })
   const summary = await cleanupFlowWorktree(
     { exec } as unknown as ExtensionAPI,
@@ -2697,33 +2696,10 @@ test('cleanupFlowWorktree: absent priorOutcome always annotates the first diagno
   assert.match(input.annotateCalls[0]?.body ?? '', /cleanup deferred/)
 })
 
-test('cleanupFlowWorktree: identical priorOutcome skips the kept-all annotation (PMR-PB3Z 3.1)', async () => {
-  // The kept-all note is written outside annotateOutcome; the dedupe must
-  // route it through the same action+reason comparison.
-  const firstExec = makeCleanupExec({ mergeBaseOk: false })
-  const first = makeCleanupInput('personal')
-  const firstSummary = await cleanupFlowWorktree(
-    { exec: firstExec.exec } as unknown as ExtensionAPI,
-    makeFakeEffects(true),
-    first,
-  )
-  assert.equal(firstSummary.action, 'kept-all')
-  assert.equal(first.annotateCalls.length, 1)
-
-  const { exec } = makeCleanupExec({ mergeBaseOk: false })
-  const input = makeCleanupInput('personal', {
-    priorOutcome: { action: firstSummary.action, reason: firstSummary.reason },
-  })
-  const summary = await cleanupFlowWorktree(
-    { exec } as unknown as ExtensionAPI,
-    makeFakeEffects(true),
-    input,
-  )
-  assert.equal(summary.action, 'kept-all')
-  assert.equal(summary.reason, firstSummary.reason)
-  assert.equal(
-    input.annotateCalls.length,
-    0,
-    'identical kept-all state must not re-annotate the kept note',
-  )
-})
+// AIDEV-NOTE: PMR-V31Z 3.2 — the pre-3.2 kept-all outcome had its own
+// identical-prior dedupe test here; kept-all died with the local
+// merged-proof, and no surviving outcome replaces its seam: the removal
+// note (branch kept OR deleted) is terminal and always annotates — only
+// non-removed outcomes (deferred/noop) flow through the dedupe above. The
+// OPEN-PR keep-branch behavior itself is pinned by the 'personal + OPEN PR'
+// test above.

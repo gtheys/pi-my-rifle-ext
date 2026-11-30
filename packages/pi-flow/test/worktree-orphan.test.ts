@@ -94,12 +94,15 @@ interface FakeAgent {
 // AIDEV-NOTE: routed hybrid exec — every `git` call is delegated to the REAL
 // sandbox git (so `git worktree remove <path>` is exercised against a real
 // worktree), while `herdr agent list` is a controlled fake (agent state) and
-// any other herdr/gh call is recorded and failed loudly: the orphan engine
-// must never invoke `herdr worktree remove` (herdr tracks nothing for an
-// orphan) and personal mode must never consult gh.
+// any other herdr call is recorded and failed loudly: the orphan engine must
+// never invoke `herdr worktree remove` (herdr tracks nothing for an orphan).
+// `gh pr view` is served from opts.prState (default MERGED — the fixture
+// branch sits at main HEAD, merged by construction): personal and work modes
+// share the GitHub PR oracle since PMR-V31Z 3.2.
 function makeOrphanExec(opts: {
   agents?: FakeAgent[]
   agentListFails?: boolean
+  prState?: string
 }): {
   exec: (
     command: string,
@@ -142,7 +145,11 @@ function makeOrphanExec(opts: {
     }
     if (command === 'gh') {
       ghCalls.push(`gh ${args.join(' ')}`)
-      return { code: 127, stdout: '', stderr: 'gh: command not found' }
+      let state = 'MERGED'
+      if (opts.prState !== undefined) {
+        state = opts.prState
+      }
+      return { code: 0, stdout: JSON.stringify({ state }), stderr: '' }
     }
     const result = await sandboxExec(command, args, options)
     let stderr = ''
@@ -216,7 +223,7 @@ function makeInput(
     // AIDEV-NOTE: PMR-PB3Z (subtask 3.1) — priorOutcome drives the orphan
     // annotation-dedupe tests at the bottom of this file.
     priorOutcome: {
-      action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+      action: 'noop' | 'deferred' | 'removed'
       reason: string
     }
   }>,
@@ -228,7 +235,7 @@ function makeInput(
   cwd: string
   annotate: (ref: string, body: string) => Promise<void>
   priorOutcome?: {
-    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    action: 'noop' | 'deferred' | 'removed'
     reason: string
   }
 } {
@@ -297,7 +304,11 @@ test('cleanupOrphanedWorktree: clean merged agent-free orphan is removed via dec
       herdrCalls.every((c) => !c.startsWith('herdr worktree remove')),
       'herdr cannot serve an orphan removal — no herdr worktree remove call',
     )
-    assert.equal(ghCalls.length, 0, 'personal mode never consults gh')
+    assert.deepEqual(
+      ghCalls,
+      [`gh pr view ${ORPHAN_BRANCH} --json state`],
+      'PR state is consulted once, for the fixture branch (both modes)',
+    )
     for (const call of executed) {
       assert.ok(
         !call.includes('--force'),
@@ -506,13 +517,17 @@ test('cleanupOrphanedWorktree: untracked user work outside .pi/plans defers befo
   })
 })
 
-test('cleanupOrphanedWorktree: unmerged personal orphan is kept-all with the decision reason and a recovery action', async () => {
+test('cleanupOrphanedWorktree: personal orphan with an OPEN PR removes the worktree but keeps the branch', async () => {
   await withPaneId(undefined, async () => {
-    const fixture = makeOrphanFixture('pi-flow-orphan-unm-')
-    // A commit that never reached main — merged proof must fail.
+    const fixture = makeOrphanFixture('pi-flow-orphan-open-')
+    // A commit that never reached main — the open PR is the truth the
+    // decision acts on: the branch must survive the worktree removal.
     commit(fixture.wtPath, 'b.txt', 'unmerged feature work')
 
-    const { exec, executed } = makeOrphanExec({ agents: [] })
+    const { exec, executed } = makeOrphanExec({
+      agents: [],
+      prState: 'OPEN',
+    })
     const effects = makeFakeEffects(true)
     const annotateCalls: string[] = []
     const annotate = async (_ref: string, body: string) => {
@@ -524,26 +539,31 @@ test('cleanupOrphanedWorktree: unmerged personal orphan is kept-all with the dec
       makeInput(fixture, { annotate }),
     )
 
-    assert.equal(summary.action, 'kept-all')
-    assert.match(summary.reason, /merged-proof failed/)
+    assert.equal(
+      summary.action,
+      'removed',
+      `an open PR removes the worktree: ${summary.reason}`,
+    )
+    assert.match(summary.reason, /branch .* kept/)
     assert.match(
       summary.reason,
-      /git worktree remove/,
-      'kept-all reason carries a manual recovery action',
+      /PR still open/,
+      'the keep reason names the open PR',
     )
-    assert.equal(effects.declarations.length, 0, 'nothing declared')
-    assert.ok(
-      executed.every((c) => !c.startsWith('git worktree remove')),
-      'no removal attempted',
-    )
-    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
+    assert.equal(effects.declarations.length, 1, 'removal was declared')
+    assert.ok(existsSync(fixture.wtPath) === false, 'orphan directory removed')
     assert.notEqual(
       git(fixture.repo, 'branch', '--list', ORPHAN_BRANCH),
       '',
-      'unmerged branch kept',
+      'branch kept while the PR is open',
     )
     assert.equal(annotateCalls.length, 1)
-    assert.match(annotateCalls[0] ?? '', /cleanup kept-all/)
+    assert.match(annotateCalls[0] ?? '', /worktree removed \(orphan\)/)
+    assert.match(annotateCalls[0] ?? '', /branch kept/)
+    assert.ok(
+      executed.every((c) => !c.includes('branch -D')),
+      'branch -D must not run for an unproven merge',
+    )
   })
 })
 
@@ -551,18 +571,18 @@ test('cleanupOrphanedWorktree: unmerged personal orphan is kept-all with the dec
 //
 // AIDEV-NOTE: PMR-PB3Z (fix-round blocker) — when the note branch is null
 // the engine derives it via `git rev-parse --abbrev-ref HEAD`; a detached
-// worktree yields the literal string 'HEAD', and the personal merged proof
-// `git merge-base --is-ancestor HEAD main` then runs with cwd=main —
-// vacuously true — so an UNMERGED detached commit is treated as merged and
-// the orphan is removed. Expected behavior: defer, name the detached HEAD,
-// and give a manual recovery action.
+// worktree yields the literal string 'HEAD'. Under the PR-state decision
+// (PMR-V31Z 3.2) the probe would run `gh pr view HEAD` — nothing queryable,
+// no branch identity to verify — so an unmerged detached commit could be
+// stranded or removed without any merge evidence. Expected behavior: defer,
+// name the detached HEAD, and give a manual recovery action.
 
 test('cleanupOrphanedWorktree: detached-HEAD orphan with branch=null defers instead of deleting unmerged work', async () => {
   await withPaneId(undefined, async () => {
     const fixture = makeOrphanFixture('pi-flow-orphan-detached-')
     // Detach the worktree at main BEFORE committing, then add a commit
-    // that exists on no branch — the vacuous-true merged proof must not
-    // be allowed to delete it.
+    // that exists on no branch — no branch identity, no PR-state verdict:
+    // the guard must not let it be deleted.
     git(fixture.wtPath, 'checkout', '-q', '--detach', 'main')
     commit(
       fixture.wtPath,
@@ -624,7 +644,7 @@ test('cleanupOrphanedWorktree: detached-HEAD orphan with branch=null defers inst
 
 // AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2) — the note can supply a valid,
 // MERGED branch while the actual worktree is detached at a DIFFERENT,
-// UNMERGED commit. The engine trusts the supplied branch's merged proof and
+// UNMERGED commit. The engine trusts the supplied branch's PR state and
 // removes the worktree, deleting the unmerged detached HEAD. Expected
 // behavior: verify the actual worktree state before any side effect and
 // defer, naming the detached/mismatched HEAD and a manual recovery action.
@@ -705,7 +725,7 @@ test('cleanupOrphanedWorktree: supplied merged branch but detached unmerged work
 // AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2, comparison 2) — the note branch
 // is merged, the worktree is ATTACHED but on a DIFFERENT branch carrying
 // unmerged work. The actual-vs-note branch comparison must defer naming both
-// branches instead of trusting the note branch's merged proof.
+// branches instead of trusting the note branch's PR state.
 
 test('cleanupOrphanedWorktree: supplied merged note branch but worktree attached to a different unmerged branch defers', async () => {
   await withPaneId(undefined, async () => {
@@ -1118,9 +1138,13 @@ test('cleanupOrphanedWorktree: a failing git worktree remove defers with the exa
 // with cleanupFlowWorktree: an outcome byte-identical to
 // input.priorOutcome (action AND reason) was already noted by an earlier
 // sweep, so the quiet retry skips the aven note while the summary stays
-// unchanged. The orphan kept-all note goes through annotateOutcome (unlike
-// the bound engine's separate kept-all write), so one seam covers every
-// outcome here.
+// unchanged. The orphan removed+kept-branch note does NOT dedupe — removal
+// is terminal (a later sweep skips the ref, so an identical repeat cannot
+// arise) — its annotation below the removal always writes. Historical note
+// (PMR-V31Z 3.2): the pre-3.2 kept-all outcome had its own identical-prior
+// dedupe test here; kept-all died with the local merged-proof, and the
+// surviving seam is pinned by the deferred dedupe test above plus the bound
+// engine's OPEN-PR dedupe test in test/worktree.test.ts.
 
 test('cleanupOrphanedWorktree: identical priorOutcome skips the deferred annotation (PMR-PB3Z 3.1)', async () => {
   await withPaneId(undefined, async () => {
@@ -1198,52 +1222,5 @@ test('cleanupOrphanedWorktree: changed priorOutcome reason still annotates', asy
     assert.equal(summary.action, 'deferred')
     assert.equal(annotateCalls.length, 1)
     assert.match(annotateCalls[0] ?? '', /cleanup deferred/)
-  })
-})
-
-test('cleanupOrphanedWorktree: identical priorOutcome skips the kept-all annotation (PMR-PB3Z 3.1)', async () => {
-  await withPaneId(undefined, async () => {
-    const fixture = makeOrphanFixture('pi-flow-orphan-dedupe-ka-')
-    // A commit that never reached main — merged proof must fail.
-    commit(fixture.wtPath, 'b.txt', 'unmerged feature work')
-
-    // First pass captures the byte-stable kept-all reason.
-    const firstExec = makeOrphanExec({ agents: [] })
-    const firstAnnotateCalls: string[] = []
-    const firstSummary = await cleanupOrphanedWorktree(
-      { exec: firstExec.exec } as unknown as ExtensionAPI,
-      makeFakeEffects(true),
-      makeInput(fixture, {
-        annotate: async (_ref, body) => {
-          firstAnnotateCalls.push(body)
-        },
-      }),
-    )
-    assert.equal(firstSummary.action, 'kept-all')
-    assert.equal(firstAnnotateCalls.length, 1)
-
-    const { exec } = makeOrphanExec({ agents: [] })
-    const annotateCalls: string[] = []
-    const summary = await cleanupOrphanedWorktree(
-      { exec } as unknown as ExtensionAPI,
-      makeFakeEffects(true),
-      makeInput(fixture, {
-        annotate: async (_ref, body) => {
-          annotateCalls.push(body)
-        },
-        priorOutcome: {
-          action: firstSummary.action,
-          reason: firstSummary.reason,
-        },
-      }),
-    )
-    assert.equal(summary.action, 'kept-all')
-    assert.equal(summary.reason, firstSummary.reason)
-    assert.equal(
-      annotateCalls.length,
-      0,
-      'identical kept-all state must not re-annotate the kept note',
-    )
-    assert.ok(existsSync(fixture.wtPath), 'orphan directory kept')
   })
 })

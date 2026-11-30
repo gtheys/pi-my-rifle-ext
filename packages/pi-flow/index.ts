@@ -2646,10 +2646,8 @@ export default function (
           cleanupLine = `Worktree cleanup: removed ${resolved?.path ?? ''}.`
         } else if (summary.action === 'noop') {
           cleanupLine = 'Worktree cleanup: no flow worktree bound.'
-        } else if (summary.action === 'deferred') {
-          cleanupLine = `Worktree cleanup: deferred (${summary.reason}).`
         } else {
-          cleanupLine = `Worktree cleanup: kept (${summary.reason}).`
+          cleanupLine = `Worktree cleanup: deferred (${summary.reason}).`
         }
         if (summary.action === 'removed' && getActiveFlowRef() === ref) {
           setActiveFlowRef(null)

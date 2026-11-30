@@ -68,7 +68,7 @@ function attemptRecord(
 
 function sweep(
   at: string,
-  outcome: 'removed' | 'noop' | 'kept-all' | 'deferred',
+  outcome: 'removed' | 'noop' | 'deferred',
 ): FlowRunEvent {
   return { kind: 'worktree-sweep', at, ref: REF, source: 'sweep', outcome }
 }

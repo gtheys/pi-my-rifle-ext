@@ -15,13 +15,13 @@
  *   defers regardless of agent_status), same PMR-F5HB self-pane exclusion
  *   via ownPaneIdFromEnv().
  * - Why recovery text is mandatory: an orphan deferral is the LAST automated
- *   line — no herdr record exists to inspect, so every deferred/kept-all
+ *   line — no herdr record exists to inspect, so every deferred
  *   reason must name the exact blocker AND a manual recovery action.
  *
  * Guard order mirrors cleanupFlowWorktree: branch capture → read-only residue
  * classification (1.1/1.2, including the wt≠main invariant) → agent guard →
- * residue unlink + re-status → merged proof (decideAutoBranchDeleteLegacy
- * until PMR-V31Z 3.2 unifies it on PR state) →
+ * residue unlink + re-status → PR-state branch decision (ghPrState +
+ * decideAutoBranchDelete, unified for both modes by PMR-V31Z 3.2) →
  * declared removal → branch decision, best-effort prune + clearFlowBase →
  * annotation. The engine
  * NEVER throws, NEVER passes --force, and has no rm -rf / git clean
@@ -46,13 +46,8 @@ import {
   mainCheckout,
 } from './index.ts'
 import {
-  // AIDEV-NOTE: PMR-V31Z 3.2 — transitional: this file still runs cleanup
-  // through the pre-3.1 PMR-81SX decision (local merged-proof, keep-all);
-  // 3.2 switches the call below to the unified PR-state decideAutoBranchDelete
-  // and deletes decideAutoBranchDeleteLegacy in remove-guards.ts.
-  decideAutoBranchDeleteLegacy,
+  decideAutoBranchDelete,
   describePruneFailure,
-  type PrState,
 } from './remove-guards.ts'
 import { classifyResidue, removeGeneratedResidue } from './residue.ts'
 
@@ -71,7 +66,7 @@ export type OrphanCleanupInput = {
   // CleanupFlowWorktreeInput: the sweep passes the last journaled diagnosis
   // so an identical repeated orphan state writes no duplicate aven note.
   priorOutcome?: {
-    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    action: 'noop' | 'deferred' | 'removed'
     reason: string
   }
 }
@@ -89,8 +84,7 @@ export async function cleanupOrphanedWorktree(
   // byte-identical to input.priorOutcome (action AND reason) was confirmed
   // delivered by an earlier sweep, so the quiet retry skips the note while
   // action/reason stay unchanged and annotated=true carries the proof forward.
-  // Unlike the bound engine, the orphan kept-all note already goes through
-  // annotateOutcome, so this one seam covers every non-removed outcome.
+  // Every non-removed outcome goes through this one annotateOutcome seam.
   const isDuplicatePrior = (
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
@@ -162,9 +156,10 @@ export async function cleanupOrphanedWorktree(
     }
     // AIDEV-NOTE: PMR-PB3Z (fix-round blocker) — a detached-HEAD worktree
     // yields the literal branch name 'HEAD' (supplied or derived). The
-    // personal merged proof `git merge-base --is-ancestor HEAD main` would
-    // then resolve HEAD in the MAIN checkout — vacuously true — and an
-    // unmerged detached commit would be deleted as if merged. Defer BEFORE
+    // PR-state probe would then run `gh pr view HEAD` — no PR is ever
+    // queryable under that name, and even a "keep" verdict could not say
+    // WHICH commits it keeps, so an unmerged detached commit could be
+    // stranded or lost. Defer BEFORE
     // any status/agent/removal side effect and name a recovery action.
     if (actualBranch === 'HEAD') {
       return annotateOutcome(
@@ -174,10 +169,11 @@ export async function cleanupOrphanedWorktree(
     }
     // AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2) — a supplied note branch
     // can be valid AND merged while the worktree is checked out somewhere
-    // else entirely: the merged proof would clear the note branch and the
-    // removal would delete the worktree's actual (possibly unmerged) HEAD.
-    // The actual checkout must match the note branch before any side
-    // effect; a mismatch defers naming both branches and a recovery action.
+    // else entirely: the PR-state probe against the NOTE branch would
+    // green-light the removal while the worktree's actual (possibly
+    // unmerged) HEAD is deleted. The actual checkout must match the note
+    // branch before any side effect; a mismatch defers naming both branches
+    // and a recovery action.
     if (actualBranch !== branch) {
       return annotateOutcome(
         'deferred',
@@ -198,7 +194,7 @@ export async function cleanupOrphanedWorktree(
         `orphan worktree ${wtPath} is dirty-check-unverifiable: git status failed: ${status.stderr || status.stdout} — diagnose with git worktree list and inspect .git/worktrees/<id>; for broken metadata, run git worktree prune, then delete ${wtPath} manually only after genuine user work has been ruled out or preserved; for a plain non-worktree directory, delete ${wtPath} manually under the same guard`,
       )
     }
-    // Resolve main only for dirty worktrees and reuse it for merged proof.
+    // Resolve main only for dirty worktrees and reuse it for the PR probe.
     let resolvedMain: string | undefined
     let residueFiles: string[] = []
     if (status.stdout.trim() !== '') {
@@ -276,9 +272,11 @@ export async function cleanupOrphanedWorktree(
       }
     }
 
-    // Personal mode proves ancestry locally; work mode uses PR state.
-    // The legacy PMR-81SX decision owns the verdict until PMR-V31Z 3.2
-    // moves this call site to the unified PR-state decideAutoBranchDelete.
+    // AIDEV-NOTE: PMR-V31Z 3.2 — both modes decide on GitHub PR state
+    // (ghPrState); the personal local merge-base probe (PMR-81SX's
+    // merged-proof) is gone. Only a MERGED PR (or force) deletes the branch;
+    // every unproven state keeps the branch while the worktree is removed
+    // (see decideAutoBranchDelete in worktree/remove-guards.ts).
     let main: string
     try {
       if (resolvedMain !== undefined) {
@@ -292,31 +290,8 @@ export async function cleanupOrphanedWorktree(
         `cannot resolve main checkout: ${(error as Error).message} — resolve the repository state manually; the next sweep retries automatically`,
       )
     }
-    let prState: PrState = 'NO_PR'
-    let localMergedProof = false
-    if (input.mode === 'personal') {
-      const proof = await pi.exec(
-        'git',
-        ['merge-base', '--is-ancestor', branch, 'main'],
-        { cwd: main },
-      )
-      if (proof.code === 0) {
-        localMergedProof = true
-      }
-    } else {
-      prState = await ghPrState(pi, main, branch)
-    }
-    const decision = decideAutoBranchDeleteLegacy({
-      mode: input.mode,
-      prState,
-      localMergedProof,
-    })
-    if (decision.action === 'keep-all') {
-      return annotateOutcome(
-        'kept-all',
-        `${decision.reason} — recover manually: merge ${branch} into main, then let the next sweep retry; or remove the orphan by hand (git worktree remove ${wtPath})`,
-      )
-    }
+    const prState = await ghPrState(pi, main, branch)
+    const decision = decideAutoBranchDelete({ prState })
 
     // Declare the exact command before acting (PMR-VDVJ). Plain
     // `git worktree remove` refuses dirty or locked worktrees; there is no

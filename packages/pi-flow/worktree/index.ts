@@ -52,11 +52,7 @@ import {
 } from './herdr.ts'
 import {
   type BranchDeleteDecision,
-  // AIDEV-NOTE: PMR-V31Z 3.2 — transitional: this file still runs cleanup
-  // through the pre-3.1 PMR-81SX decision (local merged-proof, keep-all);
-  // 3.2 switches the call below to the unified PR-state decideAutoBranchDelete
-  // and deletes decideAutoBranchDeleteLegacy in remove-guards.ts.
-  decideAutoBranchDeleteLegacy,
+  decideAutoBranchDelete,
   decideBranchDelete,
   describePruneFailure,
   type PrState,
@@ -583,11 +579,11 @@ export async function ghPrState(
 // Decision injection (PMR-81SX fix round): opts.branchDecision, when
 // present, replaces the ghPrState + decideBranchDelete re-derivation —
 // manual removeFlow passes no decision (re-derive as always); the auto
-// cleanup path injects ONLY a 'delete' verdict (its keep verdicts never
-// reach the core — deleteBranch stays false so the default skip note
-// reproduces byte-identically). AutoBranchDeleteDecision has no 'refuse'
-// variant, so the manual path's refuse handling stays where the refuse
-// decisions actually originate: the re-derivation branch.
+// cleanup path injects ONLY a 'delete' verdict (its keep-branch verdict
+// never reaches the core — deleteBranch stays false so the default skip
+// note reproduces byte-identically). AutoBranchDeleteDecision has no
+// 'refuse' variant, so the manual path's refuse handling stays where the
+// refuse decisions actually originate: the re-derivation branch.
 export type RemoveWorktreeOpts = {
   path: string
   force: boolean
@@ -595,8 +591,8 @@ export type RemoveWorktreeOpts = {
   ref: string
   // AIDEV-NOTE: PMR-81SX fix round — pre-made branch-delete decision for the
   // AUTO path. Only the 'delete' verdict is injectable: keep verdicts never
-  // reach the core (cleanupFlowWorktree skips injection for keep-branch/
-  // keep-all), and AutoBranchDeleteDecision has no 'refuse' variant, so a
+  // reach the core (cleanupFlowWorktree skips injection for keep-branch),
+  // and AutoBranchDeleteDecision has no 'refuse' variant, so a
   // refuse can only arise on the manual re-derivation path below.
   branchDecision?: { action: 'delete' }
 }
@@ -772,10 +768,10 @@ export type CleanupAnnotate =
 // in-flight agent (including unknown agent_status — herdr's state
 // strings are not enumerated in code, so ANY matched agent defers), or an
 // agentList failure all keep the worktree untouched. Halt/pause never reach
-// this code — only the done path calls it. Merged-proof is RE-DERIVED here
-// (git merge-base --is-ancestor in the main checkout) because the loop's
-// mergeAuthorized proves authorization only, not that the merge actually
-// executed on the main checkout.
+// this code — only the done path calls it. Branch removal is decided from
+// GitHub PR state here (ghPrState + decideAutoBranchDelete, PMR-V31Z 3.2):
+// the loop's merge authorization proves permission, not that the PR was
+// actually merged, so the cleanup re-checks PR state in the done path.
 export type CleanupFlowWorktreeInput = {
   ref: string
   mode: 'work' | 'personal'
@@ -792,13 +788,13 @@ export type CleanupFlowWorktreeInput = {
   // identical repeated state writes no duplicate aven note; the /flow done
   // inline path passes no prior and always annotates its first diagnosis.
   priorOutcome?: {
-    action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+    action: 'noop' | 'deferred' | 'removed'
     reason: string
   }
 }
 
 export type CleanupFlowWorktreeSummary = {
-  action: 'noop' | 'deferred' | 'kept-all' | 'removed'
+  action: 'noop' | 'deferred' | 'removed'
   reason: string
   // AIDEV-NOTE: PMR-TE7Q — true means delivered (or deduped against confirmed
   // delivery); false means failed and retriable. Absent means no note was due.
@@ -834,7 +830,6 @@ export async function cleanupFlowWorktree(
     action: CleanupFlowWorktreeSummary['action'],
     reason: string,
     pathForNote: string | undefined,
-    noteBody?: string,
   ): Promise<CleanupFlowWorktreeSummary> => {
     const summary: CleanupFlowWorktreeSummary = { action, reason }
     if (!input.annotate) {
@@ -846,10 +841,7 @@ export async function cleanupFlowWorktree(
       return summary
     }
     const pathText = pathForNote ?? 'unknown path'
-    let body = `worktree cleanup ${action} (${pathText}): ${reason}`
-    if (noteBody !== undefined) {
-      body = noteBody
-    }
+    const body = `worktree cleanup ${action} (${pathText}): ${reason}`
     try {
       const delivered = await input.annotate(input.ref, body)
       summary.annotated = delivered !== false
@@ -1014,53 +1006,20 @@ export async function cleanupFlowWorktree(
         wtPath,
       )
     }
-    let prState: PrState = 'NO_PR'
-    let localMergedProof = false
-    if (input.mode === 'personal') {
-      const proof = await pi.exec(
-        'git',
-        ['merge-base', '--is-ancestor', wtBranch, 'main'],
-        { cwd: main },
-      )
-      if (proof.code === 0) {
-        localMergedProof = true
-      }
-    } else {
-      prState = await ghPrState(pi, main, wtBranch)
-    }
+    // AIDEV-NOTE: PMR-V31Z 3.2 — both modes decide on GitHub PR state
+    // (ghPrState); the personal local merge-base probe (PMR-81SX's
+    // merged-proof) is gone. Only a MERGED PR (or force) deletes the branch;
+    // every unproven state keeps the branch while the worktree is removed
+    // (see decideAutoBranchDelete in worktree/remove-guards.ts).
+    const prState = await ghPrState(pi, main, wtBranch)
+    const decision = decideAutoBranchDelete({ prState })
 
-    const decision = decideAutoBranchDeleteLegacy({
-      mode: input.mode,
-      prState,
-      localMergedProof,
-    })
-    if (decision.action === 'keep-all') {
-      let reviewedAt = ''
-      try {
-        const head = await pi.exec('git', ['rev-parse', 'HEAD'], {
-          cwd: wtPath,
-        })
-        if (head.code === 0) {
-          reviewedAt = head.stdout.trim()
-        }
-      } catch {
-        // best-effort: sha omitted when rev-parse fails
-      }
-      let note = `worktree kept (${wtPath}): ${decision.reason}`
-      if (reviewedAt !== '') {
-        note = `${note} — merged-proof/PR state unproven, reviewed-at: ${reviewedAt}`
-      }
-      // AIDEV-NOTE: PMR-TE7Q — the custom kept-all body shares the same
-      // delivery-confirmed dedupe seam as every other non-removed outcome.
-      return annotateOutcome('kept-all', decision.reason, wtPath, note)
-    }
-
-    // AIDEV-NOTE: decision injection — the AUTO decision computed in step 5
-    // is passed verbatim (branchDecision) so the core's manual NO_PR/
-    // GH_MISSING re-derivation never vetoes a personal delete (personal
-    // flows never have PRs). For 'keep-branch' no decision is injected:
-    // deleteBranch is false, so the core's default skip ('delete_branch not
-    // requested') reproduces the previous note byte-identically.
+    // AIDEV-NOTE: decision injection — the AUTO decision computed here is
+    // passed verbatim (branchDecision) so the core's manual NO_PR/
+    // GH_MISSING re-derivation never vetoes an auto delete. For
+    // 'keep-branch' no decision is injected: deleteBranch is false, so the
+    // core's default skip ('delete_branch not requested') reproduces the
+    // previous note byte-identically.
     let branchDecision: { action: 'delete' } | undefined
     if (decision.action === 'delete') {
       branchDecision = { action: 'delete' }

@@ -22,7 +22,7 @@ import {
 } from './index.ts'
 import { cleanupOrphanedWorktree } from './orphan.ts'
 
-export type SweepOutcome = 'removed' | 'noop' | 'kept-all' | 'deferred'
+export type SweepOutcome = 'removed' | 'noop' | 'deferred'
 
 // AIDEV-NOTE: PMR-PB3Z 2.4 — the exact detail string written by pre-orphan
 // sweeps for a gone-noop. Keyed on byte-equality by the terminal-skip
@@ -302,37 +302,23 @@ async function journalSweepOutcome(
   // AIDEV-NOTE: PMR-7RJA — identical non-terminal retries keep journaling
   // and retrying quietly; changed states and terminal outcomes still notify.
   // The independent annotated=false delivery warning above always fires.
+  // PMR-V31Z 3.2: 'removed' is the only outcome that notifies — the only
+  // non-terminal outcome left is 'deferred', which stays quiet.
   const identicalNonTerminal =
     prior !== null &&
     !isTerminalSweepOutcome(summary.action) &&
     prior.outcome === summary.action &&
     prior.detail === summary.reason
-  if (
-    !identicalNonTerminal &&
-    (summary.action === 'removed' || summary.action === 'kept-all')
-  ) {
+  if (!identicalNonTerminal && summary.action === 'removed') {
     if (deps.notify !== undefined) {
-      let level: 'info' | 'warning'
       let message: string
-      if (summary.action === 'removed') {
-        level = 'info'
-        if (orphaned) {
-          message = `Sweep: removed orphaned flow worktree for ${ref}`
-        } else {
-          message = `Sweep: removed flow worktree for ${ref}`
-        }
+      if (orphaned) {
+        message = `Sweep: removed orphaned flow worktree for ${ref}`
       } else {
-        // kept-all means an unmerged worktree was deliberately left in
-        // place — worth surfacing as a warning so the user can look.
-        level = 'warning'
-        if (orphaned) {
-          message = `Sweep: kept orphaned flow worktree for ${ref} (${summary.reason})`
-        } else {
-          message = `Sweep: kept flow worktree for ${ref} (${summary.reason})`
-        }
+        message = `Sweep: removed flow worktree for ${ref}`
       }
       try {
-        deps.notify(message, level)
+        deps.notify(message, 'info')
       } catch {
         // A failed notify changes nothing else.
       }

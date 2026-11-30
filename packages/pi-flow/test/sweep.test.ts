@@ -19,7 +19,7 @@ function sweepEvent(overrides: {
   at: string
   ref?: string
   source?: 'flow-done' | 'sweep'
-  outcome: 'removed' | 'noop' | 'kept-all' | 'deferred'
+  outcome: 'removed' | 'noop' | 'deferred'
   detail?: string
 }): FlowRunEvent {
   const event: FlowRunEvent = {
@@ -48,8 +48,7 @@ test('isTerminalSweepOutcome: removed and noop are terminal', () => {
   assert.equal(isTerminalSweepOutcome('noop'), true)
 })
 
-test('isTerminalSweepOutcome: kept-all and deferred are not terminal', () => {
-  assert.equal(isTerminalSweepOutcome('kept-all'), false)
+test('isTerminalSweepOutcome: deferred is not terminal (PMR-V31Z 3.2: the only non-terminal outcome)', () => {
   assert.equal(isTerminalSweepOutcome('deferred'), false)
 })
 
@@ -667,7 +666,9 @@ interface SweepHarnessOptions {
   // dirt (or clear it) BETWEEN sweep runs of the same harness. Values are
   // full porcelain stdout strings, so a reason change is just a new value.
   dirtyStatusByCwd?: Map<string, string>
-  mergeBaseOk?: boolean
+  // AIDEV-NOTE: PMR-V31Z 3.2 — gh pr view answer for BOTH modes; MERGED is
+  // the done-flow happy path (the PR was merged before the sweep ran).
+  prState?: string
   agents?: unknown[]
   emptyHerdr?: boolean
   failAppend?: boolean
@@ -798,10 +799,6 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
   }
 
   const dirtyPaths = options.dirtyPaths ?? []
-  let mergeBaseCode = 1
-  if (options.mergeBaseOk === true) {
-    mergeBaseCode = 0
-  }
 
   if (options.bystanderWorktree === true) {
     worktrees.push({
@@ -884,8 +881,12 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
         stdout: `worktree ${mainDir}\nbranch refs/heads/main\n`,
       }
     }
-    if (command === 'git' && args[0] === 'merge-base') {
-      return { code: mergeBaseCode, stdout: '', stderr: '' }
+    if (command === 'gh') {
+      let state = 'MERGED'
+      if (options.prState !== undefined) {
+        state = options.prState
+      }
+      return { code: 0, stdout: JSON.stringify({ state }), stderr: '' }
     }
     // AIDEV-NOTE: PMR-PB3Z (fix-round blocker 2) — `--abbrev-ref HEAD` in a
     // fixture worktree must answer with the branch that worktree sits on
@@ -1027,7 +1028,6 @@ test('sweep scenario 1: done+clean+merged removes worktree, declares with the re
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [defaultRef('PMR-SW1')],
-      mergeBaseOk: true,
     })
     await fx.run()
     const ref = 'PMR-SW1'
@@ -1058,7 +1058,6 @@ test('sweep scenario 2: done+dirty defers and a second run retries the cleanup',
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [defaultRef('PMR-SW2')],
-      mergeBaseOk: true,
       dirtyPaths: [path.join(SWEEP_WT_ROOT, 'pmr-sw2')],
     })
     await fx.run()
@@ -1089,21 +1088,22 @@ test('sweep scenario 2: done+dirty defers and a second run retries the cleanup',
   })
 })
 
-test('sweep scenario 3: done+unmerged keeps all, marker kept-all, no removal', async () => {
+test('sweep scenario 3: done+OPEN PR removes the worktree, keeps the branch, marker removed', async () => {
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [defaultRef('PMR-SW3')],
-      mergeBaseOk: false,
+      prState: 'OPEN',
     })
     await fx.run()
     const ref = 'PMR-SW3'
-    assert.equal(fx.herdrRemoves.length, 0, 'worktree kept')
-    assert.equal(fx.branchDeletes.length, 0, 'branch kept')
+    assert.equal(fx.herdrRemoves.length, 1, 'worktree removed')
+    assert.equal(fx.branchDeletes.length, 0, 'branch kept until the PR merges')
     const markers = fx.markersFor(ref)
     assert.equal(markers.length, 1)
-    assert.equal(markers[0].outcome, 'kept-all')
+    assert.equal(markers[0].outcome, 'removed')
     assert.equal(fx.annotations.length, 1)
-    assert.match(fx.annotations[0].body, /worktree kept/)
+    assert.match(fx.annotations[0].body, /branch kept/)
+    assert.match(fx.annotations[0].body, /PR still open/)
   })
 })
 
@@ -1111,7 +1111,6 @@ test('sweep scenario 4: not-done labels produce zero cleanup execs and zero mark
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [{ ref: 'PMR-SW4', labels: ['planned', 'active'] }],
-      mergeBaseOk: true,
     })
     await fx.run()
     const wtPath = fx.wtPathFor('PMR-SW4')
@@ -1133,7 +1132,6 @@ test('sweep scenario 5: foreign gitRoot skipped before aven', async () => {
       refs: [
         { ref: 'PMR-SW5', labels: DONE_LABELS, gitRoot: '/some-other-repo' },
       ],
-      mergeBaseOk: true,
     })
     await fx.run()
     assert.deepEqual(fx.avenRefs(), [], 'no aven exec for foreign gitRoot')
@@ -1161,7 +1159,6 @@ test('sweep scenario 6: terminal marker skips aven entirely on later runs', asyn
           ],
         },
       ],
-      mergeBaseOk: true,
     })
     await fx.run()
     await fx.run()
@@ -1182,7 +1179,6 @@ test('sweep scenario 7: empty herdr list still resolves and removes a journaled 
     const fx = makeSweepHarness({
       refs: [defaultRef(ref)],
       emptyHerdr: true,
-      mergeBaseOk: true,
     })
     await fx.run()
     assert.deepEqual(fx.avenRefs(), [ref], 'journal note is inspected')
@@ -1200,7 +1196,6 @@ test('sweep scenario 8: readLabels null skips the ref without a marker', async (
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [{ ref: 'PMR-SW8', labels: null }],
-      mergeBaseOk: true,
     })
     await fx.run()
     assert.equal(fx.herdrRemoves.length, 0)
@@ -1217,7 +1212,6 @@ test('sweep scenario 9: appendEvent failure does not throw out of the sweep', as
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [defaultRef('PMR-SW9')],
-      mergeBaseOk: true,
       failAppend: true,
     })
     // Must resolve, not reject — the sweep is never-throw by contract.
@@ -1235,7 +1229,6 @@ test('sweep scenario 10: deterministic ref order; mid-flight ref with a bound no
         { ref: 'PMR-SWZ', labels: midLabels },
         { ref: 'PMR-SWA', labels: DONE_LABELS },
       ],
-      mergeBaseOk: true,
     })
     // Harness listRefs sorts, so processing order is deterministic.
     // The mid-flight ref fails the labels-done gate BEFORE aven, so only
@@ -1270,7 +1263,6 @@ test('sweep scenario 11: residue-only dirt on a done+merged worktree is removed 
     try {
       const fx = makeSweepHarness({
         refs: [{ ref: 'PMR-SWR1', labels: DONE_LABELS, residue: 'identical' }],
-        mergeBaseOk: true,
         mainDir,
       })
       await fx.run()
@@ -1322,7 +1314,6 @@ test('sweep scenario 12: changed residue is discarded and the worktree is remove
     try {
       const fx = makeSweepHarness({
         refs: [{ ref: 'PMR-SWR2', labels: DONE_LABELS, residue: 'changed' }],
-        mergeBaseOk: true,
         mainDir,
       })
       await fx.run()
@@ -1372,7 +1363,6 @@ test('sweep scenario 13: orphan clean+merged is removed via declared git worktre
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [{ ref: 'PMR-SWO1', labels: DONE_LABELS, orphan: true }],
-      mergeBaseOk: true,
       bystanderWorktree: true,
     })
     const ref = 'PMR-SWO1'
@@ -1432,7 +1422,6 @@ test('sweep scenario 14: orphan with a live agent inside defers, removes nothing
     const wtPath = path.join(SWEEP_WT_ROOT, ref.toLowerCase())
     const fx = makeSweepHarness({
       refs: [{ ref, labels: DONE_LABELS, orphan: true }],
-      mergeBaseOk: true,
       bystanderWorktree: true,
       agents: [
         // Raw herdr 0.8.2 agent shape (agentList parses agent/agent_status/
@@ -1477,7 +1466,6 @@ test('sweep scenario 15: orphan removal whose marker append fails leaves no mark
   await withFakeAven('', 'ok', async () => {
     const fx = makeSweepHarness({
       refs: [{ ref: 'PMR-SWO3', labels: DONE_LABELS, orphan: true }],
-      mergeBaseOk: true,
       bystanderWorktree: true,
       failAppend: true,
     })
@@ -1519,7 +1507,6 @@ test('sweep scenario 16: true-gone is a terminal noop with the verified-absent d
           ),
         },
       ],
-      mergeBaseOk: true,
     })
     const ref = 'PMR-SWO4'
     await fx.run()
@@ -1567,7 +1554,6 @@ test('sweep scenario 17: legacy gone-noop over an on-disk orphan is re-processed
           ],
         },
       ],
-      mergeBaseOk: true,
       bystanderWorktree: true,
     })
     const wtPath = fx.wtPathFor(ref)
@@ -1639,7 +1625,6 @@ test('sweep scenario 18: legacy gone-noop over a truly absent path re-marks term
           ],
         },
       ],
-      mergeBaseOk: true,
     })
 
     await fx.run()
@@ -1726,7 +1711,6 @@ test('sweep scenario 19: non-legacy terminal markers still skip before any aven 
           ],
         },
       ],
-      mergeBaseOk: true,
     })
     await fx.run()
     assert.deepEqual(
@@ -1837,7 +1821,6 @@ test('sweep scenario 20: identical deferrals annotate once, changed state re-ann
     const fx = makeSweepHarness({
       refs: [defaultRef(ref)],
       dirtyStatusByCwd,
-      mergeBaseOk: true,
     })
     const wtPath = fx.wtPathFor(ref)
     const statusProbes = () =>
@@ -1911,31 +1894,36 @@ for (const orphan of [false, true]) {
   if (orphan) {
     bindingName = 'orphan'
   }
-  test(`sweep scenario 21: identical ${bindingName} kept-all retries notify once but keep journaling (PMR-7RJA)`, async () => {
+  // AIDEV-NOTE: PMR-7RJA scenarios re-pinned by PMR-V31Z 3.2 — kept-all died
+  // with the local merged-proof, so the non-terminal subject of these pins is
+  // now the only surviving non-terminal outcome: 'deferred'.
+  test(`sweep scenario 21: identical ${bindingName} deferred retries stay quiet but keep journaling (PMR-7RJA)`, async () => {
     await withFakeAven('', 'ok', async () => {
       const ref = `PMR-7RJA-${bindingName.toUpperCase()}`
+      const wtPath = path.join(SWEEP_WT_ROOT, ref.toLowerCase())
       const fx = makeSweepHarness({
         refs: [{ ref, labels: DONE_LABELS, orphan }],
-        mergeBaseOk: false,
+        dirtyPaths: [wtPath],
       })
-      const mergeProofProbes = () =>
+      const statusProbes = () =>
         fx.calls.filter(
           (call) =>
-            call.command === 'git' && call.args.startsWith('merge-base'),
+            call.cwd === wtPath &&
+            call.command === 'git' &&
+            call.args === 'status --porcelain -uall',
         ).length
 
       await fx.run()
-      assert.equal(fx.notifications.length, 1)
-      assert.equal(fx.notifications[0]?.level, 'warning')
-      assert.match(fx.notifications[0]?.message ?? '', /kept .*flow worktree/)
+      assert.equal(fx.notifications.length, 0, 'deferred outcomes never toast')
       assert.equal(fx.markersFor(ref).length, 1)
-      const probesAfterFirstRun = mergeProofProbes()
+      assert.equal(fx.annotations.length, 1)
+      const probesAfterFirstRun = statusProbes()
 
       await fx.run()
       assert.equal(
         fx.notifications.length,
-        1,
-        'an identical non-terminal outcome does not repeat its toast',
+        0,
+        'an identical non-terminal outcome stays quiet',
       )
       assert.equal(
         fx.markersFor(ref).length,
@@ -1948,10 +1936,10 @@ for (const orphan of [false, true]) {
         'the confirmed durable note remains deduped',
       )
       assert.ok(
-        mergeProofProbes() > probesAfterFirstRun,
+        statusProbes() > probesAfterFirstRun,
         'the quiet retry still re-attempts cleanup',
       )
-      assert.ok(existsSync(fx.wtPathFor(ref)), 'the unmerged worktree remains')
+      assert.ok(existsSync(fx.wtPathFor(ref)), 'the dirty worktree remains')
     })
   })
 }
@@ -1961,7 +1949,7 @@ for (const orphan of [false, true]) {
   if (orphan) {
     bindingName = 'orphan'
   }
-  test(`sweep scenario 22: a changed ${bindingName} kept-all diagnosis notifies again (PMR-7RJA)`, async () => {
+  test(`sweep scenario 22: a changed ${bindingName} deferred diagnosis re-annotates (PMR-7RJA)`, async () => {
     await withFakeAven('', 'ok', async () => {
       const ref = `PMR-7RJA-CHANGED-${bindingName.toUpperCase()}`
       const fx = makeSweepHarness({
@@ -1976,31 +1964,33 @@ for (const orphan of [false, true]) {
                 at: 't2',
                 ref,
                 source: 'sweep',
-                outcome: 'kept-all',
-                detail: 'the previous unmerged diagnosis',
+                outcome: 'deferred',
+                detail: 'the previous stale diagnosis',
                 annotated: true,
               },
             ],
           },
         ],
-        mergeBaseOk: false,
+        dirtyPaths: [path.join(SWEEP_WT_ROOT, ref.toLowerCase())],
       })
 
       await fx.run()
 
-      assert.equal(fx.notifications.length, 1)
-      assert.equal(fx.notifications[0]?.level, 'warning')
-      assert.match(fx.notifications[0]?.message ?? '', /kept .*flow worktree/)
-      assert.doesNotMatch(
-        fx.notifications[0]?.message ?? '',
-        /the previous unmerged diagnosis/,
+      assert.equal(
+        fx.notifications.length,
+        0,
+        'deferred outcomes never toast, even on a changed diagnosis',
       )
       assert.equal(fx.annotations.length, 1, 'the changed state writes a note')
+      assert.doesNotMatch(
+        fx.annotations[0]?.body ?? '',
+        /the previous stale diagnosis/,
+      )
       assert.equal(fx.markersFor(ref).length, 2)
     })
   })
 
-  test(`sweep scenario 23: ${bindingName} kept-all to terminal removal still notifies (PMR-7RJA)`, async () => {
+  test(`sweep scenario 23: ${bindingName} deferred to terminal removal still notifies (PMR-7RJA)`, async () => {
     await withFakeAven('', 'ok', async () => {
       const ref = `PMR-7RJA-REMOVED-${bindingName.toUpperCase()}`
       const fx = makeSweepHarness({
@@ -2015,14 +2005,13 @@ for (const orphan of [false, true]) {
                 at: 't2',
                 ref,
                 source: 'sweep',
-                outcome: 'kept-all',
-                detail: 'the previous unmerged diagnosis',
+                outcome: 'deferred',
+                detail: 'the previous stale diagnosis',
                 annotated: true,
               },
             ],
           },
         ],
-        mergeBaseOk: true,
       })
 
       await fx.run()
@@ -2048,28 +2037,27 @@ for (const orphan of [false, true]) {
     })
   })
 
-  test(`sweep scenario 24: identical ${bindingName} kept-all delivery failures still warn every time (PMR-7RJA)`, async () => {
+  test(`sweep scenario 24: identical ${bindingName} deferred delivery failures still warn every time (PMR-7RJA)`, async () => {
     await withFakeAven('', 'ok', async () => {
       const ref = `PMR-7RJA-DELIVERY-${bindingName.toUpperCase()}`
       const fx = makeSweepHarness({
         refs: [{ ref, labels: DONE_LABELS, orphan }],
-        mergeBaseOk: false,
+        dirtyPaths: [path.join(SWEEP_WT_ROOT, ref.toLowerCase())],
         failAnnotations: true,
       })
 
       await fx.run()
-      assert.equal(fx.notifications.length, 2)
+      assert.equal(fx.notifications.length, 1)
       assert.match(fx.notifications[0]?.message ?? '', /delivery failed/)
-      assert.match(fx.notifications[1]?.message ?? '', /kept .*flow worktree/)
 
       await fx.run()
       assert.equal(
         fx.notifications.length,
-        3,
+        2,
         'the retry adds only the independent delivery-failure warning',
       )
-      assert.equal(fx.notifications[2]?.level, 'warning')
-      assert.match(fx.notifications[2]?.message ?? '', /delivery failed/)
+      assert.equal(fx.notifications[1]?.level, 'warning')
+      assert.match(fx.notifications[1]?.message ?? '', /delivery failed/)
       assert.equal(
         fx.annotations.length,
         2,

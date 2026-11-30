@@ -1034,6 +1034,9 @@ interface CleanupExecOptions {
   // AIDEV-NOTE: PMR-V31Z — the PMR-YG2N mergeBaseCode knob (exit code for
   // `git merge-base --is-ancestor`) was deleted with the ancestry probe it
   // simulated; the merge-base mock leg now always serves "merged" (0).
+  // AIDEV-NOTE: PMR-V31Z 3.2 — `gh pr view` answer for both modes; MERGED is
+  // the done-flow happy path (the PR merged before the done branch ran).
+  prState?: string
 }
 
 function makeCleanupExec(options: CleanupExecOptions): FlowExec {
@@ -1083,6 +1086,13 @@ function makeCleanupExec(options: CleanupExecOptions): FlowExec {
       // PMR-V31Z: the ancestry probe that consulted this is deleted; the
       // mock keeps serving "merged" (0) for any latent caller.
       return { code: 0, stdout: '', stderr: '' }
+    }
+    if (command === 'gh') {
+      let state = 'MERGED'
+      if (options.prState !== undefined) {
+        state = options.prState
+      }
+      return { code: 0, stdout: JSON.stringify({ state }), stderr: '' }
     }
     if (command === 'git' && argv === 'worktree list --porcelain') {
       return { code: 0, stdout: `worktree ${HANDLER_WS}\n`, stderr: '' }
@@ -1443,6 +1453,50 @@ test('flow handler: done + unverified closeout evidence refuses the terminal tre
       journal,
       /"kind":"phase-start"/,
       'no phase-start may be journaled on the refused leg',
+    )
+  })
+  rmSync(wtDir, { recursive: true, force: true })
+})
+
+// AIDEV-NOTE: PMR-V31Z 3.2 — an unmerged (OPEN PR) done flow removes the
+// worktree but KEEPS the branch; the done-branch notify labels it removed
+// (there is no kept-all outcome anymore). Re-based onto the PMR-V31Z
+// close-out gate: the journaled effect must verify FIRST — only then does
+// the PR-state consult decide the cleanup.
+test('flow handler: done + OPEN-PR worktree removes worktree, keeps branch (PMR-V31Z 3.2)', async () => {
+  const ref = 'PMR-KEPT2'
+  const wtDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-kept-wt-'))
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeWorktreeNote(wtDir, 'feat/kept-one')
+  seedRunStart(ref)
+  seedPrEffect(ref)
+  const calls: string[] = []
+  await withHandlerEnv(async () => {
+    const { handler, sent } = captureFlowCommand(
+      makeCleanupExec({
+        wtPath: wtDir,
+        wtBranch: 'feat/kept-one',
+        dirty: false,
+        calls,
+        prState: 'OPEN',
+      }),
+    )
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(ref, flowCtx(notifications))
+    assert.equal(sent.length, 0)
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0].level, 'info')
+    assert.match(notifications[0].message, /Worktree cleanup: removed/)
+    assert.doesNotMatch(notifications[0].message, /Worktree cleanup: deferred/)
+    const journal = readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8')
+    assert.match(journal, /"outcome":"removed"/)
+    assert.ok(
+      calls.some((call) => call.startsWith('herdr worktree remove')),
+      'worktree removed despite the open PR',
+    )
+    assert.ok(
+      calls.every((call) => !call.startsWith('git branch -D')),
+      'branch kept while the PR is open',
     )
   })
   rmSync(wtDir, { recursive: true, force: true })
