@@ -87,19 +87,27 @@ test('buildDeviationReviewPrompt: insufficient-spec prompt still carries the ver
   assert.ok(prompt.includes('- deviation:'))
 })
 
-// --- PMR-C6AK: personal deviation gate routes to the code_review gate ---
+// --- PMR-V31Z 1.2: personal deviation gate routes to flow_phase_complete ---
 
-test('personal deviation gate: 0-deviation and accept targets are the code_review gate', () => {
+test('personal deviation gate: 0-deviation and accept targets are flow_phase_complete(validate)', () => {
   const section = buildDeviationGateSection('personal', 'PMR-C6AK', false)
-  assert.match(section, /continue to the human code-review gate/)
-  assert.match(section, /On "accept": proceed to the human code-review gate/)
-  assert.match(section, /BEFORE the code_review call/)
-  assert.ok(!section.includes('then flow_land (review-gate step 9).'))
+  assert.match(section, /then call the flow_phase_complete tool with/)
+  assert.match(section, /ref=PMR-C6AK and phase="validate"/)
+  assert.match(section, /the loop then advances to the/)
+  assert.match(section, /feedback phase, which owns the PR delivery/)
+  assert.match(section, /On "accept": call the flow_phase_complete tool with/)
+  assert.match(
+    section,
+    /BEFORE the flow_phase_complete\(phase="validate"\) call/,
+  )
+  assert.ok(!section.includes('flow_land'))
+  assert.ok(!section.includes('code_review'))
 })
 
-test('personal oneshot deviation gate keeps the same code_review targets', () => {
+test('personal oneshot deviation gate keeps the same flow_phase_complete targets', () => {
   const section = buildDeviationGateSection('personal', 'PMR-C6AK', true)
-  assert.match(section, /continue to the human code-review gate/)
+  assert.match(section, /then call the flow_phase_complete tool with/)
+  assert.match(section, /ref=PMR-C6AK and phase="validate"/)
 })
 
 test('work deviation gate: targets unchanged (flow_phase_complete then flow_land)', () => {

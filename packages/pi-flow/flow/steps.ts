@@ -12,7 +12,11 @@
 // prose steps in validate/prompt.ts), so flow_submit evidence is all they get.
 // Subtask 1.2 binds the prompt letters (D1/D2/D3/H1, the plan approval wait)
 // to these names with AIDEV anchors and makes flow_submit warn (advisory,
-// never reject) on an unregistered name.
+// never reject) on an unregistered name. PMR-V31Z 1.2: H1 is retired from
+// the PROMPTS — the human code_review gate is deleted from the personal
+// validate prompt — but the validate.code-review registry name stays: the
+// code_review tool still machine-emits step-start/step-stop{validate.code-review}
+// until phase 7 cleans up the tool.
 //
 // AIDEV-NOTE: PMR-S7FQ — three MORE evidence-only names follow that same shape
 // (registered vocabulary, NO machine-emitted step-start/step-stop pair, so

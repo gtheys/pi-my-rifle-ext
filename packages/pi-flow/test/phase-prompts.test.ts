@@ -444,12 +444,13 @@ test('yolo plan: prompt auto-applies classifySize and self-approves (yolo 4.1)',
   assert.match(p, /SAME turn/)
 })
 
-// AIDEV-NOTE: yolo 4.2 — byte-pin the non-yolo personal validate prompt so
-// the yolo branch can never leak into it. The golden text is POST-5NZB-4.1:
-// it carries the validate.review-tool / validate.land prose added by
-// PMR-GXFR AND the PMR-5NZB 4.1 step-9 rewrite (flow_land integrates
-// automatically after the pass — no manual rebase, no re-review), so this
-// pin asserts "unchanged since PMR-5NZB 4.1", not the original pre-yolo
+// AIDEV-NOTE: yolo 4.2 (rewritten by PMR-V31Z 1.2) — byte-pin the non-yolo
+// personal validate prompt so the yolo branch can never leak into it. The
+// golden text is PMR-V31Z 1.2: it carries the validate.review-tool prose
+// (PMR-GXFR) and ENDS at the deviation gate — the human code-review gate,
+// the flow_land landing and the validate.land journaling are all deleted;
+// the loop advances to feedback, which owns the PR delivery. This pin
+// asserts "unchanged since PMR-V31Z 1.2", not the original pre-yolo
 // invariant.
 const NON_YOLO_PERSONAL_VALIDATE_PROMPT = `Validate phase (PIV flow). Mode: personal. Ref: TP-1.
 Personal-mode validation: there is no cluster — the human is the test
@@ -478,8 +479,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
    aven note on TP-1 (append "reviewed-at: <git rev-parse HEAD>") and
    STOP — the flow loop re-runs implement automatically.
 
-Review gate (part 1: review tool + blockers) — run ONLY after validation has
-fully passed:
+Review gate — run ONLY after validation has fully passed:
 
 6a. Pin the diff base ONCE, before the review gate: BASE_SHA is the
    creation-time flow base SHA recorded at worktree create — read it with
@@ -524,17 +524,15 @@ fully passed:
    On blockers_count > 0: record each blocker as an aven note on TP-1
    (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — the
    flow loop re-runs implement automatically (retry budget applies); do not
-   run implement yourself. When
-   blockers_count is 0, the deviation gate below runs next, THEN the human
-   code-review gate at the end of this prompt. Journal the verdict with the
-   flow_submit tool using step="validate.review-tool" and
-   output.phase="validate" (registered evidence-only name for the review
-   tool's blockers_count; advisory only, it never replaces the gates or the
-   phase-completion label).
+   run implement yourself. When blockers_count is 0, the deviation gate
+   below runs next. Journal the verdict with the flow_submit tool using
+   step="validate.review-tool" and output.phase="validate" (registered
+   evidence-only name for the review tool's blockers_count; advisory only,
+   it never replaces the gates or the phase-completion label).
 
 Deviation gate — run ONLY after the review gate returned blockers_count: 0,
-and BEFORE the code_review call named in review-gate
-   step 9. Steps, in order:
+and BEFORE the flow_phase_complete(phase="validate") call that
+ends the validate phase. Steps, in order:
 
 D1. Resolve the spec source. Read the plan: run \`aven show TP-1 --full\` and trust ONLY
    the \`metadata field_id=... key=plan-path\` / value<<EOF heredoc blocks
@@ -560,52 +558,20 @@ D4. Read the tool result. The tool already parses the artifact STRICTLY
 deviations_count.
 D5. Route on the returned deviations_count:
    - 0 deviations: record an aven note on TP-1 reading
-     "no deviation from spec", then continue to the human code-review gate
-     (review-gate step 9: the code_review tool with ref=TP-1).
+     "no deviation from spec", then call the flow_phase_complete tool with
+     ref=TP-1 and phase="validate" — the loop then advances to the
+     feedback phase, which owns the PR delivery.
    - more than 0: present the full deviation report to the human via
      ask_user_question with exactly two options: "accept" and "fix". WAIT
      for the answer. Record the human decision as an aven note on TP-1
-     either way. On "accept": proceed to the human code-review gate
-     (review-gate step 9). On "fix": record the deviation
+     either way. On "accept": call the flow_phase_complete tool with
+     ref=TP-1 and phase="validate" — the loop then advances to the
+     feedback phase, which owns the PR delivery. On "fix": record the deviation
      report as an aven note on TP-1 (append "reviewed-at: <git rev-parse
      HEAD>") and STOP — do not land. The flow loop re-runs implement
-     automatically and points the agent at that note.
+     automatically and points the agent at that note.`
 
-Human code-review gate — run ONLY after the deviation gate returned
-0 deviations (or the human accepted the deviations):
-
-9. Call the code_review tool with ref=TP-1 — it opens tuicr on the flow
-   worktree and waits for the human's pass/fail.
-   On pass: call the flow_phase_complete tool with ref=TP-1 and
-   phase="validate" — it applies the "review-passed" label after
-   re-checking the gates; without it the flow halts at validate. Then call
-   the flow_land tool with ref=TP-1 and the route (merge-main). When main
-   advanced after the pass, flow_land integrates the branch onto current
-   main AUTOMATICALLY: a declared rebase in the flow worktree, the suite
-   re-run at the integrated head, and a lineage receipt — no fresh review.
-   On a conflict-pause result, resolve the conflicts in the flow worktree
-   (git add, git rebase --continue) and re-call flow_land; NEVER rebase by
-   hand, and NEVER re-run the review gates after an integration — the
-   lineage receipt carries the human pass forward. After flow_land returns
-   ok, merge the flow branch into main LOCALLY: first run
-   \`git worktree list\` — its first entry is the MAIN (non-worktree)
-   checkout — then run \`git -C <main repo path> merge --ff-only <branch>\`
-   ALONE, nothing appended: flow_land pinned that exact command and a
-   compound command (e.g. appending && git log) is refused.
-   NEVER push; git push stays blocked for the whole flow. No PR, no Jira
-   link step. If the ff-only merge fails, STOP and ask the human — do not
-   force, reset or rebase. After the merge succeeds, the flow loop advances
-   TP-1 into its personal feedback phase (wrap-up: outcome summary,
-   review-feedback tickets, done — PMR-81SX); do not do that close-out here.
-   Journal the landing with the flow_submit tool using step="validate.land"
-   and output.phase="validate" (registered evidence-only name for the
-   flow_land authorization plus the local ff-only merge; advisory only).
-10. On fail: the code_review tool already recorded the tuicr findings as an
-   aven note on TP-1. Add your own note on TP-1 containing
-   "reviewed-at: <git rev-parse HEAD>" and STOP — do not land. The flow loop
-   re-runs implement automatically (retry budget applies).`
-
-test('validate: non-yolo personal prompt is byte-identical to the post-5NZB-4.1 text (yolo 4.2)', async () => {
+test('validate: non-yolo personal prompt is byte-identical to the post-PMR-V31Z-1.2 text (yolo 4.2)', async () => {
   const result = await buildPhasePrompt('validate', BASE)
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return

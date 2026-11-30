@@ -316,73 +316,67 @@ test('parseValidateArgs: kind prefixes force the kind (PMR-PCVK)', () => {
   })
 })
 
-// --- PMR-C6AK: personal code-review gate in the validate prompt ---
+// --- PMR-V31Z 1.2: the personal validate prompt ends at the deviation gate ---
 // AIDEV-NOTE: PMR-GXFR — the work-mode golden below is byte-pinned POST-S7FQ:
 // it now carries the validate.review-tool / validate.land prose, so the pin
 // asserts "unchanged since post-S7FQ", not the original PMR-C6AK invariant.
 
-test('buildValidatePrompt: personal step 9 routes through the code_review tool', () => {
+test('buildValidatePrompt: personal prompt has no landing step and ends at D5 (PMR-V31Z 1.2)', () => {
   const p = buildValidatePrompt({
     mode: 'personal',
     ref: 'PMR-C6AK',
     scriptsDir: null,
   })
-  assert.ok(p.includes('code_review tool with ref=PMR-C6AK'))
-  // ordering: human test gate -> review blockers -> deviation gate -> code_review -> land/push
-  const codeReview = p.indexOf('code_review tool with ref=PMR-C6AK')
+  // no code_review / tuicr / local-merge / flow_land step anywhere
+  assert.ok(!p.includes('code_review'))
+  assert.ok(!p.includes('tuicr'))
+  assert.ok(!p.includes('flow_land'))
+  assert.ok(!p.includes('merge-main'))
+  assert.ok(!p.includes('merge --ff-only'))
+  // ordering: human test gate -> review blockers -> deviation gate ->
+  // flow_phase_complete (validate)
   const reviewGate = p.indexOf('blockers_count')
   const deviationGate = p.indexOf('Deviation gate')
-  const land = p.indexOf('flow_land')
+  const complete = p.indexOf('flow_phase_complete')
   assert.ok(reviewGate > 0)
   assert.ok(deviationGate > reviewGate)
-  assert.ok(codeReview > deviationGate, 'code_review gate after deviation gate')
   assert.ok(
-    land > codeReview,
-    'flow_land only after the human code-review pass',
+    complete > deviationGate,
+    'flow_phase_complete only after the deviation gate',
   )
-  assert.ok(p.includes('merge-main'))
-  assert.ok(!p.includes('push-main'))
-  assert.match(p, /merge --ff-only/)
-  assert.match(p, /do not push|Do not push|never push|NEVER push/)
-  assert.ok(!p.includes('BLOCKED until flow_land'))
-  assert.ok(p.includes('tuicr'))
+  // the prompt ENDS at D5's fix route-back — no step 9 / human gate follows
+  assert.match(
+    p,
+    /The flow loop re-runs implement\s+automatically and points the agent at that note\.$/,
+  )
 })
 
-// AIDEV-NOTE: PMR-5NZB 4.1 — step 9 routes the landing through flow_land's
-// AUTOMATIC integration: no manual mid-flow rebase, no re-pin, no post-rebase
-// re-review anywhere in the personal validate prompt.
-test('buildValidatePrompt: personal step 9 routes the landing through flow_land automatic integration (PMR-5NZB 4.1)', () => {
-  const p = buildValidatePrompt({
-    mode: 'personal',
-    ref: 'PMR-5NZB',
-    scriptsDir: null,
-  })
-  // the automatic-integration contract, in the agent's own words
-  assert.match(p, /integrates the branch onto current\s+main AUTOMATICALLY/)
-  assert.ok(p.includes('conflict-pause'))
-  assert.ok(p.includes('git rebase --continue'))
-  assert.match(p, /NEVER rebase by\s+hand/)
-  assert.match(p, /NEVER re-run the review gates after an integration/)
-  // the pre-integration STOP rule stays verbatim
-  assert.ok(
-    p.includes(
-      'If the ff-only merge fails, STOP and ask the human — do not\n   force, reset or rebase',
-    ),
-  )
-  // no PMR-7N3D-era guidance survives anywhere in the prompt
-  assert.ok(!/rebase-then-reland/i.test(p))
-  assert.ok(!p.includes('re-pin BASE_SHA'))
-  assert.ok(!p.includes('step 6a'))
-  assert.ok(!p.includes('re-run the validate gate'))
-})
-
-test('buildValidatePrompt: personal fail route names the tool-noted findings and the loop retry', () => {
+test('buildValidatePrompt: personal D5 pass routes call flow_phase_complete(validate) directly (PMR-V31Z 1.2)', () => {
   const p = buildValidatePrompt({
     mode: 'personal',
     ref: 'PMR-C6AK',
     scriptsDir: null,
   })
-  assert.match(p, /On fail: the code_review tool already recorded/)
+  assert.ok(p.includes('then call the flow_phase_complete tool with'))
+  assert.ok(p.includes('ref=PMR-C6AK and phase="validate"'))
+  assert.ok(
+    p.includes(
+      'the loop then advances to the\n     feedback phase, which owns the PR delivery.',
+    ),
+  )
+  assert.match(p, /On "accept": call the flow_phase_complete tool with/)
+  // the >0/fix route-back is unchanged (blocker-retry loop)
+  assert.match(p, /On "fix": record the deviation\s+report as an aven note/)
+})
+
+test('buildValidatePrompt: personal fail routes keep the reviewed-at marker and the loop retry', () => {
+  const p = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'PMR-C6AK',
+    scriptsDir: null,
+  })
+  assert.ok(!p.includes('code_review'))
+  assert.match(p, /reviewed-at: <git rev-parse HEAD>/)
   assert.ok(p.includes('flow loop'))
   assert.ok(!p.includes('/implement'))
 })

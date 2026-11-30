@@ -84,14 +84,13 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
 // route. The contract wording lives in review-gate.ts; review/verdict.ts
 // emits the verdict section natively from those shared constants
 // (PMR-5PCB), and this prompt restates it for artifacts written by hand.
-// AIDEV-NOTE: PMR-C6AK — the personal branch's step 9 is the HUMAN
-// code-review gate: the agent calls the code_review tool (tuicr on the flow
-// worktree), and only a human pass unlocks flow_phase_complete -> flow_land
-// (merge-main) -> LOCAL ff-only merge into main (never a push). Ordering:
-// human test gate -> review blockers ->
-// deviation gate -> code_review -> labels/land/merge, so review-passed can
-// only land after the human pass and the loop cannot advance to feedback
-// before the merge.
+// AIDEV-NOTE: PMR-C6AK (rewritten by PMR-V31Z 1.2) — the personal branch
+// USED to carry a step-9 human code-review gate (code_review/tuicr ->
+// flow_land merge-main -> local ff-only merge). That gate is DELETED: the
+// personal validate prompt now ends at the deviation gate, whose D5 pass
+// routes call flow_phase_complete(validate) and let the loop advance to the
+// feedback phase — feedback owns the PR delivery. Ordering:
+// human test gate -> review blockers -> deviation gate -> flow_phase_complete.
 // AIDEV-NOTE: PMR-S7FQ — two EVIDENCE-ONLY registry names cover the validate
 // boundaries the prompts already ask an agent to journal but that had no name,
 // so every honest flow_submit there drew the registry advisory (flow_submit
@@ -112,14 +111,14 @@ function buildReviewGateSection(
   mode: 'work' | 'personal',
   ref: string,
 ): string {
-  // AIDEV-NOTE: PMR-V31Z 1.1 — prompts are route-free: the work step 9
+  // AIDEV-NOTE: PMR-V31Z 1.1/1.2 — prompts are route-free: the work step 9
   // below calls flow_land without a route (the tool param is optional,
-  // default 'pr'). The personal gate's explicit route=merge-main prose is
-  // deleted by 1.2; the param itself dies in phase 4.
+  // default 'pr'; the param itself dies in phase 4). 1.2 deleted the
+  // personal code-review gate: the personal branch below stops at the
+  // review tool + blockers and names flow_land nowhere.
   if (mode === 'personal') {
     return `
-Review gate (part 1: review tool + blockers) — run ONLY after validation has
-fully passed:
+Review gate — run ONLY after validation has fully passed:
 
 ${buildBasePinStep(mode)}
 7. Call the review tool on this change (the fresh-context reviewer) with target
@@ -139,13 +138,11 @@ ${buildDeltaReviewStep(ref)}
    On blockers_count > 0: record each blocker as an aven note on ${ref}
    (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — the
    flow loop re-runs implement automatically (retry budget applies); do not
-   run implement yourself. When
-   blockers_count is 0, the deviation gate below runs next, THEN the human
-   code-review gate at the end of this prompt. Journal the verdict with the
-   flow_submit tool using step="validate.review-tool" and
-   output.phase="validate" (registered evidence-only name for the review
-   tool's blockers_count; advisory only, it never replaces the gates or the
-   phase-completion label).`
+   run implement yourself. When blockers_count is 0, the deviation gate
+   below runs next. Journal the verdict with the flow_submit tool using
+   step="validate.review-tool" and output.phase="validate" (registered
+   evidence-only name for the review tool's blockers_count; advisory only,
+   it never replaces the gates or the phase-completion label).`
   }
   let landing: string
   if (mode === 'work') {
@@ -193,71 +190,13 @@ ${buildDeltaReviewStep(ref)}
    applies); do not run implement yourself.`
 }
 
-// AIDEV-NOTE: PMR-C6AK — the personal human code-review gate, appended AFTER
-// the deviation gate so the textual order matches the execution order:
-// human test gate -> review blockers -> deviation gate -> code_review ->
-// labels/land/push. Only a human pass unlocks flow_phase_complete ->
-// flow_land (merge-main) -> local ff-only merge, so review-passed cannot
-// land before the human has seen the final state and the loop cannot reach
-// feedback before the merge. PMR-HYZA: never a push — the landing is a
-// LOCAL merge into main in the main (non-worktree) checkout.
-// AIDEV-NOTE: PMR-ZV9Y 1.2 step registry — this is the H1 human code-review
-// gate (the code_review tool boundary); it binds 1:1 to the registry name
-//   H1 = validate.code-review   (flow/steps.ts STEP_REGISTRY.validate)
-// so a machine step-start/step-stop{validate.code-review} event and this
-// prompt step refer to the same step. Rename in flow/steps.ts must be
-// reflected here.
-// AIDEV-NOTE: PMR-5NZB 4.1 — step 9 routes the landing through flow_land's
-// AUTOMATIC post-approval integration (tools/land.ts
-// runMergeMainIntegration): when main advanced after the pass, flow_land
-// rebases in the bound flow worktree, re-runs the suite at the integrated
-// head, and records the lineage receipt — the agent never rebases by hand
-// and never re-runs the review gates after an integration. Keep this text
-// in sync with the flow_land promptGuidelines and the checkMainAdvancement
-// stale refusal.
-function buildPersonalCodeReviewGate(ref: string): string {
-  return `
-Human code-review gate — run ONLY after the deviation gate returned
-0 deviations (or the human accepted the deviations):
-
-9. Call the code_review tool with ref=${ref} — it opens tuicr on the flow
-   worktree and waits for the human's pass/fail.
-   On pass: call the flow_phase_complete tool with ref=${ref} and
-   phase="validate" — it applies the "review-passed" label after
-   re-checking the gates; without it the flow halts at validate. Then call
-   the flow_land tool with ref=${ref} and the route (merge-main). When main
-   advanced after the pass, flow_land integrates the branch onto current
-   main AUTOMATICALLY: a declared rebase in the flow worktree, the suite
-   re-run at the integrated head, and a lineage receipt — no fresh review.
-   On a conflict-pause result, resolve the conflicts in the flow worktree
-   (git add, git rebase --continue) and re-call flow_land; NEVER rebase by
-   hand, and NEVER re-run the review gates after an integration — the
-   lineage receipt carries the human pass forward. After flow_land returns
-   ok, merge the flow branch into main LOCALLY: first run
-   \`git worktree list\` — its first entry is the MAIN (non-worktree)
-   checkout — then run \`git -C <main repo path> merge --ff-only <branch>\`
-   ALONE, nothing appended: flow_land pinned that exact command and a
-   compound command (e.g. appending && git log) is refused.
-   NEVER push; git push stays blocked for the whole flow. No PR, no Jira
-   link step. If the ff-only merge fails, STOP and ask the human — do not
-   force, reset or rebase. After the merge succeeds, the flow loop advances
-   ${ref} into its personal feedback phase (wrap-up: outcome summary,
-   review-feedback tickets, done — PMR-81SX); do not do that close-out here.
-   Journal the landing with the flow_submit tool using step="validate.land"
-   and output.phase="validate" (registered evidence-only name for the
-   flow_land authorization plus the local ff-only merge; advisory only).
-10. On fail: the code_review tool already recorded the tuicr findings as an
-   aven note on ${ref}. Add your own note on ${ref} containing
-   "reviewed-at: <git rev-parse HEAD>" and STOP — do not land. The flow loop
-   re-runs implement automatically (retry budget applies).`
-}
-
 // AIDEV-NOTE: Deviation gate section (PMR-BAGD) — appended to BOTH validate
 // prompts, AFTER the review gate section. Ordering contract: it runs once the
-// review gate returned blockers_count: 0, and BEFORE the flow_phase_complete
-// (phase="validate") / flow_land calls that review-gate step 9 describes —
-// the prose below restates that ordering explicitly since the review section
-// already names those tools. Spec-source resolution is mode-keyed:
+// review gate returned blockers_count: 0, and BEFORE the flow calls D5's
+// pass routes make (work: the flow_phase_complete / flow_land calls that
+// review-gate step 9 describes; personal since PMR-V31Z 1.2: the
+// flow_phase_complete(validate) call alone) — the prose below restates that
+// ordering explicitly. Spec-source resolution is mode-keyed:
 //   - work: spec file via resolve_spec_path + Jira text via acli
 //   - personal planned: plan.md read from plan-path metadata (aven show --full
 //     heredoc parsing per spec-review/aven-spec.ts — NEVER `aven show --json`,
@@ -269,11 +208,11 @@ Human code-review gate — run ONLY after the deviation gate returned
 // validate/deviation-gate.ts's parseDeviationArtifact).
 // Fail-closed everywhere: a missing/malformed spec source or artifact stops
 // the flow — never a silent pass.
-// AIDEV-NOTE: PMR-C6AK — mode-keyed routing targets. Work: unchanged (D5
-// continues into flow_phase_complete -> flow_land). Personal: the deviation
-// gate runs BEFORE the human code-review gate, so the 0-deviation and
-// "accept" routes continue into review-gate step 9's code_review call, not
-// straight to flow_land — the human still sees the final state.
+// AIDEV-NOTE: PMR-C6AK (rewritten by PMR-V31Z 1.2) — mode-keyed routing
+// targets. Work: unchanged (D5 continues into flow_phase_complete ->
+// flow_land). Personal: the 0-deviation and "accept" routes call
+// flow_phase_complete(validate) directly — the loop advances to the
+// feedback phase, which owns the PR delivery; no code_review call follows.
 export function buildDeviationGateSection(
   mode: 'work' | 'personal',
   ref: string,
@@ -307,12 +246,14 @@ in review-gate step 9`
     acceptTarget = `On "accept": proceed to flow_phase_complete with ref=${ref}
      and phase="validate", then flow_land.`
   } else {
-    gateBefore = `and BEFORE the code_review call named in review-gate
-   step 9`
-    continueTarget = `then continue to the human code-review gate
-     (review-gate step 9: the code_review tool with ref=${ref}).`
-    acceptTarget = `On "accept": proceed to the human code-review gate
-     (review-gate step 9).`
+    gateBefore = `and BEFORE the flow_phase_complete(phase="validate") call that
+ends the validate phase`
+    continueTarget = `then call the flow_phase_complete tool with
+     ref=${ref} and phase="validate" — the loop then advances to the
+     feedback phase, which owns the PR delivery.`
+    acceptTarget = `On "accept": call the flow_phase_complete tool with
+     ref=${ref} and phase="validate" — the loop then advances to the
+     feedback phase, which owns the PR delivery.`
   }
   // AIDEV-NOTE: PMR-ZV9Y 1.2 step registry — the lettered deviation steps in
   // the template below bind 1:1 to flow/steps.ts STEP_REGISTRY names, so a
@@ -322,8 +263,10 @@ in review-gate step 9`
   //   D1 = validate.spec-diff   (resolve the spec source the diff compares to)
   //   D2 = validate.aven-notes  (mine the why-input aven notes)
   //   D3 = validate.deviation   (the deviation_review tool boundary)
-  //   H1 = validate.code-review is NOT here — it is the human code_review
-  //        gate in buildPersonalCodeReviewGate (flow/steps.ts).
+  //   H1 = validate.code-review is retired (PMR-V31Z 1.2): the human
+  //        code_review gate is deleted from the personal validate prompt;
+  //        the registry name stays for the tool's own step events until
+  //        phase 7 cleans up code_review internals.
   return `
 Deviation gate — run ONLY after the review gate returned blockers_count: 0,
 ${gateBefore}. Steps, in order:
@@ -368,11 +311,12 @@ export interface ValidatePromptInput {
   yolo?: boolean
 }
 
-// AIDEV-NOTE: yolo 4.2 — yolo variant of the personal validate prompt. The
-// human test gate is replaced by the agent running the suite itself via the
-// run_tests tool (pi-test-runner), the human code-review gate
-// (buildPersonalCodeReviewGate) is skipped ENTIRELY, deviations_count > 0
-// ALWAYS routes back to implement via the blocker-retry loop (never
+// AIDEV-NOTE: yolo 4.2 (wording swept by PMR-V31Z 1.2) — yolo variant of the
+// personal validate prompt. The human test gate is replaced by the agent
+// running the suite itself via the run_tests tool (pi-test-runner), the
+// human code-review gate is skipped ENTIRELY (PMR-V31Z 1.2 deleted it from
+// every personal validate prompt — yolo always skipped it), deviations_count
+// > 0 ALWAYS routes back to implement via the blocker-retry loop (never
 // auto-accept — there is no human to accept), and the landing is
 // flow_land(route=pr) with feedback handled by the feedback phase — no local
 // merge-main, no code_review. flow_phase_complete(validate) runs after the
@@ -383,8 +327,9 @@ export interface ValidatePromptInput {
 // template below (D1/D2/D3, the yolo copy) bind 1:1 to flow/steps.ts exactly
 // as in buildDeviationGateSection:
 //   D1 = validate.spec-diff   D2 = validate.aven-notes   D3 = validate.deviation
-// There is NO H1/validate.code-review anchor here: the yolo route skips the
-// human code_review gate ENTIRELY, so no step-stop{validate.code-review} is
+// There is NO H1/validate.code-review anchor here: PMR-V31Z 1.2 removed the
+// human code_review gate from every personal validate prompt (yolo always
+// skipped it), so no step-stop{validate.code-review} is
 // ever emitted for it. Rename in flow/steps.ts must be reflected here.
 // AIDEV-NOTE: PMR-E1ZN — a run_tests error means zero tests ran. Yolo must
 // rerun the suite directly and can never record that wrapper failure as a pass.
@@ -527,8 +472,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
    aven note on ${input.ref} (append "reviewed-at: <git rev-parse HEAD>") and
    STOP — the flow loop re-runs implement automatically.
 ${buildReviewGateSection('personal', input.ref)}
-${buildDeviationGateSection('personal', input.ref, isOneshot)}
-${buildPersonalCodeReviewGate(input.ref)}`
+${buildDeviationGateSection('personal', input.ref, isOneshot)}`
   }
   const scripts = input.scriptsDir
   return `${header}
