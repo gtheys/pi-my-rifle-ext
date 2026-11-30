@@ -508,7 +508,7 @@ test('worktree prune: attached agent defers by workspace id (unknown-means-live)
   assert.match(entries[0].reason, /state: mysterious-zombie/)
 })
 
-test('worktree prune: attached agent defers by cwd prefix', async () => {
+test('worktree prune: attached agent defers by cwd containment', async () => {
   const base = await makeDanglingBase()
   const gone = path.join(base, 'gone')
   const { execute, herdrCalls } = makePruneTool({

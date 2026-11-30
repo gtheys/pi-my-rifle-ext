@@ -775,6 +775,77 @@ test('cleanupOrphanedWorktree: supplied merged note branch but worktree attached
   })
 })
 
+test('cleanupOrphanedWorktree: an agent in a sibling path does not defer orphan cleanup', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-sibling-')
+    const { exec } = makeOrphanExec({
+      agents: [
+        {
+          agent: 'pi-sibling',
+          agent_status: 'working',
+          cwd: `${fixture.wtPath}2`,
+          pane_id: 'other-pane',
+        },
+      ],
+    })
+    const effects = makeFakeEffects(true)
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      effects,
+      makeInput(fixture),
+    )
+
+    assert.equal(
+      summary.action,
+      'removed',
+      `a sibling-path agent must not block orphan cleanup: ${summary.reason}`,
+    )
+    assert.equal(existsSync(fixture.wtPath), false)
+  })
+})
+
+test('cleanupOrphanedWorktree: exact-root, child, and trailing-slash agent paths defer', async (t) => {
+  const cases = [
+    { name: 'exact root', cwd: (wtPath: string) => wtPath },
+    {
+      name: 'real child',
+      cwd: (wtPath: string) => path.join(wtPath, 'sub'),
+    },
+    {
+      name: 'trailing slash',
+      cwd: (wtPath: string) => `${wtPath}${path.sep}`,
+    },
+  ]
+  for (const testCase of cases) {
+    await t.test(testCase.name, async () => {
+      await withPaneId(undefined, async () => {
+        const fixture = makeOrphanFixture('pi-flow-orphan-contained-')
+        const { exec } = makeOrphanExec({
+          agents: [
+            {
+              agent: 'pi-contained',
+              agent_status: 'working',
+              cwd: testCase.cwd(fixture.wtPath),
+              pane_id: 'other-pane',
+            },
+          ],
+        })
+        const effects = makeFakeEffects(true)
+        const summary = await cleanupOrphanedWorktree(
+          { exec } as unknown as ExtensionAPI,
+          effects,
+          makeInput(fixture),
+        )
+
+        assert.equal(summary.action, 'deferred')
+        assert.match(summary.reason, /agent 'pi-contained'/)
+        assert.equal(effects.declarations.length, 0)
+        assert.ok(existsSync(fixture.wtPath))
+      })
+    })
+  }
+})
+
 test('cleanupOrphanedWorktree: a live agent with unknown status inside the orphan path defers (unknown-means-live)', async () => {
   await withPaneId(undefined, async () => {
     const fixture = makeOrphanFixture('pi-flow-orphan-agent-')

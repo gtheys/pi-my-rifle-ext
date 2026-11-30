@@ -40,6 +40,7 @@ import {
   type HerdrWorkspace,
   type HerdrWorktree,
   herdrAvailable,
+  isPathWithin,
   ownPaneIdFromEnv,
   parseJson,
   pickString,
@@ -341,8 +342,8 @@ async function createFlow(
 }
 
 // AIDEV-NOTE: join-key logic — workspace id when the agent entry carries
-// one, else worktree-path prefix match against agent cwd. Minimal join;
-// dashboard polish (main-checkout filter, branch sort) landed in 3.1.
+// one, else segment-aware worktree-path containment against agent cwd.
+// Minimal join; dashboard polish (main-checkout filter, branch sort) landed in 3.1.
 function joinAgents(
   worktrees: HerdrWorktree[],
   agents: HerdrAgent[],
@@ -354,7 +355,9 @@ function joinAgents(
       match = agents.find((a) => a.workspaceId === wt.workspaceId)
     }
     if (!match) {
-      match = agents.find((a) => a.cwd?.startsWith(wt.path))
+      match = agents.find(
+        (a) => a.cwd !== undefined && isPathWithin(a.cwd, wt.path),
+      )
     }
     joined.set(wt, match)
   }
@@ -1279,10 +1282,7 @@ async function pruneFlow(
         attached = agent
         break
       }
-      if (
-        agent.cwd !== undefined &&
-        agent.cwd.startsWith(ws.checkoutPath) === true
-      ) {
+      if (agent.cwd !== undefined && isPathWithin(agent.cwd, ws.checkoutPath)) {
         attached = agent
         break
       }

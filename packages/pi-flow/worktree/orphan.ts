@@ -8,7 +8,7 @@
  *   record — an orphan has none. The only correct removal is a DECLARED
  *   `git worktree remove <path>` (git's own porcelain: refuses dirty or
  *   locked worktrees without force, updates .git/worktrees metadata).
- * - Why cwd-prefix is the join key for the agent guard: with no herdr
+ * - Why cwd containment is the join key for the agent guard: with no herdr
  *   workspace record there is no workspace_id to join on; a live agent whose
  *   cwd sits inside the orphan path is the only remaining liveness signal.
  *   Same unknown-means-live policy as cleanupFlowWorktree (ANY matched agent
@@ -31,7 +31,12 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { EffectJournal } from '../run-state.ts'
 import { clearFlowBase } from '../shared/flow-base.ts'
-import { agentList, type HerdrAgent, ownPaneIdFromEnv } from './herdr.ts'
+import {
+  agentList,
+  type HerdrAgent,
+  isPathWithin,
+  ownPaneIdFromEnv,
+} from './herdr.ts'
 import {
   type CleanupAnnotate,
   type CleanupFlowWorktreeSummary,
@@ -230,7 +235,7 @@ export async function cleanupOrphanedWorktree(
       if (ownPaneId !== '' && agent.pane === ownPaneId) {
         continue
       }
-      if (agent.cwd !== undefined && agent.cwd.startsWith(wtPath) === true) {
+      if (agent.cwd !== undefined && isPathWithin(agent.cwd, wtPath)) {
         liveAgent = agent
         break
       }

@@ -7,6 +7,7 @@
  * herdr release that renames a field degrades to "" instead of crashing.
  */
 
+import path from 'node:path'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 
 export interface HerdrWorktree {
@@ -36,6 +37,20 @@ export interface HerdrWorkspace {
   repoKey: string
   repoName: string
   repoRoot: string
+}
+
+/** True when candidate is the root itself or a real descendant of root. */
+// AIDEV-NOTE: PMR-8BG5 — containment is path-segment-aware: sibling prefixes
+// such as `/wt/foo2` do not match `/wt/foo`; trailing separators normalize away.
+export function isPathWithin(candidate: string, root: string): boolean {
+  const relative = path.relative(root, candidate)
+  if (relative === '') {
+    return true
+  }
+  if (relative === '..' || relative.startsWith(`..${path.sep}`)) {
+    return false
+  }
+  return path.isAbsolute(relative) === false
 }
 
 /** JSON.parse with a never-throw contract; returns null on non-JSON. */
