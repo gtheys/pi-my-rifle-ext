@@ -52,7 +52,11 @@ import {
 } from './herdr.ts'
 import {
   type BranchDeleteDecision,
-  decideAutoBranchDelete,
+  // AIDEV-NOTE: PMR-V31Z 3.2 — transitional: this file still runs cleanup
+  // through the pre-3.1 PMR-81SX decision (local merged-proof, keep-all);
+  // 3.2 switches the call below to the unified PR-state decideAutoBranchDelete
+  // and deletes decideAutoBranchDeleteLegacy in remove-guards.ts.
+  decideAutoBranchDeleteLegacy,
   decideBranchDelete,
   describePruneFailure,
   type PrState,
@@ -1025,7 +1029,7 @@ export async function cleanupFlowWorktree(
       prState = await ghPrState(pi, main, wtBranch)
     }
 
-    const decision = decideAutoBranchDelete({
+    const decision = decideAutoBranchDeleteLegacy({
       mode: input.mode,
       prState,
       localMergedProof,

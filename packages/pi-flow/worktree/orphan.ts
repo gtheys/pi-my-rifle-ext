@@ -20,7 +20,8 @@
  *
  * Guard order mirrors cleanupFlowWorktree: branch capture → read-only residue
  * classification (1.1/1.2, including the wt≠main invariant) → agent guard →
- * residue unlink + re-status → merged proof (decideAutoBranchDelete) →
+ * residue unlink + re-status → merged proof (decideAutoBranchDeleteLegacy
+ * until PMR-V31Z 3.2 unifies it on PR state) →
  * declared removal → branch decision, best-effort prune + clearFlowBase →
  * annotation. The engine
  * NEVER throws, NEVER passes --force, and has no rm -rf / git clean
@@ -45,7 +46,11 @@ import {
   mainCheckout,
 } from './index.ts'
 import {
-  decideAutoBranchDelete,
+  // AIDEV-NOTE: PMR-V31Z 3.2 — transitional: this file still runs cleanup
+  // through the pre-3.1 PMR-81SX decision (local merged-proof, keep-all);
+  // 3.2 switches the call below to the unified PR-state decideAutoBranchDelete
+  // and deletes decideAutoBranchDeleteLegacy in remove-guards.ts.
+  decideAutoBranchDeleteLegacy,
   describePruneFailure,
   type PrState,
 } from './remove-guards.ts'
@@ -272,7 +277,8 @@ export async function cleanupOrphanedWorktree(
     }
 
     // Personal mode proves ancestry locally; work mode uses PR state.
-    // decideAutoBranchDelete owns the resulting branch verdict.
+    // The legacy PMR-81SX decision owns the verdict until PMR-V31Z 3.2
+    // moves this call site to the unified PR-state decideAutoBranchDelete.
     let main: string
     try {
       if (resolvedMain !== undefined) {
@@ -300,7 +306,7 @@ export async function cleanupOrphanedWorktree(
     } else {
       prState = await ghPrState(pi, main, branch)
     }
-    const decision = decideAutoBranchDelete({
+    const decision = decideAutoBranchDeleteLegacy({
       mode: input.mode,
       prState,
       localMergedProof,

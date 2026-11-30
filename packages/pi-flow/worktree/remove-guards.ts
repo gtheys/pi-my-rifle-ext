@@ -40,23 +40,73 @@ export function decideBranchDelete(input: {
   }
 }
 
-// AIDEV-NOTE: PMR-81SX — auto-cleanup (flow done) decision for branch removal.
-// Unlike the manual helper above, the auto path never refuses or aborts: it
-// defers to the human instead. keep-all (worktree AND branch kept) is used
-// when personal-mode merged-proof fails — a human must investigate the
-// unproven merge. decideBranchDelete above (manual path, :17–46) must stay
-// untouched: its refusal semantics are pinned by tests and user-facing.
+// AIDEV-NOTE: PMR-81SX — auto-cleanup (flow done) decision for branch
+// removal, unified on PR state by PMR-V31Z 3.1: personal flows now deliver
+// via GitHub PR, so both modes share this one dispatch. The branch outlives
+// the flow worktree until the human merges on GitHub: only a MERGED PR (or an
+// explicit force) deletes it; every unproven state keeps the branch while the
+// worktree is removed. keep-all is gone — a completed flow never keeps its
+// worktree. decideBranchDelete above (manual path) must stay untouched: its
+// refusal semantics are pinned by tests and user-facing.
 export type AutoBranchDeleteDecision =
+  | { action: 'delete' }
+  | { action: 'keep-branch'; reason: string }
+
+export function decideAutoBranchDelete(input: {
+  prState: PrState
+  force?: boolean
+}): AutoBranchDeleteDecision {
+  if (input.force) {
+    return { action: 'delete' }
+  }
+  if (input.prState === 'MERGED') {
+    return { action: 'delete' }
+  }
+  if (input.prState === 'OPEN') {
+    return {
+      action: 'keep-branch',
+      reason:
+        'PR still open — removing worktree, keeping branch until the human merges',
+    }
+  }
+  if (input.prState === 'CLOSED') {
+    return {
+      action: 'keep-branch',
+      reason: 'PR closed without merge — cannot prove merge, keeping branch',
+    }
+  }
+  if (input.prState === 'GH_MISSING') {
+    return {
+      action: 'keep-branch',
+      reason: 'gh CLI unavailable — cannot verify merge state, keeping branch',
+    }
+  }
+  return {
+    action: 'keep-branch',
+    reason: 'no PR found for branch — cannot prove merge, keeping branch',
+  }
+}
+
+// AIDEV-TODO: PMR-V31Z 3.2 — transitional shim, DELETE this whole block in
+// subtask 3.2. The cleanup call sites (worktree/index.ts cleanupFlowWorktree,
+// worktree/orphan.ts) still run the pre-3.1 PMR-81SX behavior — personal mode
+// proves ancestry via a local merge-base probe and can keep worktree AND
+// branch (keep-all) — through this byte-identical copy, so the worktree/
+// orphan/sweep kept-all integration pins stay green until 3.2 wires
+// ghPrState for both modes and removes their keep-all handling. Nothing new
+// may import this; 3.2's gate is `grep localMergedProof packages/pi-flow →
+// no hits`.
+type LegacyAutoBranchDeleteDecision =
   | { action: 'delete' }
   | { action: 'keep-branch'; reason: string }
   | { action: 'keep-all'; reason: string }
 
-export function decideAutoBranchDelete(input: {
+export function decideAutoBranchDeleteLegacy(input: {
   mode: 'work' | 'personal'
   prState: PrState
   localMergedProof: boolean
   force?: boolean
-}): AutoBranchDeleteDecision {
+}): LegacyAutoBranchDeleteDecision {
   if (input.force) {
     return { action: 'delete' }
   }

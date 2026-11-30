@@ -638,91 +638,56 @@ for (const c of DECIDE_MATRIX) {
   })
 }
 
-// --- decideAutoBranchDelete: full matrix (subtask 3.3, PMR-81SX phase 3) ---
-// Auto-cleanup path never refuses/skips: delete or keep (branch or all).
-// Personal-mode merged-proof failure keeps worktree AND branch (keep-all);
-// work-mode unproven states keep only the branch (keep-branch).
+// --- decideAutoBranchDelete: unified PR-state matrix (PMR-V31Z 3.1) ---
+// PMR-81SX unification: personal flows now deliver via GitHub PR, so this ONE
+// PR-state dispatch is both the work and the personal matrix. The branch
+// outlives the flow worktree until the human merges on GitHub — keep-branch
+// is the only keep; keep-all and the local merged-proof input are gone.
 
-test('decideAutoBranchDelete: personal + merged-proof → delete', () => {
-  assert.deepEqual(
-    decideAutoBranchDelete({
-      mode: 'personal',
-      prState: 'NO_PR',
-      localMergedProof: true,
-    }),
-    { action: 'delete' },
-  )
-})
-
-test('decideAutoBranchDelete: personal + merged-proof failure → keep-all naming the ancestor check', () => {
-  const decision = decideAutoBranchDelete({
-    mode: 'personal',
-    prState: 'NO_PR',
-    localMergedProof: false,
+test('decideAutoBranchDelete: MERGED → delete', () => {
+  assert.deepEqual(decideAutoBranchDelete({ prState: 'MERGED' }), {
+    action: 'delete',
   })
-  assert.equal(decision.action, 'keep-all')
-  // assert.equal above narrows the action to 'keep-all' — a `!== 'delete'`
-  // comparison here is a tsc-fatal no-overlap check; keep only the shape pin.
-  assert.ok('reason' in decision)
-  assert.match(decision.reason, /merge-base --is-ancestor/)
 })
 
-for (const prState of [
-  'MERGED',
-  'OPEN',
-  'CLOSED',
-  'GH_MISSING',
-  'NO_PR',
-] as const) {
-  const expected =
-    prState === 'MERGED'
-      ? { action: 'delete' as const }
-      : { action: 'keep-branch' as const }
-  test(`decideAutoBranchDelete: work + ${prState} → ${expected.action}`, () => {
-    const decision = decideAutoBranchDelete({
-      mode: 'work',
-      prState,
-      localMergedProof: false,
-    })
-    assert.equal(decision.action, expected.action)
+test('decideAutoBranchDelete: OPEN → keep-branch naming the human merge', () => {
+  assert.deepEqual(decideAutoBranchDelete({ prState: 'OPEN' }), {
+    action: 'keep-branch',
+    reason:
+      'PR still open — removing worktree, keeping branch until the human merges',
   })
-}
-
-test('decideAutoBranchDelete: work keep reasons are branch-only (keep-branch, never keep-all)', () => {
-  for (const prState of ['OPEN', 'CLOSED', 'GH_MISSING', 'NO_PR'] as const) {
-    const decision = decideAutoBranchDelete({
-      mode: 'work',
-      prState,
-      localMergedProof: false,
-    })
-    assert.equal(decision.action, 'keep-branch', prState)
-    // assert.equal above narrows the action — see the keep-all note above.
-    assert.ok('reason' in decision)
-    assert.ok(decision.reason.length > 0, prState)
-  }
 })
 
-test('decideAutoBranchDelete: force deletes regardless of mode/proof/state', () => {
-  // personal + failed proof + force
-  assert.deepEqual(
-    decideAutoBranchDelete({
-      mode: 'personal',
-      prState: 'NO_PR',
-      localMergedProof: false,
-      force: true,
-    }),
-    { action: 'delete' },
-  )
-  // work + OPEN + force
-  assert.deepEqual(
-    decideAutoBranchDelete({
-      mode: 'work',
-      prState: 'OPEN',
-      localMergedProof: false,
-      force: true,
-    }),
-    { action: 'delete' },
-  )
+test('decideAutoBranchDelete: CLOSED → keep-branch', () => {
+  assert.deepEqual(decideAutoBranchDelete({ prState: 'CLOSED' }), {
+    action: 'keep-branch',
+    reason: 'PR closed without merge — cannot prove merge, keeping branch',
+  })
+})
+
+test('decideAutoBranchDelete: GH_MISSING → keep-branch', () => {
+  assert.deepEqual(decideAutoBranchDelete({ prState: 'GH_MISSING' }), {
+    action: 'keep-branch',
+    reason: 'gh CLI unavailable — cannot verify merge state, keeping branch',
+  })
+})
+
+test('decideAutoBranchDelete: NO_PR → keep-branch', () => {
+  assert.deepEqual(decideAutoBranchDelete({ prState: 'NO_PR' }), {
+    action: 'keep-branch',
+    reason: 'no PR found for branch — cannot prove merge, keeping branch',
+  })
+})
+
+test('decideAutoBranchDelete: force deletes regardless of PR state', () => {
+  // force over an unmerged OPEN PR
+  assert.deepEqual(decideAutoBranchDelete({ prState: 'OPEN', force: true }), {
+    action: 'delete',
+  })
+  // force over NO_PR
+  assert.deepEqual(decideAutoBranchDelete({ prState: 'NO_PR', force: true }), {
+    action: 'delete',
+  })
 })
 
 // --- selectEnvFiles: edge matrix (subtask 3.3) ---
