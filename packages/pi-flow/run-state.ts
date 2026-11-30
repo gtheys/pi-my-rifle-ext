@@ -12,6 +12,7 @@ import type { AnswerChoice } from './aven/client.ts'
 import type { FlowReason, FlowState } from './flow/vocabulary.ts'
 import { FLOW_REASONS, FLOW_STATES } from './flow/vocabulary.ts'
 import { isFullSha, sha256Hex } from './validate/gate-target.ts'
+import type { WorkMode } from './work-mode.ts'
 
 // AIDEV-NOTE: PMR-Z2K7 — 'research' left the flow lifecycle (PIV); old
 // journals containing research phases fail isFlowRunState and are rebuilt
@@ -1461,6 +1462,27 @@ export async function isYoloRun(ref: string): Promise<boolean> {
   const state = await readRunState(getAgentDir(), ref)
   if (state === null) return false
   return state.input?.yolo === true
+}
+
+/**
+ * AIDEV-NOTE: PMR-VE27 — mode provenance for the feedback close-out gate
+ * (tools/phase-complete.ts). Reads the run JOURNAL (not the projection —
+ * the journal is the evidence record and the only thing guaranteed to
+ * exist for standalone tool use) and returns the LAST run-start event's
+ * mode, the runTracking "last wins" semantics. Unlike runTracking there is
+ * NO personal fallback: a close-out gate must fail closed, so an unreadable
+ * journal or one with no run-start event returns null and the consumer
+ * refuses with recovery text instead of guessing a mode (runTracking keeps
+ * its fallback — its callers are telemetry-only).
+ */
+export async function readRunMode(ref: string): Promise<WorkMode | null> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return null
+  let mode: WorkMode | null = null
+  for (const event of events) {
+    if (event.kind === 'run-start') mode = event.mode
+  }
+  return mode
 }
 
 /**

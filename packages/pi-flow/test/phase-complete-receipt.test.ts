@@ -15,8 +15,10 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import type { PrEffectProbe } from '../flow/lifecycle-policy.ts'
 import { setAvenSessionCwd } from '../index.ts'
 import type { ReceiptJournal, ReceiptQuery } from '../run-state.ts'
+import type { AncestryResult } from '../shared/flow-base.ts'
 import { registerPhaseCompleteTool } from '../tools/phase-complete.ts'
 import { mkTmpDir } from './tmpdir.ts'
 
@@ -32,6 +34,10 @@ const READ_FAILS = path.join(BIN_DIR, 'read-fails')
 // exit non-zero so readAvenLabels fails closed — the oneshot exemption must
 // NOT bypass a failed labels read.
 const LABELS_READ_FAILS = path.join(BIN_DIR, 'labels-read-fails')
+// PMR-VE27: EDIT_SILENT makes `aven edit` exit 0 WITHOUT appending the
+// label — the aven-exit-0-on-error silent failure the writeAvenLabel
+// reread must catch (the exec alone is not proof of a gate transition).
+const EDIT_SILENT = path.join(BIN_DIR, 'edit-silent')
 // `aven edit <ref> --label <label>` appends the label to LABEL_STATE (or
 // exits non-zero when EDIT_FAILS exists, to simulate a write failure);
 // `aven show <ref> --json` prints the ticket with the stored labels.
@@ -60,6 +66,9 @@ const SHIM = [
   '  exit 1',
   'fi',
   'if [ "$1" = "edit" ]; then',
+  `  if [ -f "${EDIT_SILENT}" ]; then`,
+  '    exit 0',
+  '  fi',
   `  printf '%s\\n' "$4" >> "${LABEL_STATE}"`,
   '  exit 0',
   'fi',
@@ -129,7 +138,15 @@ function memReceipts(options?: {
 
 function phaseCompleteExecute(
   receipts?: ReceiptJournal,
-  isYoloRun?: (ref: string) => Promise<boolean>,
+  isYoloRunFn?: (ref: string) => Promise<boolean>,
+  // PMR-VE27 — injected close-out deps. Absent members keep the tool's
+  // production defaults: readMode undefined = the real run-journal reader,
+  // landed/prEffect undefined = no probe dep wired (fail-closed null proof).
+  deps?: {
+    readMode?: (ref: string) => Promise<'work' | 'personal' | null>
+    landed?: (ref: string) => Promise<AncestryResult>
+    prEffect?: (ref: string) => Promise<PrEffectProbe>
+  },
 ): PhaseCompleteExecute {
   let execute: PhaseCompleteExecute | undefined
   const mockPi = {
@@ -137,18 +154,15 @@ function phaseCompleteExecute(
       execute = options.execute
     },
   }
-  if (receipts === undefined) {
-    registerPhaseCompleteTool(
-      mockPi as unknown as Parameters<typeof registerPhaseCompleteTool>[0],
-    )
-  } else {
-    registerPhaseCompleteTool(
-      mockPi as unknown as Parameters<typeof registerPhaseCompleteTool>[0],
-      receipts,
-      undefined,
-      isYoloRun,
-    )
-  }
+  registerPhaseCompleteTool(
+    mockPi as unknown as Parameters<typeof registerPhaseCompleteTool>[0],
+    receipts,
+    undefined,
+    isYoloRunFn,
+    deps?.readMode,
+    deps?.landed,
+    deps?.prEffect,
+  )
   if (!execute) throw new Error('flow_phase_complete tool not registered')
   return execute
 }
@@ -466,4 +480,476 @@ test('receipts parameter is optional (defaulted, index.ts untouched)', () => {
     mockPi as unknown as Parameters<typeof registerPhaseCompleteTool>[0],
   )
   assert.equal(registered, true)
+})
+
+// ---------------------------------------------------------------------------
+// PMR-VE27 phase 2 — the feedback close-out gate at the tool. For
+// phase === 'feedback' BOTH the fresh-write and the already-recorded path
+// consult the shared close-out policy (flow/lifecycle-policy.ts
+// checkCloseout) BEFORE any PMR-4S6V receipt: mode from the run journal
+// (readModeFn — last run-start wins, null = fail-closed refusal), yolo from
+// the existing isYoloRunFn, proofs from the injected probes (landed =
+// ancestry tri-state, prEffect = journaled gh-pr-create tri-state).
+// Refusals are isError results with mode-appropriate recovery text and
+// journal NO receipt; plan/implement/validate never consult the gate
+// (ISC-A-1 byte-identical fast paths).
+// ---------------------------------------------------------------------------
+
+// The label state that passes the pure label-order gate for feedback
+// (plan → implement → validate all complete, done absent).
+const FEEDBACK_ORDER = 'planned\nactive\nreview-passed\n'
+const FEEDBACK_DONE = `${FEEDBACK_ORDER}done\n`
+
+// Injected close-out fakes: every mode variant and evidence leg the policy
+// dispatches on. Yolo variants pair modePersonal with the yolo bit (the
+// run-journal projection's input.yolo), work uses modeWork.
+const modePersonal = async (): Promise<'personal'> => 'personal'
+const modeWork = async (): Promise<'work'> => 'work'
+const modeUnreadable = async (): Promise<null> => null
+const landedMerged = async (): Promise<AncestryResult> => ({
+  ok: true,
+  value: true,
+})
+const landedUnmerged = async (): Promise<AncestryResult> => ({
+  ok: true,
+  value: false,
+})
+const landedProbeFail = async (): Promise<AncestryResult> => ({
+  ok: false,
+  reason:
+    'no flow worktree is bound — cannot tell which branch to prove merged',
+})
+const prEffectFound = async (): Promise<PrEffectProbe> => ({ kind: 'found' })
+const prEffectMissing = async (): Promise<PrEffectProbe> => ({
+  kind: 'missing',
+})
+const prEffectUnreadable = async (): Promise<PrEffectProbe> => ({
+  kind: 'unreadable',
+  reason: 'journal torn',
+})
+
+interface CloseoutScenario {
+  name: string
+  labels: string
+  yolo?: boolean
+  readMode?: (ref: string) => Promise<'work' | 'personal' | null>
+  landed?: (ref: string) => Promise<AncestryResult>
+  prEffect?: (ref: string) => Promise<PrEffectProbe>
+  expectError: boolean
+  errorMatch?: RegExp
+  errorNotMatch?: RegExp
+  expectDoneWritten?: boolean
+  receipts: number
+}
+
+const closeoutScenarios: CloseoutScenario[] = [
+  // personal ordinary — fresh ancestry evidence
+  {
+    name: 'personal ordinary fresh: verified ancestry writes done and journals the receipt',
+    labels: FEEDBACK_ORDER,
+    readMode: modePersonal,
+    landed: landedMerged,
+    expectError: false,
+    expectDoneWritten: true,
+    receipts: 1,
+  },
+  {
+    name: 'personal ordinary already-done: verified ancestry re-verifies to ok (receipt kept)',
+    labels: FEEDBACK_DONE,
+    readMode: modePersonal,
+    landed: landedMerged,
+    expectError: false,
+    receipts: 1,
+  },
+  {
+    name: 'personal ordinary fresh: unmerged branch refused with landing recovery',
+    labels: FEEDBACK_ORDER,
+    readMode: modePersonal,
+    landed: landedUnmerged,
+    expectError: true,
+    errorMatch: /finish the landing/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'personal ordinary already-done: unmerged branch refused (the ISC-2 re-verification)',
+    labels: FEEDBACK_DONE,
+    readMode: modePersonal,
+    landed: landedUnmerged,
+    expectError: true,
+    errorMatch: /finish the landing/,
+    errorNotMatch: /already recorded/,
+    receipts: 0,
+  },
+  {
+    name: 'personal ordinary fresh: failed ancestry probe refused fail-closed',
+    labels: FEEDBACK_ORDER,
+    readMode: modePersonal,
+    landed: landedProbeFail,
+    expectError: true,
+    errorMatch: /close-out ancestry check failed/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'personal ordinary already-done: failed ancestry probe refused fail-closed',
+    labels: FEEDBACK_DONE,
+    readMode: modePersonal,
+    landed: landedProbeFail,
+    expectError: true,
+    errorMatch: /close-out ancestry check failed/,
+    receipts: 0,
+  },
+  {
+    name: 'personal ordinary fresh: absent ancestry dep refused fail-closed (null proof)',
+    labels: FEEDBACK_ORDER,
+    readMode: modePersonal,
+    expectError: true,
+    errorMatch: /not wired/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'personal ordinary already-done: absent ancestry dep refused fail-closed',
+    labels: FEEDBACK_DONE,
+    readMode: modePersonal,
+    expectError: true,
+    errorMatch: /not wired/,
+    receipts: 0,
+  },
+  // personal yolo — journaled gh-pr-create evidence (the ancestry leg is
+  // ignored by the mode dispatch: no landed dep in these scenarios)
+  {
+    name: 'personal yolo fresh: journaled gh-pr-create effect writes done (no ancestry dep)',
+    labels: FEEDBACK_ORDER,
+    yolo: true,
+    readMode: modePersonal,
+    prEffect: prEffectFound,
+    expectError: false,
+    expectDoneWritten: true,
+    receipts: 1,
+  },
+  {
+    name: 'personal yolo already-done: journaled effect re-verifies to ok',
+    labels: FEEDBACK_DONE,
+    yolo: true,
+    readMode: modePersonal,
+    prEffect: prEffectFound,
+    expectError: false,
+    receipts: 1,
+  },
+  {
+    name: 'personal yolo fresh: missing effect refused naming flow_land route=pr',
+    labels: FEEDBACK_ORDER,
+    yolo: true,
+    readMode: modePersonal,
+    prEffect: prEffectMissing,
+    expectError: true,
+    errorMatch: /flow_land PMR-TEST route=pr/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'personal yolo already-done: missing effect refused',
+    labels: FEEDBACK_DONE,
+    yolo: true,
+    readMode: modePersonal,
+    prEffect: prEffectMissing,
+    expectError: true,
+    errorMatch: /gh-pr-create/,
+    receipts: 0,
+  },
+  {
+    name: 'personal yolo fresh: unreadable journal refused distinct from missing',
+    labels: FEEDBACK_ORDER,
+    yolo: true,
+    readMode: modePersonal,
+    prEffect: prEffectUnreadable,
+    expectError: true,
+    errorMatch: /journal unreadable/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'personal yolo fresh: absent prEffect dep refused fail-closed',
+    labels: FEEDBACK_ORDER,
+    yolo: true,
+    readMode: modePersonal,
+    expectError: true,
+    errorMatch: /not wired/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'yolo-oneshot-label fresh: oneshot label does not bypass the close-out gate',
+    labels: `${FEEDBACK_ORDER}oneshot\n`,
+    yolo: true,
+    readMode: modePersonal,
+    prEffect: prEffectMissing,
+    expectError: true,
+    errorMatch: /flow_land PMR-TEST route=pr/,
+    receipts: 0,
+  },
+  {
+    name: 'yolo-oneshot-label fresh: journaled effect closes out (oneshot is receipt-exempt only)',
+    labels: `${FEEDBACK_ORDER}oneshot\n`,
+    yolo: true,
+    readMode: modePersonal,
+    prEffect: prEffectFound,
+    expectError: false,
+    expectDoneWritten: true,
+    receipts: 1,
+  },
+  // work — journaled gh-pr-create evidence, no local ancestry anywhere
+  {
+    name: 'work fresh: journaled gh-pr-create effect writes done',
+    labels: FEEDBACK_ORDER,
+    readMode: modeWork,
+    prEffect: prEffectFound,
+    expectError: false,
+    expectDoneWritten: true,
+    receipts: 1,
+  },
+  {
+    name: 'work already-done: journaled effect re-verifies to ok',
+    labels: FEEDBACK_DONE,
+    readMode: modeWork,
+    prEffect: prEffectFound,
+    expectError: false,
+    receipts: 1,
+  },
+  {
+    name: 'work fresh: missing effect refused naming flow_land route=pr',
+    labels: FEEDBACK_ORDER,
+    readMode: modeWork,
+    prEffect: prEffectMissing,
+    expectError: true,
+    errorMatch: /flow_land PMR-TEST route=pr/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'work already-done: missing effect refused (re-verification)',
+    labels: FEEDBACK_DONE,
+    readMode: modeWork,
+    prEffect: prEffectMissing,
+    expectError: true,
+    errorMatch: /gh-pr-create/,
+    receipts: 0,
+  },
+  {
+    name: 'work fresh: unreadable journal refused',
+    labels: FEEDBACK_ORDER,
+    readMode: modeWork,
+    prEffect: prEffectUnreadable,
+    expectError: true,
+    errorMatch: /journal unreadable/,
+    receipts: 0,
+  },
+  {
+    name: 'work fresh: absent prEffect dep refused fail-closed',
+    labels: FEEDBACK_ORDER,
+    readMode: modeWork,
+    expectError: true,
+    errorMatch: /not wired/,
+    receipts: 0,
+  },
+  // mode-unreadable — fail-closed refusal with recovery text, fresh and already
+  {
+    name: 'mode-unreadable fresh: no readable run-start refused',
+    labels: FEEDBACK_ORDER,
+    readMode: modeUnreadable,
+    landed: landedMerged,
+    expectError: true,
+    errorMatch: /cannot determine the run mode/,
+    expectDoneWritten: false,
+    receipts: 0,
+  },
+  {
+    name: 'mode-unreadable already-done: refused before the fast path',
+    labels: FEEDBACK_DONE,
+    readMode: modeUnreadable,
+    landed: landedMerged,
+    expectError: true,
+    errorMatch: /cannot determine the run mode/,
+    errorNotMatch: /already recorded/,
+    receipts: 0,
+  },
+]
+
+for (const scenario of closeoutScenarios) {
+  test(`feedback close-out (PMR-VE27): ${scenario.name}`, async () => {
+    rmSync(LABEL_STATE, { force: true })
+    writeFileSync(LABEL_STATE, scenario.labels)
+    const receipts = memReceipts({ requireLabelWritten: true })
+    let yoloFn: ((ref: string) => Promise<boolean>) | undefined
+    if (scenario.yolo !== undefined) {
+      const wanted = scenario.yolo
+      yoloFn = async () => wanted
+    }
+    const execute = phaseCompleteExecute(receipts, yoloFn, {
+      readMode: scenario.readMode,
+      landed: scenario.landed,
+      prEffect: scenario.prEffect,
+    })
+    await withFakeAven(async () => {
+      const result = await execute('c1', {
+        ref: 'PMR-TEST',
+        phase: 'feedback',
+      })
+      if (scenario.expectError) {
+        assert.equal(result.isError, true)
+        if (scenario.errorMatch !== undefined) {
+          assert.match(result.content[0].text, scenario.errorMatch)
+        }
+        if (scenario.errorNotMatch !== undefined) {
+          assert.doesNotMatch(result.content[0].text, scenario.errorNotMatch)
+        }
+      } else {
+        assert.equal(result.isError, undefined)
+      }
+      const state = readFileSync(LABEL_STATE, 'utf8')
+      if (scenario.expectDoneWritten === true) {
+        assert.match(state, /done/)
+      }
+      if (scenario.expectDoneWritten === false) {
+        assert.doesNotMatch(state, /done/)
+      }
+      assert.equal(receipts.entries.length, scenario.receipts)
+      for (const entry of receipts.entries) {
+        assert.deepEqual(entry, {
+          ref: 'PMR-TEST',
+          command: 'flow_phase_complete',
+          target: 'feedback',
+        })
+      }
+    })
+  })
+}
+
+test('feedback close-out (PMR-VE27): order gate precedes the close-out consult', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, '')
+  let landedCalls = 0
+  const landedSpy = async (): Promise<AncestryResult> => {
+    landedCalls += 1
+    return { ok: true, value: true }
+  }
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts, undefined, {
+    readMode: modePersonal,
+    landed: landedSpy,
+  })
+  await withFakeAven(async () => {
+    const result = await execute('c2', { ref: 'PMR-TEST', phase: 'feedback' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /phase "plan" is not complete/)
+    assert.equal(landedCalls, 0)
+    assert.equal(receipts.entries.length, 0)
+  })
+})
+
+test('feedback close-out (PMR-VE27): default readRunMode fails closed for an unjournaled ref', async () => {
+  // No injected readModeFn: the production default reads the real run
+  // journal; PMR-TEST has none, so mode resolves null and the gate must
+  // refuse before touching the ancestry probe.
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, FEEDBACK_ORDER)
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts, undefined, {
+    landed: landedMerged,
+  })
+  await withFakeAven(async () => {
+    const result = await execute('c3', { ref: 'PMR-TEST', phase: 'feedback' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /cannot determine the run mode/)
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /done/)
+    assert.equal(receipts.entries.length, 0)
+  })
+})
+
+test('feedback close-out (PMR-VE27): writeAvenLabel reread catches a silent edit', async () => {
+  // The close-out gate passes (verified ancestry), `aven edit` exits 0 but
+  // writes nothing (EDIT_SILENT) — the reread must catch the absent label
+  // and the tool must report a write failure with NO receipt.
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, FEEDBACK_ORDER)
+  writeFileSync(EDIT_SILENT, 'x')
+  try {
+    const receipts = memReceipts({ requireLabelWritten: true })
+    const execute = phaseCompleteExecute(receipts, undefined, {
+      readMode: modePersonal,
+      landed: landedMerged,
+    })
+    await withFakeAven(async () => {
+      const result = await execute('c4', {
+        ref: 'PMR-TEST',
+        phase: 'feedback',
+      })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /aven write failed/)
+      assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /done/)
+      assert.equal(receipts.entries.length, 0)
+    })
+  } finally {
+    rmSync(EDIT_SILENT, { force: true })
+  }
+})
+
+test('writeAvenLabel reread (PMR-VE27): plan fresh path also reports the silent edit', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(ANSWER_FILE, 'approve\n')
+  writeFileSync(EDIT_SILENT, 'x')
+  try {
+    const receipts = memReceipts()
+    const execute = phaseCompleteExecute(receipts)
+    await withFakeAven(async () => {
+      const result = await execute('c5', { ref: 'PMR-TEST', phase: 'plan' })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /aven write failed/)
+      assert.equal(receipts.entries.length, 0)
+    })
+  } finally {
+    rmSync(EDIT_SILENT, { force: true })
+  }
+})
+
+// ISC-A-1 — validate keeps its byte-identical fast path: no mode/probe
+// consult at all. The scenarios below pass NO close-out deps, so a leaked
+// consult would refuse fail-closed (default mode reader resolves null for
+// this unjournaled ref) and break these tests.
+test('validate fresh path stays label-order-only (ISC-A-1: no close-out consult)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, 'planned\nactive\n')
+  const receipts = memReceipts({ requireLabelWritten: true })
+  const execute = phaseCompleteExecute(receipts)
+  await withFakeAven(async () => {
+    const result = await execute('c6', { ref: 'PMR-TEST', phase: 'validate' })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /review-passed/)
+    assert.match(readFileSync(LABEL_STATE, 'utf8'), /review-passed/)
+    assert.equal(receipts.entries.length, 1)
+    assert.deepEqual(receipts.entries[0], {
+      ref: 'PMR-TEST',
+      command: 'flow_phase_complete',
+      target: 'validate',
+    })
+  })
+})
+
+test('validate already path stays the receipt-journaled fast path (ISC-A-1)', async () => {
+  writeFileSync(LABEL_STATE, 'planned\nactive\nreview-passed\n')
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts)
+  await withFakeAven(async () => {
+    const result = await execute('c7', { ref: 'PMR-TEST', phase: 'validate' })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /already recorded/)
+    assert.equal(receipts.entries.length, 1)
+    assert.deepEqual(receipts.entries[0], {
+      ref: 'PMR-TEST',
+      command: 'flow_phase_complete',
+      target: 'validate',
+    })
+  })
 })

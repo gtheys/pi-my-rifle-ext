@@ -342,11 +342,25 @@ export async function applyAvenErrorLabel(ref: string): Promise<boolean> {
     await execFileAsync('aven', editArgs, {
       timeout: AVEN_TIMEOUT_MS,
     })
-    return true
   } catch (error: unknown) {
     recordAvenFailure(error)
     return false
   }
+  // AIDEV-NOTE: PMR-VE27 (plan decision 11) — the loop's error-label path
+  // gets the same write-verification reread as writeAvenLabel: exit 0 is
+  // not proof the label landed. Best-effort callers (the loop's avenLabel
+  // dep, run-attempt) already treat false as not-applied, so the stricter
+  // semantics are transparent to them.
+  const applied = await readAvenLabels(ref)
+  if (applied === null || !applied.includes('error')) {
+    recordAvenFailure(
+      new Error(
+        `error-label write verification failed: "error" is absent (or the reread failed) on ${ref} after the edit`,
+      ),
+    )
+    return false
+  }
+  return true
 }
 
 // AIDEV-NOTE: Structural input for the implement routing guard — an open
@@ -816,11 +830,34 @@ export async function writeAvenLabel(
     await execFileAsync('aven', args, {
       timeout: AVEN_TIMEOUT_MS,
     })
-    return true
   } catch (error: unknown) {
     recordAvenFailure(error)
     return false
   }
+  // AIDEV-NOTE: PMR-VE27 (ISC-8) — verify success by REREAD, not by the
+  // exec's exit code: aven exiting 0 is not proof the label landed (an
+  // aven-side silent no-op must never read as a gate transition). The
+  // reread reuses the fail-closed readAvenLabels; an absent label (or a
+  // failed reread) records the reason and returns false — the lifecycle
+  // tool then reports a write failure and journals no phase receipt.
+  const after = await readAvenLabels(ref)
+  if (after === null) {
+    recordAvenFailure(
+      new Error(
+        `write verification failed: could not reread labels of ${ref} after the edit — "${label}" is unverified`,
+      ),
+    )
+    return false
+  }
+  if (!after.includes(label)) {
+    recordAvenFailure(
+      new Error(
+        `write verification failed: aven edit exited 0 but "${label}" is absent after rereading ${ref} — the write did not take effect`,
+      ),
+    )
+    return false
+  }
+  return true
 }
 
 // AIDEV-NOTE: PMR-B033 — the removal counterpart of writeAvenLabel. The ONLY

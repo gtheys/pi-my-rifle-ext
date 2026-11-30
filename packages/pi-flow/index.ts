@@ -105,6 +105,7 @@ import {
   landingGateApplies,
   reconcileStartPhase,
 } from './flow/landing-guard.ts'
+import type { PrEffectProbe } from './flow/lifecycle-policy.ts'
 import {
   createFlowLoop,
   type FlowLoop,
@@ -193,8 +194,10 @@ import reviewExtension from './review/review.ts'
 import {
   createEffectJournal,
   type FlowRunEvent,
+  isYoloRun,
   projectRunState,
   readRunEvents,
+  readRunMode,
   readRunState,
   runStatePath,
 } from './run-state.ts'
@@ -1142,6 +1145,28 @@ export default function (
     }
     return refIsAncestor(exec, mainRepo, wt.branch, target.branch)
   }
+  // AIDEV-NOTE: PMR-VE27 — production PR-effect probe for the feedback
+  // close-out gate (work + personal yolo legs), the plan's prLandingEffect
+  // closure shape: a readRunEvents pre-check distinguishes an unreadable
+  // journal ({kind:'unreadable'}) from a readable journal without the
+  // declaration ({kind:'missing'}), and found is the journaled
+  // gh-pr-create effect `flow_land route=pr` declares before authorizing
+  // (PMR-VDVJ). Tri-state probe for lifecycle-policy.ts's PrEffectProbe;
+  // fail-closed — no readable journal, no evidence. The same closure shape
+  // serves the /flow all-labels terminal re-entry in the epic's phase 4.
+  const prLandingEffect = async (ref: string): Promise<PrEffectProbe> => {
+    const events = await readRunEvents(getAgentDir(), ref)
+    if (events === null) {
+      return {
+        kind: 'unreadable',
+        reason: `the run journal for ${ref} is missing or unreadable`,
+      }
+    }
+    const effects = createEffectJournal(getAgentDir())
+    const found = await effects.find({ ref, effect: 'gh-pr-create' })
+    if (found === null) return { kind: 'missing' }
+    return { kind: 'found' }
+  }
   // AIDEV-NOTE: PMR-2H3R — unlike Pi's per-agent-run turnIndex, this counter
   // never resets. It lets the loop distinguish a stale open-turn settle from
   // the outcome of a turn started after a phase prompt was injected.
@@ -1625,7 +1650,22 @@ export default function (
   pi.on('tool_result', askEmitter.onToolFinalized)
   pi.on('tool_execution_end', askEmitter.onToolFinalized)
 
-  registerPhaseCompleteTool(pi, undefined, writer)
+  // AIDEV-NOTE: PMR-VE27 — the phase-complete tool gets the production
+  // close-out deps: journaled mode (readRunMode), the journaled yolo bit
+  // (isYoloRun), the PMR-5THZ landing closure (isFlowBranchLanded, shared
+  // with the loop's validate settle and the /flow start/resume
+  // reconciliation), and the prLandingEffect journal probe above. An absent
+  // probe dep would map to a null proof inside the tool and refuse
+  // fail-closed, so both closures are passed explicitly here.
+  registerPhaseCompleteTool(
+    pi,
+    undefined,
+    writer,
+    isYoloRun,
+    readRunMode,
+    isFlowBranchLanded,
+    prLandingEffect,
+  )
   // AIDEV-NOTE: PMR-5NZB 2.4 — the head-unpinned durable-answer route
   // (PMR-R5VB readReviewAnswer) is REMOVED: a human-only /flow answer
   // <ref> pass lands exclusively through the head-pinned code_review

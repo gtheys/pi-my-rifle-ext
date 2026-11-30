@@ -17,6 +17,7 @@ import {
   journalPathFor,
   projectRunState,
   readRunEvents,
+  readRunMode,
   recordRunEvent,
   runStatePath,
   runTracking,
@@ -185,4 +186,99 @@ test('PMR-9DZ0: title is transparent to runTracking and projectRunState', () => 
     projectRunState([withTitle]),
     projectRunState([withoutTitle]),
   )
+})
+
+// ---------------------------------------------------------------------------
+// AIDEV-NOTE: PMR-VE27 — readRunMode pins. The close-out gate's mode
+// provenance shares runTracking's LAST-run-start-wins semantics but has NO
+// personal fallback: an unreadable journal or a journal with no run-start
+// event returns null so the consumer refuses fail-closed. These pins use a
+// real temp agent dir + recordRunEvent so the journal read path is
+// exercised end to end (PI_CODING_AGENT_DIR isolated per test).
+// ---------------------------------------------------------------------------
+const RR_AGENT_DIR = mkdtempSync(path.join(tmpdir(), 'pi-flow-rr-agent-'))
+
+async function withIsolatedAgentDir(fn: () => Promise<void>): Promise<void> {
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = RR_AGENT_DIR
+  try {
+    await fn()
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previous
+  }
+}
+
+async function journalEvents(events: FlowRunEvent[]): Promise<void> {
+  for (const event of events) {
+    await recordRunEvent(RR_AGENT_DIR, event)
+  }
+}
+
+test('readRunMode: last run-start event wins (multiple restarts)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalEvents([
+      {
+        kind: 'run-start',
+        at: '2026-11-07T07:00:00.000Z',
+        ref: 'PMR-RR01',
+        mode: 'personal',
+      },
+      {
+        kind: 'phase-start',
+        at: '2026-11-07T07:01:00.000Z',
+        ref: 'PMR-RR01',
+        phase: 'plan',
+      },
+      {
+        kind: 'run-start',
+        at: '2026-11-07T08:00:00.000Z',
+        ref: 'PMR-RR01',
+        mode: 'work',
+        trackRef: 'DP-236',
+      },
+    ])
+    assert.equal(await readRunMode('PMR-RR01'), 'work')
+  })
+})
+
+test('readRunMode: run-start after a work start flips back to personal', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalEvents([
+      {
+        kind: 'run-start',
+        at: '2026-11-07T07:00:00.000Z',
+        ref: 'PMR-RR02',
+        mode: 'work',
+        trackRef: 'DP-236',
+      },
+      {
+        kind: 'run-start',
+        at: '2026-11-07T09:00:00.000Z',
+        ref: 'PMR-RR02',
+        mode: 'personal',
+      },
+    ])
+    assert.equal(await readRunMode('PMR-RR02'), 'personal')
+  })
+})
+
+test('readRunMode: journal without a run-start event returns null (no fallback)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalEvents([
+      {
+        kind: 'phase-start',
+        at: '2026-11-07T07:00:00.000Z',
+        ref: 'PMR-RR03',
+        phase: 'plan',
+      },
+    ])
+    assert.equal(await readRunMode('PMR-RR03'), null)
+  })
+})
+
+test('readRunMode: missing journal returns null (fail-closed)', async () => {
+  await withIsolatedAgentDir(async () => {
+    assert.equal(await readRunMode('PMR-RR04'), null)
+  })
 })
