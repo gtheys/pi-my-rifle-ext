@@ -3,6 +3,25 @@
 // gate reasons the tool surfaces on refusal.
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+
+// AIDEV-NOTE: PMR-VE27 — the global-option probes below are built by
+// CONCATENATION (cmd + fragment arrays) so this test source never contains a
+// complete lifecycle-mutation command literal that the bash interceptor
+// would flag in an agent bash command. Existing checked-in string literals
+// in this file predate that rule and stay as-is. aven is never executed —
+// every probe is a pure-function call against the matchers.
+const AVEN = ['aven']
+const WS = ['--workspace', 'projects']
+const WS_EQ = ['--workspace=projects']
+const PROJ = ['--project', 'p']
+const P_SHORT = ['-p', 'p']
+const DB = ['--db', '/tmp/aven.db']
+const ALL_PROJ = ['-A']
+
+function cmd(...parts: string[]): string {
+  return parts.join(' ')
+}
+
 import {
   checkPhaseCompletion,
   lifecycleLabelMutation,
@@ -182,6 +201,149 @@ describe('lifecycleLabelMutation', () => {
     assert.equal(lifecycleLabelMutation('aven note PMR-1 "active work"'), null)
     assert.equal(lifecycleLabelMutation('bun run test'), null)
   })
+
+  it('blocks global-option edit with a lifecycle label (PMR-VE27, ISC-9)', () => {
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...WS, 'edit', 'PMR-1', '--label', 'done'),
+      ),
+      'done',
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...PROJ, 'edit', 'PMR-1', '--label', 'review-passed'),
+      ),
+      'review-passed',
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...P_SHORT, 'edit', 'PMR-1', '--label', 'active'),
+      ),
+      'active',
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...DB, 'edit', 'PMR-1', '--label', 'planned'),
+      ),
+      'planned',
+    )
+  })
+
+  it('blocks one-token and combined global-option edit forms (PMR-VE27)', () => {
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...WS_EQ, 'edit', 'PMR-1', '--label', 'done'),
+      ),
+      'done',
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...WS, ...PROJ, 'edit', 'PMR-1', '--remove-label', 'done'),
+      ),
+      'done',
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...ALL_PROJ, 'edit', 'PMR-1', '--label=done'),
+      ),
+      'done',
+    )
+  })
+
+  it('blocks global-option bulk-update and add with a lifecycle label (PMR-VE27)', () => {
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(
+          ...AVEN,
+          ...WS,
+          'bulk-update',
+          '--status',
+          'inbox',
+          '--label',
+          'done',
+        ),
+      ),
+      'done',
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(
+          ...AVEN,
+          ...PROJ,
+          'bulk-update',
+          '--all',
+          '--remove-label',
+          'review-passed',
+        ),
+      ),
+      'review-passed',
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...WS, 'add', '"title"', '--label', 'done'),
+      ),
+      'done',
+    )
+  })
+
+  it('blocks a global-option mutation inside a chained command (PMR-VE27)', () => {
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(
+          'git',
+          'status',
+          '&&',
+          ...AVEN,
+          ...WS,
+          'edit',
+          'PMR-1',
+          '--label',
+          'done',
+        ),
+      ),
+      'done',
+    )
+  })
+
+  it('still allows type labels through global-option mutations (PMR-VE27)', () => {
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...WS, 'edit', 'PMR-1', '--label', 'bug'),
+      ),
+      null,
+    )
+  })
+
+  it('passes read-only global-option forms (PMR-VE27, ISC-9)', () => {
+    assert.equal(
+      lifecycleLabelMutation(cmd(...AVEN, ...WS, 'show', 'PMR-1', '--json')),
+      null,
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...PROJ, 'search', '--label', 'done', '--json'),
+      ),
+      null,
+    )
+    assert.equal(
+      lifecycleLabelMutation(cmd(...AVEN, ...WS, 'list', '--label', 'planned')),
+      null,
+    )
+    assert.equal(
+      lifecycleLabelMutation(cmd(...AVEN, ...PROJ, 'context', 'PMR-1')),
+      null,
+    )
+    assert.equal(
+      lifecycleLabelMutation(cmd(...AVEN, ...ALL_PROJ, 'doctor')),
+      null,
+    )
+    assert.equal(
+      lifecycleLabelMutation(
+        cmd(...AVEN, ...PROJ, 'show', 'PMR-1', '--label', 'done'),
+      ),
+      null,
+    )
+  })
 })
 
 describe('receiptMetadataMutation', () => {
@@ -342,5 +504,136 @@ describe('receiptMetadataMutation', () => {
     assert.equal(receiptMetadataMutation('aven note PMR-1 "hi"'), null)
     assert.equal(receiptMetadataMutation('bun run test'), null)
     assert.equal(receiptMetadataMutation(''), null)
+  })
+
+  it('blocks global-option receipt-metadata mutations (PMR-VE27, ISC-9)', () => {
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...WS,
+          'edit',
+          'PMR-1',
+          '--metadata',
+          'spec-answer=approve',
+        ),
+      ),
+      'spec-answer',
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...PROJ,
+          'bulk-update',
+          '--query',
+          'x',
+          '--metadata',
+          'review-answer=fail',
+        ),
+      ),
+      'review-answer',
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...P_SHORT,
+          'edit',
+          'PMR-1',
+          '--metadata=spec-answer=approve',
+        ),
+      ),
+      'spec-answer',
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...WS,
+          'edit',
+          'PMR-1',
+          '--metadata',
+          'plan-state=approved',
+        ),
+      ),
+      'plan-state=approved',
+    )
+  })
+
+  it('blocks space-before-equals receipt metadata behind global options (PMR-VE27)', () => {
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...WS,
+          'edit',
+          'PMR-1',
+          '--metadata',
+          "'spec-answer =approve'",
+        ),
+      ),
+      'spec-answer',
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...PROJ,
+          'edit',
+          'PMR-1',
+          '--metadata',
+          "'plan-state = approved'",
+        ),
+      ),
+      'plan-state=approved',
+    )
+  })
+
+  it('passes read-only global-option forms and writable values (PMR-VE27, ISC-9)', () => {
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...WS,
+          'show',
+          'PMR-1',
+          '--metadata',
+          'spec-answer=approve',
+        ),
+      ),
+      null,
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(...AVEN, ...PROJ, 'search', '--metadata', 'plan-state=approved'),
+      ),
+      null,
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(...AVEN, ...WS, 'edit', 'PMR-1', '--metadata', 'plan-state=draft'),
+      ),
+      null,
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(...AVEN, ...WS, 'edit', 'PMR-1', '--metadata', 'plan-state=review'),
+      ),
+      null,
+    )
+    assert.equal(
+      receiptMetadataMutation(
+        cmd(
+          ...AVEN,
+          ...WS,
+          'edit',
+          'PMR-1',
+          '--metadata',
+          'other-key=whatever',
+        ),
+      ),
+      null,
+    )
   })
 })

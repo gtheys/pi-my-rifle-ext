@@ -38,16 +38,39 @@ export function checkPhaseCompletion(
   }
 }
 
+// AIDEV-NOTE: PMR-VE27 — bounded global-option sequence allowed between
+// `aven` and the mutating subcommand, mirroring the land-gate CMD_START /
+// GIT_OPTS grammar (flow/land-gate.ts). Enumerates aven's live global
+// option set (checked against `aven --help` 2026-11-30: --db <DB>,
+// --workspace <WS>, -p/--project [PROJECT] with an optional value,
+// -A/--all-projects, -h, -V) plus a generic one-token --flag[=value]
+// catchall for boolean globals. Unknown future arg-taking globals would
+// evade this matcher — the same known-limits class as the land gate
+// (aliases, `sh -c '...'`, variable-built commands). Defense in depth
+// ONLY, not a security boundary: labels stay claims that consumers
+// reconcile; this matcher just narrows the obvious direct-write shapes.
+const AVEN_GLOBAL_OPTS = String.raw`(?:\s+(?:--(?:db|workspace)(?:\s+\S+|=\S+)|--project(?:\s+\S+|=\S+)?|-p(?:\s+\S+|=\S+)?|-[AVh]|--[\w-]+(?:=\S+)?))*`
+// The mutating-subcommand gate built from that grammar; zero repetitions
+// of AVEN_GLOBAL_OPTS reproduces the old `\baven\s+(subcommand)\b` shape
+// byte-identically, so every plain-form behavior is unchanged.
+const AVEN_MUTATION_RE = new RegExp(
+  `\\baven${AVEN_GLOBAL_OPTS}\\s+(?:edit|add|bulk-update)\\b`,
+)
+
 // Matches bash commands that directly mutate a lifecycle label (aven edit
-// --label X, aven label add/remove X). Returns the offending label so the
+// --label X, aven label add/remove X — also behind aven's global-option
+// prefixes since PMR-VE27, e.g. `aven --workspace X edit --label done`).
+// Returns the offending label so the
 // interceptor can name it in the block reason; null when the command is
 // allowed. Type labels (bug, oneshot, plan) stay agent-writable — only
 // LIFECYCLE_LABELS are gated.
 //
 // AIDEV-NOTE: PMR-5RFR — the flag match only fires under the mutating
 // subcommands `aven edit` and `aven add` (PMR-TCE5: add can birth a ticket
-// carrying a lifecycle label); read-only commands like
-// `aven search --label done` must pass. The separator is (?:=|\s+) so
+// carrying a lifecycle label), optionally behind aven's bounded global-
+// option sequence (PMR-VE27, AVEN_GLOBAL_OPTS above); read-only commands
+// like `aven search --label done` — plain or global-option form — must
+// pass. The separator is (?:=|\s+) so
 // `--label  done` (extra whitespace) cannot evade.
 //
 // AIDEV-NOTE: PMR-8N7C — bulk-update also mutates labels (repeatable
@@ -56,7 +79,7 @@ export function checkPhaseCompletion(
 export function lifecycleLabelMutation(command: string): string | null {
   if (!command.includes('aven')) return null
   const lifecycle = new Set<string>(LIFECYCLE_LABELS)
-  if (/\baven\s+(edit|add|bulk-update)\b/.test(command)) {
+  if (AVEN_MUTATION_RE.test(command)) {
     // AIDEV-NOTE: PMR-9P9E — matchAll, not match: repeated --label flags are
     // all inspected, so `--label foo --label done` cannot smuggle a lifecycle
     // label past a first-flag-only capture.
@@ -90,8 +113,9 @@ export function lifecycleLabelMutation(command: string): string | null {
 //
 // AIDEV-NOTE: PMR-TCE5/PMR-8N7C (mirrors lifecycleLabelMutation) — the
 // match only fires under the mutating subcommands `aven edit`, `aven add`,
-// `aven bulk-update`; read-only commands like `aven show --metadata ...`
-// must pass. PMR-9P9E — matchAll over ALL --metadata flags so a receipt key
+// `aven bulk-update`, optionally behind aven's bounded global-option
+// sequence (PMR-VE27, AVEN_GLOBAL_OPTS); read-only commands like
+// `aven show --metadata ...` — plain or global-option form — must pass. PMR-9P9E — matchAll over ALL --metadata flags so a receipt key
 // smuggled behind an innocent first flag still blocks. The separator is
 // (?:=|\s+) so `--metadata  key=value` (extra whitespace) cannot evade; the
 // key is captured followed by `=` — any remainder (including embedded `=`)
@@ -102,7 +126,7 @@ export function lifecycleLabelMutation(command: string): string | null {
 // key-then-'=' match and produced a gate-passing value.
 export function receiptMetadataMutation(command: string): string | null {
   if (!command.includes('aven')) return null
-  if (!/\baven\s+(edit|add|bulk-update)\b/.test(command)) return null
+  if (!AVEN_MUTATION_RE.test(command)) return null
   const keys = new Set<string>(['spec-answer', 'review-answer'])
   for (const flag of command.matchAll(
     /--metadata(?:=|\s+)["']?([\w-]+)\s*=/g,
