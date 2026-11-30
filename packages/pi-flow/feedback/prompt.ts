@@ -8,7 +8,10 @@
 // Personal mode DOES have a feedback phase (PMR-81SX): it runs after
 // validate's human code-review gate already ff-only merged the flow branch
 // into main and consumed the landing state. The prompt verifies the merge
-// landed (PMR-69V8 fail-closed), writes the outcome summary via the
+// landed (PMR-69V8 fail-closed) — defense in depth on top of the machine
+// guards PMR-VE27 added (the sendPhasePrompt entry guard and the
+// close-out re-verification inside flow_phase_complete(feedback) and the
+// loop settle). The prompt writes the outcome summary via the
 // outcomeSummary() contract (feedback/triage.ts), files review-feedback
 // backlog tickets, then transitions done and completes the phase. flow_land
 // must never be called here — the landing is already done and pushes stay

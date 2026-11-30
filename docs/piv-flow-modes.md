@@ -187,7 +187,7 @@ stateDiagram-v2
 | plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt · personal oneshot: exempt |
 | implement | `active` | `flow_phase_complete(phase=implement)` | all subtask work green and committed; retry budget 3 not exhausted |
 | validate | `review-passed` | `flow_phase_complete(phase=validate)` | mode gate chain (section 5 and 6) |
-| feedback | `done` | `flow_phase_complete(phase=feedback)` | every finding fixed or ticketed (work) · outcome summary exists (personal) |
+| feedback | `done` | `flow_phase_complete(phase=feedback)` | every finding fixed or ticketed (work) · outcome summary exists (personal) · PLUS close-out evidence, machine-verified (PMR-VE27): work/personal-yolo — journaled `gh-pr-create` effect; personal ordinary — branch merged into the branch the main checkout has checked out |
 
 Rules that hold in both modes:
 

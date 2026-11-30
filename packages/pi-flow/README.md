@@ -116,6 +116,42 @@ How it holds:
   accidental effects, not a privilege boundary. Humans typing in their own
   terminal are out of scope.
 
+## Lifecycle close-out policy
+
+Completing the feedback phase (the `done` transition) is gated on
+mode-appropriate close-out evidence, decided by one pure policy module
+(`flow/lifecycle-policy.ts`, PMR-VE27) consulted at every authoritative
+sink — the `flow_phase_complete` tool (fresh AND already-recorded), the
+loop's feedback settle, the `/flow` all-labels re-entry, and `flow_land`'s
+route check:
+
+- **Personal ordinary runs**: the flow branch must be an ancestor of the
+  branch the main checkout has checked out (fresh git probe). Unmerged →
+  refusal with landing recovery; probe failure → fail-closed refusal.
+- **Work and personal-yolo runs**: a `gh-pr-create` effect journaled by
+  `flow_land route=pr` (missing vs unreadable journal are distinct,
+  fail-closed refusals).
+- **Mode provenance** is the run journal (`readRunMode` + `isYoloRun`,
+  fail-closed). An unreadable mode refuses close-out; at `flow_land` an
+  unverifiable mode keeps only the conservative `merge-main` route
+  (human-gated, never pushes).
+- **Terminal re-entry**: `/flow <ref>` with all labels present re-verifies
+  the same evidence before the terminal treatment. Ordinary-personal
+  unmerged → the run re-enters validate as a landing continuation; a
+  completed flow with no resolvable worktree is proven by the journaled
+  `flow_phase_complete(feedback)` receipt (minted only after the gate
+  passed); no evidence at all → blocked with a warning — nothing is
+  destroyed. Unverified evidence at the live settle halts with the
+  `closeout_check_failed` reason (machine wait; recovery composes with the
+  landing continuation).
+- **Deliberate boundaries**: the standalone `/plan` `/implement`
+  `/validate` `/feedback` commands stay human-attested escape hatches;
+  plan/implement/validate completion stays agent-attested; the bash label
+  interceptors (now covering aven global-option forms) are defense in
+  depth — labels are claims that the gates above reconcile. The full
+  entrypoint × mode matrix with classifications lives in
+  [`docs/piv-flow-lifecycle-matrix.md`](../../docs/piv-flow-lifecycle-matrix.md).
+
 ## Configuration
 
 Global config lives at `~/.pi/agent/pi-flow/config.json` (schema:

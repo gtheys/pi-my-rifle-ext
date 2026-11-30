@@ -280,10 +280,23 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   `replay`), and `/herdr-sync`.
 - **Tools (agent-callable gates):** `flow_phase_complete` (the ONLY way to write
   lifecycle labels — direct `aven edit --label` mutations are blocked by
-  `flow/label-gate.ts`), `flow_land` (gates push/PR creation behind the
+  `flow/label-gate.ts`, aven global-option forms included since PMR-VE27;
+  the feedback phase is additionally close-out gated, fresh AND
+  already-recorded, by the shared mode-aware policy
+  `flow/lifecycle-policy.ts`: ordinary personal runs need the fresh ancestry
+  probe (branch merged into the branch the main checkout has checked out),
+  work and personal-yolo runs need the `gh-pr-create` effect journaled by
+  `flow_land route=pr`; mode/yolo provenance comes from the run journal
+  (`readRunMode` + `isYoloRun`, fail-closed), a refusal is an isError result
+  naming the recovery, and no phase receipt is journaled on a refusal),
+  `flow_land` (gates push/PR creation behind the
   `review-passed` label + optional `blockers_count` artifact — direct
   `git push` / `gh pr create` are blocked by `flow/land-gate.ts` while a flow
-  is active), `flow_run_attempt` (owns the retry budget: **3 total attempts**,
+  is active; the caller-supplied `route` is reconciled against route
+  eligibility derived from the journaled mode/yolo (`eligibleLandingRoute`,
+  PMR-VE27): work and personal-yolo → `pr` only, ordinary personal →
+  `merge-main` only, unverifiable mode → merge-main only (fail-safe,
+  never pushes)), `flow_run_attempt` (owns the retry budget: **3 total attempts**,
   the 3rd failure returns an escalation error and further attempts are
   refused), `spec_approve` (only path from plan-state `review` → `approved`),
   `spec_publish` (agent-callable twin of `/spec-publish`; call after
@@ -349,8 +362,10 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
 - **What:** Drives the PIV phases (plan → implement → validate → feedback) with aven
   labels as run state (`planned → active → review-passed → done`). `/flow` injects one
   phase prompt at a time and advances only when the phase turn settles **and**
-  its completion label landed — with one code-enforced extra gate
-  (PMR-5THZ): personal validate→feedback additionally requires a fresh git
+  its completion label landed — with the code-enforced extra gates of
+  PMR-5THZ and PMR-VE27 (decisions verified against
+  `flow/lifecycle-policy.ts` and its sinks): personal validate→feedback
+  additionally requires a fresh git
   ancestry proof of the flow branch in the main checkout's checked-out
   branch, checked by the landing gate in `flow/loop-settle.ts` and the
   `/flow` start/resume reconciliation in `flow/landing-guard.ts` (unmerged
@@ -358,7 +373,20 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   call sites, differently: the settle site halts with
   `landing_check_failed` — halt journaled, `state-change{halted}` v2
   event emitted — while the start site aborts pre-run with a warning
-  notify, nothing journaled, no v2 event). It no longer
+  notify, nothing journaled, no v2 event). The SAME close-out evidence is
+  re-verified at feedback completion and terminal re-entry (PMR-VE27):
+  every feedback prompt injection reconciles the personal non-yolo mapping
+  at the common prompt sink (`checkPhaseEntry` → `reconcileStartPhase`;
+  unmerged/probe-failure → halt `closeout_check_failed`), the live settle
+  re-verifies close-out before the terminal teardown (unverified → halt
+  `closeout_check_failed`, no cleanup), and a `/flow` re-entry with all
+  labels present consults `reconcileTerminalEntry` before the terminal
+  treatment — verified → the existing "nothing to run" cleanup;
+  ordinary-personal unmerged → re-enters validate as a landing
+  continuation; no resolvable worktree → the journaled
+  `flow_phase_complete(feedback)` receipt proves the completed flow
+  (pre-gate writes grandfathered as sanctioned-tool provenance); no
+  evidence at all → blocked with a warning, nothing destroyed. It no longer
   halts mid-phase while a subagent is in flight (`90f41b6`, via
   pi-interactive-subagents durable assignments).
   A flow pauses gracefully while a spec awaits approval (`be43caf`) instead of

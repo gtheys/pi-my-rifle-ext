@@ -19,7 +19,14 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   (PMR-3MTZ): the fresh write of `planned` refuses unless the human's
   `/flow answer <ref> approve` receipt exists (fail-closed like
   `spec_approve`); the already-complete fast path stays receipt-free and
-  implement/validate/feedback remain label-order-only.
+  implement/validate remain label-order-only. The **feedback** phase is
+  close-out gated (PMR-VE27, `flow/lifecycle-policy.ts`): the `done` write
+  — fresh AND already-recorded — re-verifies mode-appropriate close-out
+  evidence (ordinary personal: the branch merged into the branch the main
+  checkout has checked out; work and personal-yolo: the `gh-pr-create`
+  effect journaled by `flow_land route=pr`) and refuses with recovery
+  text otherwise; mode/yolo provenance comes from the run journal,
+  fail-closed.
 - `flow_land` — verifies `review-passed` (and the `blockers_count` artifact
   when given) before authorizing PR creation (work) or pinning the exact
   local ff-only merge command (personal — never a push).
@@ -64,9 +71,14 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
 4. **Feedback** — work: `/sonarqube` + `/pr-quality` triage (mechanical
    fixes committed; anything behavioral → new task through the gates);
    personal: a **wrap-up phase** (PMR-81SX) that runs after the landing gate
-   above proved the ff-only merge into main landed — its own merge check
-   (fail-closed) is defense in depth on top of that gate; it writes the
-   outcome summary note
+   above proved the ff-only merge into main landed — the ordering is
+   machine-enforced, not prompt-only: the same close-out evidence is
+   re-verified at feedback entry (`checkPhaseEntry` at the common prompt
+   sink, PMR-VE27) and again inside every `flow_phase_complete(feedback)`
+   call and at the loop's settle before the terminal teardown
+   (`closeout_check_failed` halt on unverified evidence); the prompt's own
+   merge check is defense in depth on top. The phase writes the outcome
+   summary note
    ("What shipped / Test evidence / Review verdict"), files review-feedback
    backlog tickets, then sets `done` and completes the phase. `flow_land`
    is never called here — the landing is already done and pushes stay

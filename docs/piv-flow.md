@@ -230,7 +230,9 @@ On pass the ticket carries the `review-passed` label.
   `/review` and address blockers under the same rules. Then write the
   outcome summary aven note ("## Outcome summary" with "What shipped", "Test
   evidence", "Review verdict"). The ticket goes `done` ONLY once that note
-  exists.
+  exists AND the close-out evidence verifies (PMR-VE27): the flow branch
+  merged into the branch the main checkout has checked out (yolo personal:
+  the journaled `gh-pr-create` effect from `flow_land route=pr`).
 
 ## 5. Landing
 
@@ -258,7 +260,12 @@ phases, never the model.
 - **Resume = first missing label** (`flow/orchestrate.ts`): the first phase
   whose completion label is absent on the ref is the one to run. Label
   present → phase skipped; label absent → (re-)run it. Killing the flow
-  mid-phase resumes cleanly at that phase. All labels present → done.
+  mid-phase resumes cleanly at that phase. All labels present → done —
+  with feedback close-out re-verified first (PMR-VE27,
+  `flow/lifecycle-policy.ts`): the done write, the settle, and the `/flow`
+  re-entry all require mode-appropriate evidence (personal ordinary:
+  merged into the main checkout's branch; work/yolo: journaled
+  `gh-pr-create` effect).
 - After each settled phase turn, the loop re-reads the ref's labels
   (`aven show`) and only advances when the phase's completion label has
   landed. Blocking gates (`ask_user_question`) keep the run in flight, so
