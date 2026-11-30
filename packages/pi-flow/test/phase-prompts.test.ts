@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { PERSONAL_PR_BODY_SPEC } from '../feedback/prompt.ts'
 import { buildPhasePrompt } from '../flow/phase-prompts.ts'
 
 const BASE = {
@@ -245,12 +246,14 @@ test('feedback: every route directs raw aven commands to the main checkout', asy
   }
 })
 
-test('feedback: personal mode sends the wrap-up prompt (PMR-81SX)', async () => {
+test('feedback: personal mode sends the PR-delivery prompt (PMR-81SX, PMR-V31Z)', async () => {
   const result = await buildPhasePrompt('feedback', BASE)
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   // Matches the outcomeSummary() contract, orders --status done BEFORE
-  // flow_phase_complete(phase="feedback"), and forbids re-landing/pushing.
+  // flow_phase_complete(phase="feedback"), and delivers the PR: flow_land
+  // gate, single push, single PR create, verified prUrl journaled via
+  // flow_submit (prMerged=false).
   assert.match(result.prompt, /Mode: personal/)
   assert.match(result.prompt, /Outcome\s+summary/)
   assert.match(result.prompt, /Test evidence/)
@@ -260,8 +263,10 @@ test('feedback: personal mode sends the wrap-up prompt (PMR-81SX)', async () => 
     result.prompt,
     /--status done[\s\S]*flow_phase_complete[\s\S]*phase="feedback"/,
   )
-  assert.match(result.prompt, /NOT call the flow_land tool/)
-  assert.match(result.prompt, /push stays blocked/)
+  assert.match(result.prompt, /Call the flow_land tool/)
+  assert.match(result.prompt, /git push -u origin/)
+  assert.match(result.prompt, /gh pr create/)
+  assert.match(result.prompt, /prMerged=false/)
 })
 
 test('validate: personal prompt no longer carries the close-out (moved to feedback, PMR-81SX)', async () => {
@@ -626,39 +631,42 @@ test('yolo validate: oneshot label names ticket description as spec source (yolo
 })
 
 // AIDEV-NOTE: yolo 4.3 — byte-pin the non-yolo personal feedback prompt so
-// the yolo branch can never leak into it. The pin also covers the raw-Aven
+// the yolo branch can never leak into it. Re-pinned for PMR-V31Z 1.3: ONE
+// PR-delivery section (validate no longer lands; feedback owns flow_land →
+// push → gh pr create → flow_submit). The pin also covers the raw-Aven
 // main-checkout cwd rule shared by every feedback route.
 const NON_YOLO_PERSONAL_FEEDBACK_PROMPT =
-  'Feedback phase (PIV flow). Mode: personal. Ref: TP-1.\nRun every raw `aven` command from the main checkout (for example, `cd <main checkout> && aven ...`); keep implementation in the flow worktree.\nClose out the personal-mode flow on TP-1. The validate phase\'s\nhuman code-review gate has already merged the flow branch into main with a\nlocal ff-only merge. The flow is STILL loop-active: push stays blocked, and\nyou must NOT call the flow_land tool again — its landing state is already\nconsumed. Execute IN ORDER:\n\n1. Verify the merge actually landed: run\n   `git -C <main repo> merge-base --is-ancestor <flow branch> main`\n   (main repo = first entry of `git worktree list`). If it fails (exit\n   code non-zero), write an aven note on TP-1 containing\n   "reviewed-at: <git rev-parse HEAD>" plus a one-line description of the\n   missing merge, and STOP and ask the human — do not merge yourself, do\n   not force anything, do not continue to the next steps.\n2. Write the outcome summary as an aven note on TP-1, following this\n   contract exactly: a "## Outcome summary" heading with "### What\n   shipped", "### Test evidence" and "### Review verdict" sections\n   (whatShipped / testEvidence / reviewVerdict). Gather the content from\n   this run\'s notes, commits, and test output. If any section has no\n   content, write an aven note on TP-1 containing\n   "reviewed-at: <git rev-parse HEAD>" instead and STOP and ask the human —\n   never invent filler. The outcome-summary note MUST exist before TP-1\n   can be set to done (canClose contract) — never skip it.\n3. Review-feedback triage: collect every non-blocking review observation\n   (P2/P3, "for later", "non-blocking", "worth knowing") recorded in the\n   review notes and artifacts on TP-1 during this flow, and file each\n   actionable one as its OWN backlog ticket: aven add "<sentence-case\n   title>" --label review-feedback --status backlog --priority\n   <medium|low> --description "..." (create the label first with\n   `aven label create` if missing). Each description carries the finding,\n   the source note/artifact id, file references, and a done-when; skip\n   purely informational/self-healing notes and anything an open ticket\n   already covers; mention siblings ("related to PMR-XXXX") when one\n   exists. If there are no non-blocking observations, skip silently.\n4. Wrap up IN ORDER: first set TP-1 to done with\n   `aven edit TP-1 --status done`, THEN call the flow_phase_complete\n   tool with ref=TP-1 and phase="feedback" — it applies the "done" label\n   after re-checking the gates, and its result confirms the label landed.\n   The aven edit is the verified last step; do not run them in the other\n   order.\n5. Idempotency: if TP-1 is already status done, or a step above was\n   already recorded (outcome-summary note exists, review-feedback tickets\n   already filed), treat that step as success and move on — never fail the\n   close-out because a step already ran. This flow may be a oneshot with no\n   plan artifact: do not assume or look for a plan.md; the ticket\n   description is the spec.\n6. After flow_phase_complete returns ok, report the outcome counts (what\n   shipped, review verdict, review-feedback ticket refs) in your reply.\n   The harness removes the flow worktree automatically — no manual\n   `git worktree remove` is needed.'
+  'Feedback phase (PIV flow). Mode: personal. Ref: TP-1.\nRun every raw `aven` command from the main checkout (for example, `cd <main checkout> && aven ...`); keep implementation in the flow worktree.\nClose out the personal-mode flow on TP-1. The validate gates\nhave already passed and landed the review-passed label without landing any\ncode, so this phase owns the entire PR delivery sequence.\nExecute IN ORDER:\n\n1. Call the flow_land tool with ref=TP-1. This is the final\n   integrity gate: it re-checks the review-passed label, runs the land test\n   suite itself, declares the git-push and gh-pr-create effects, and on ok\n   authorizes exactly ONE git push and ONE gh pr create for this flow. If\n   flow_land refuses (missing label, red suite), write an aven note on TP-1\n   with the refusal reason plus "reviewed-at: <git rev-parse HEAD>" and STOP\n   — the flow loop routes back to implement; never push or open a PR without\n   the authorization, never retry blindly.\n2. On flow_land ok: push the flow branch with\n   `git push -u origin <flow branch>` (the exact branch the flow worktree\n   is on — the single push flow_land authorized).\n3. Open the pull request with `gh pr create` targeting main. Write the\n   body following this spec exactly: TL;DR: 2–3 lines at the top — what this PR does and why, plain words. Then **What changed** / **Why** / **How to test** sections. Short sentences, bullets over paragraphs, **bold** key facts. How-to-test lists the concrete commands and expected results (including the flow_land land-suite run). Ground the\n   sections in the TP-1 description and this run\'s commits and test\n   output — the substantive changes, not a commit dump.\n4. Verify the PR exists: run `gh pr view --json url` on the branch. If the\n   URL is missing or the command fails, treat step 3 as failed: fix the\n   cause (do not open duplicate PRs) and re-verify.\n5. Record the PR URL as an aven note on TP-1 together with a one-line\n   summary of what shipped.\n6. Journal the delivery with the flow_submit tool: call it with\n   ref=TP-1, step="deliver-pr", ok=true, and output phase="feedback"\n   carrying prUrl=<the verified PR URL> and prMerged=false. prMerged stays\n   false — merging the PR is manual on GitHub; the open PR is the end state.\n7. Write the outcome summary as an aven note on TP-1, following this\n   contract exactly: a "## Outcome summary" heading with "### What\n   shipped", "### Test evidence" and "### Review verdict" sections\n   (whatShipped / testEvidence / reviewVerdict). Gather the content from\n   this run\'s notes, commits, and test output. If any section has no\n   content, write an aven note on TP-1 containing\n   "reviewed-at: <git rev-parse HEAD>" instead and STOP — never invent\n   filler. The outcome-summary note MUST exist before TP-1 can be set to\n   done (canClose contract) — never skip it.\n8. Review-feedback triage: collect every non-blocking review observation\n   (P2/P3, "for later", "non-blocking", "worth knowing") recorded in the\n   review notes and artifacts on TP-1 during this flow, and file each\n   actionable one as its OWN backlog ticket: aven add "<sentence-case\n   title>" --label review-feedback --status backlog --priority\n   <medium|low> --description "..." (create the label first with\n   `aven label create` if missing). Each description carries the finding,\n   the source note/artifact id, file references, and a done-when; skip\n   purely informational/self-healing notes and anything an open ticket\n   already covers; mention siblings ("related to PMR-XXXX") when one\n   exists. If there are no non-blocking observations, skip silently.\n9. Wrap up IN ORDER: first set TP-1 to done with\n   `aven edit TP-1 --status done`, THEN call the flow_phase_complete\n   tool with ref=TP-1 and phase="feedback" — it applies the "done" label\n   after re-checking the gates, and its result confirms the label landed.\n   The aven edit is the verified last step; do not run them in the other\n   order.\n10. Idempotency: if TP-1 is already status done, or a step above was\n   already recorded (PR URL note exists, delivery flow_submit row exists,\n   outcome-summary note exists, review-feedback tickets already filed),\n   treat that step as success and move on — never fail the close-out\n   because a step already ran. NEVER re-run the push or gh pr create\n   outside the single authorization from step 1, and never merge the PR —\n   merging stays manual on GitHub; the open PR is the end state of the\n   run. This flow may be a oneshot with no plan artifact: do not assume or\n   look for a plan.md; the ticket description is the spec.\n11. After flow_phase_complete returns ok, report the outcome counts (what\n   shipped, review verdict, PR URL, review-feedback ticket refs) in your\n   reply. The harness removes the flow worktree automatically — no manual\n   `git worktree remove` is needed.'
 
-test('feedback: non-yolo personal prompt matches the pinned text (yolo 4.3)', async () => {
+test('feedback: non-yolo personal prompt matches the pinned text (yolo 4.3, PMR-V31Z)', async () => {
   const result = await buildPhasePrompt('feedback', BASE)
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   assert.equal(result.prompt, NON_YOLO_PERSONAL_FEEDBACK_PROMPT)
 })
 
-test('yolo feedback: lands via flow_land route=pr then push, PR, verify, note, complete (yolo 4.3)', async () => {
+test('yolo feedback: lands via flow_land then push, PR, verify, note, flow_submit, complete (yolo 4.3, PMR-V31Z)', async () => {
   const result = await buildPhasePrompt('feedback', { ...BASE, yolo: true })
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   const p = result.prompt
-  // landing sequence, in order: land gate -> push -> pr create -> verify -> note -> complete
+  // landing sequence, in order: land gate -> push -> pr create -> verify ->
+  // note -> flow_submit; then done edit -> flow_phase_complete
   const iLand = p.indexOf('flow_land')
-  const iRoute = p.indexOf('route=pr')
   const iPush = p.indexOf('git push -u origin')
   const iCreate = p.indexOf('gh pr create', iPush)
   const iView = p.indexOf('gh pr view --json url')
   const iNote = p.indexOf('aven note', iView)
+  const iSubmit = p.indexOf('flow_submit', iNote)
   const iDone = p.indexOf('--status done')
   const iComplete = p.indexOf('flow_phase_complete')
   const orderProbes: [string, number][] = [
     ['flow_land', iLand],
-    ['route=pr', iRoute],
     ['push', iPush],
     ['gh pr create', iCreate],
     ['gh pr view --json url', iView],
     ['note', iNote],
+    ['flow_submit', iSubmit],
     ['done', iDone],
     ['complete', iComplete],
   ]
@@ -666,19 +674,20 @@ test('yolo feedback: lands via flow_land route=pr then push, PR, verify, note, c
     assert.ok(i >= 0, `missing ${name} in yolo feedback prompt`)
   }
   assert.ok(
-    iLand < iRoute &&
-      iRoute < iPush &&
+    iLand < iPush &&
       iPush < iCreate &&
       iCreate < iView &&
-      iView < iNote,
+      iView < iNote &&
+      iNote < iSubmit,
     'landing sequence must be in order',
   )
   assert.ok(iDone < iComplete, 'done edit must precede flow_phase_complete')
   assert.match(p, /phase="feedback"/)
-  // PR body conventions: ticket context + what changed + test evidence
-  assert.match(p, /ticket context/)
-  assert.match(p, /what changed/)
-  assert.match(p, /test evidence/)
+  assert.match(p, /prUrl=/)
+  assert.match(p, /prMerged=false/)
+  // PR body conventions: the pinned TL;DR spec, grounded in the ticket
+  assert.ok(p.includes(PERSONAL_PR_BODY_SPEC))
+  assert.match(p, /Ground the\s+sections in the TP-1\s+description/)
   // no merge-verification step, no push-blocked language
   assert.doesNotMatch(p, /merge-base --is-ancestor/)
   assert.doesNotMatch(p, /ff-only/)
@@ -686,6 +695,8 @@ test('yolo feedback: lands via flow_land route=pr then push, PR, verify, note, c
   assert.doesNotMatch(p, /push stays blocked/)
   // the PR is the end state: no merge of the PR
   assert.doesNotMatch(p, /gh pr merge/)
+  // PMR-V31Z 1.1/1.3: route-free — flow_land defaults to the pr leg
+  assert.doesNotMatch(p, /route=/)
 })
 
 test('yolo feedback: keeps wrap-up steps (outcome summary, review-feedback) (yolo 4.3)', async () => {
@@ -697,4 +708,18 @@ test('yolo feedback: keeps wrap-up steps (outcome summary, review-feedback) (yol
   assert.match(p, /Test evidence/)
   assert.match(p, /review-feedback/)
   assert.match(p, /Idempoten/)
+  // PMR-V31Z 1.3: the delivery is journaled with a free-form step label —
+  // the feedback STEP_REGISTRY stays empty (see flow/steps.ts)
+  assert.match(p, /step="deliver-pr"/)
+})
+
+test('feedback: non-yolo personal prompt keeps gate wording, no yolo leak (PMR-V31Z)', async () => {
+  const result = await buildPhasePrompt('feedback', BASE)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  assert.match(p, /validate gates/)
+  assert.match(p, /review-passed label/)
+  assert.doesNotMatch(p, /gates are\s+skipped/)
+  assert.doesNotMatch(p, /act autonomously/)
 })

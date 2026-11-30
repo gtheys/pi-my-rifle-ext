@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseFeedbackArgs } from '../feedback/args.ts'
-import { buildFeedbackPrompt } from '../feedback/prompt.ts'
+import {
+  buildFeedbackPrompt,
+  PERSONAL_PR_BODY_SPEC,
+} from '../feedback/prompt.ts'
 import { canClose, classify, outcomeSummary } from '../feedback/triage.ts'
 
 // --- args ---
@@ -110,8 +113,74 @@ test('work prompt: names the sonarqube and pr_quality tools, forbids silent fixe
   assert.match(prompt, /DP-12/)
 })
 
-test('personal prompt: merge-verified close-out contract (PMR-81SX)', () => {
+// AIDEV-NOTE: PMR-V31Z 1.3 — the personal feedback prompt is ONE PR-delivery
+// section for yolo and non-yolo (validate ends at the deviation gate without
+// landing, so feedback owns the landing). These pins travel the shared steps
+// (land -> push -> PR -> verify -> prUrl note -> flow_submit -> outcome ->
+// triage -> done) and the guardrails that replaced the merge-verified
+// close-out story (ex PMR-81SX).
+test('personal prompt: PR-delivery contract (PMR-V31Z)', () => {
   const prompt = buildFeedbackPrompt({ mode: 'personal', ref: 'PMR-NG7S' })
+
+  // Landing sequence, in order: land gate -> push -> pr create -> verify ->
+  // prUrl note -> flow_submit -> outcome summary -> triage -> done -> complete
+  const iLand = prompt.indexOf('Call the flow_land tool')
+  const iPush = prompt.indexOf('git push -u origin')
+  const iCreate = prompt.indexOf('gh pr create', iPush)
+  const iView = prompt.indexOf('gh pr view --json url')
+  const iNote = prompt.indexOf('aven note', iView)
+  const iSubmit = prompt.indexOf('flow_submit', iNote)
+  const iSummary = prompt.indexOf('Outcome summary')
+  const iTriage = prompt.indexOf('Review-feedback triage')
+  const iDone = prompt.indexOf('aven edit PMR-NG7S --status done')
+  const iComplete = prompt.indexOf('flow_phase_complete')
+  const orderProbes: [string, number][] = [
+    ['flow_land', iLand],
+    ['push', iPush],
+    ['gh pr create', iCreate],
+    ['gh pr view', iView],
+    ['prUrl note', iNote],
+    ['flow_submit', iSubmit],
+    ['Outcome summary', iSummary],
+    ['triage', iTriage],
+    ['done edit', iDone],
+    ['flow_phase_complete', iComplete],
+  ]
+  for (const [name, i] of orderProbes) {
+    assert.ok(i >= 0, `missing ${name} in personal feedback prompt`)
+  }
+  assert.ok(
+    iLand < iPush &&
+      iPush < iCreate &&
+      iCreate < iView &&
+      iView < iNote &&
+      iNote < iSubmit &&
+      iSubmit < iSummary &&
+      iSummary < iTriage &&
+      iTriage < iDone &&
+      iDone < iComplete,
+    'delivery sequence must be in order',
+  )
+
+  // flow_submit journals the delivery facts: prUrl + prMerged=false (the PR
+  // stays open — merging is manual on GitHub)
+  assert.match(prompt, /step="deliver-pr"/)
+  assert.match(prompt, /prUrl=/)
+  assert.match(prompt, /prMerged=false/)
+
+  // The PR body follows the pinned PERSONAL_PR_BODY_SPEC (independent source
+  // of truth: the literal from the ticket)
+  assert.equal(
+    PERSONAL_PR_BODY_SPEC,
+    'TL;DR: 2–3 lines at the top — what this PR does and why, plain words. Then **What changed** / **Why** / **How to test** sections. Short sentences, bullets over paragraphs, **bold** key facts. How-to-test lists the concrete commands and expected results (including the flow_land land-suite run).',
+  )
+  assert.ok(prompt.includes(PERSONAL_PR_BODY_SPEC))
+
+  // flow_land refusal fails closed: reviewed-at note + STOP, loop re-runs
+  // implement; PR create/verify failure never opens duplicate PRs
+  assert.match(prompt, /reviewed-at/)
+  assert.match(prompt, /routes back to implement/)
+  assert.match(prompt, /do not open duplicate PRs/)
 
   // Outcome-summary contract (matches outcomeSummary() in triage.ts)
   assert.match(prompt, /## Outcome summary/)
@@ -128,27 +197,43 @@ test('personal prompt: merge-verified close-out contract (PMR-81SX)', () => {
       prompt.indexOf('flow_phase_complete'),
   )
 
-  // Guardrails: landing already consumed; no pushes, no flow_land calls
-  assert.match(prompt, /must NOT call the flow_land tool/)
-  assert.match(prompt, /push stays blocked/)
-  assert.ok(!/git push/.test(prompt))
-  // the ONLY mention of calling flow_land is the prohibition itself
-  const flowLandMentions = prompt.match(/.{0,40}flow_land.{0,40}/gs) ?? []
-  for (const mention of flowLandMentions) {
-    const isGuardrail = /NOT call the flow_land tool/.test(mention)
-    const isCallInstruction = /call the flow_land tool/.test(mention)
-    assert.ok(
-      isGuardrail || !isCallInstruction,
-      `unexpected flow_land call instruction: ${mention}`,
-    )
-  }
+  // Guardrails: the merge-verified close-out story is gone; the PR is the
+  // end state and the landing is authorized exactly once
+  assert.doesNotMatch(prompt, /merge-base --is-ancestor/)
+  assert.doesNotMatch(prompt, /ff-only/)
+  assert.doesNotMatch(prompt, /NOT call the flow_land tool/)
+  assert.doesNotMatch(prompt, /push stays blocked/)
+  assert.doesNotMatch(prompt, /gh pr merge/)
+  // PMR-V31Z 1.1/1.3: route-free prose — flow_land is called without route
+  assert.doesNotMatch(prompt, /route=/)
 
-  // Oneshot tolerance: no plan artifact assumed
+  // Idempotency + oneshot tolerance: no plan artifact assumed
   assert.match(prompt, /may be a oneshot with no\s+plan artifact/)
-  assert.match(prompt, /do not assume or look for a plan\.md/)
+  assert.match(prompt, /do not assume or\s+look for a plan\.md/)
 
-  // Personal-only content (absent from the work prompt)
-  assert.match(prompt, /merge-base --is-ancestor/)
+  // Worktree is removed by the harness, never by hand
+  assert.match(prompt, /removes the flow worktree automatically/)
+})
+
+test('personal prompt: yolo variant keeps autonomy prefix over the same delivery (PMR-V31Z)', () => {
+  const prompt = buildFeedbackPrompt({
+    mode: 'personal',
+    ref: 'PMR-NG7S',
+    yolo: true,
+  })
+  assert.match(prompt, /gates are\s+skipped/)
+  assert.match(prompt, /act autonomously/)
+  assert.match(prompt, /step="deliver-pr"/)
+  assert.match(prompt, /prMerged=false/)
+  assert.ok(prompt.includes(PERSONAL_PR_BODY_SPEC))
+})
+
+test('personal prompt: non-yolo variant keeps gate wording, no yolo leak (PMR-V31Z)', () => {
+  const prompt = buildFeedbackPrompt({ mode: 'personal', ref: 'PMR-NG7S' })
+  assert.match(prompt, /validate gates/)
+  assert.match(prompt, /review-passed label/)
+  assert.doesNotMatch(prompt, /gates are\s+skipped/)
+  assert.doesNotMatch(prompt, /act autonomously/)
 })
 
 test('parseFeedbackArgs: kind prefixes force the kind (PMR-PCVK)', () => {

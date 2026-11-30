@@ -99,7 +99,9 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
 //     below, BOTH modes and the yolo copy) — distinct from
 //     validate.code-review/H1, which is the HUMAN code_review gate;
 //   validate.land = the flow_land authorization plus the landing command
-//     (work step 9 push/PR, personal step 9 local ff-only merge).
+//     (work step 9 push/PR; personal mode journals its PR delivery in the
+//     feedback phase via flow_submit phase=feedback prUrl instead —
+//     PMR-V31Z — so it never emits validate.land).
 // Like validate.spec-diff / validate.aven-notes they have NO machine-emitted
 // step-start/step-stop pair: the flow_submit step-output row is the whole
 // record, so they add no boundary and no Prometheus step window. Rename in

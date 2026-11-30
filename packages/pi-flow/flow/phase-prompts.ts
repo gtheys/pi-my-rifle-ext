@@ -215,8 +215,9 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
 }
 
 function feedbackPrompt(input: PhasePromptInput): PhasePrompt {
-  // AIDEV-NOTE: PMR-81SX — personal feedback is a real wrap-up phase now
-  // (runs after validate's human code-review gate already merged); both
+  // AIDEV-NOTE: PMR-81SX — personal feedback is a real phase now; since
+  // PMR-V31Z 1.3 it OWNS the PR delivery (validate completes without
+  // landing), one personalPrDeliverySection for yolo and non-yolo. Both
   // entrypoints keep producing identical prompts via this single builder.
   // Yolo rides along (yolo 4.3); work mode keeps its prompt unchanged even
   // when yolo is set (yolo is personal-only).
