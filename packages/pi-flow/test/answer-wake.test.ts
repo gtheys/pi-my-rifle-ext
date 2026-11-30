@@ -283,21 +283,10 @@ test('reject + neither paused-owned nor marker → notification-only', async () 
   ])
 })
 
-test('review gate → complete no-op (no notify, no send, no snapshot read)', async () => {
-  const h = harness()
-  h.setState(runState('paused', owner(100, null)))
-  let reads = 0
-  const base = h.deps.readRunState
-  h.deps.readRunState = async (ref) => {
-    reads += 1
-    return base(ref)
-  }
-  await wakeOnGateAnswer(REF, 'review', 'approve', h.deps)
-  assert.deepEqual(h.sent, [])
-  assert.deepEqual(h.notified, [])
-  assert.equal(h.latch.size, 0)
-  assert.equal(reads, 0)
-})
+// PMR-V31Z 7.1 — the review-gate no-op leg (once
+// `wakeOnGateAnswer(REF, 'review', ...)` → silent return) is deleted with
+// the review gate itself; AnswerGate is now the single-member 'spec' type
+// and the guard-1 check in answer-wake.ts is vestigial legacy defense.
 
 test('prior rearm latch → in-flight notify, no send', async () => {
   const h = harness()

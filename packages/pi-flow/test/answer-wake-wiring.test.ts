@@ -125,60 +125,10 @@ test('BOTH executeFlowAnswer call sites pass the shared makeAnswerDeps(ctx)', ()
   }
 })
 
-// AIDEV-NOTE: PMR-5NZB 2.3 — the answer-time head stamp is dispatcher-owned:
-// the same source-level seam pins that makeAnswerDeps (and ONLY
-// makeAnswerDeps, so the typed /flow answer branch and the zero-arg picker
-// share it) wires stampReviewPass to the BOUND flow worktree — never the
-// session/main HEAD — and appends the same code_review command-receipt
-// shape the code_review tool writes through the journalOnly closure. The
-// journal-only route is load-bearing (approved plan correction): the
-// pre-TX2Y recordRunEvent projection fold deduped command-receipts by
-// (command, target), so a fix-round re-pass at a NEW head would have been
-// silently dropped — PMR-TX2Y fixed the fold key, and the journal-only
-// route remains the answer path's design. The behavioral proof lives in
-// server-writer.test.ts; here we pin the wiring.
-test('makeAnswerDeps wires stampReviewPass to the bound flow worktree HEAD (PMR-5NZB 2.3)', () => {
-  const region = makeAnswerDepsRegion()
-  assert.match(
-    region,
-    /stampReviewPass:\s*async\s*\(ref\)\s*=>/,
-    'makeAnswerDeps must provide the stampReviewPass hook (PMR-5NZB 2.3)',
-  )
-  assert.match(
-    region,
-    /getFlowWorktree\(\)/,
-    'the stamp must resolve the bound flow worktree, never the session cwd',
-  )
-  assert.match(
-    region,
-    /wt\.ref !== ref/,
-    'the stamp must refuse a worktree bound to a DIFFERENT ref (fail-closed null)',
-  )
-  assert.match(
-    region,
-    /defaultResolveHead\(wt\.path\)/,
-    'the stamped head must come from the flow worktree path, not the main checkout',
-  )
-  assert.match(
-    region,
-    /await journalOnly\(\{\s*kind:\s*'command-receipt',[\s\S]*?command:\s*'code_review',[\s\S]*?target:\s*ref,[\s\S]*?headSha,[\s\S]*?status:\s*'ok',?\s*\}\)/,
-    'the stamp must append the same head-pinned code_review command-receipt shape the code_review tool writes through the journalOnly closure',
-  )
-  assert.ok(
-    !region.includes('recordRunEvent('),
-    'the stamp must NOT use recordRunEvent — the pre-TX2Y fold deduped command-receipts by (command, target) and silently dropped a fix-round re-pass at a new head; the journal-only route remains the answer path contract (PMR-TX2Y)',
-  )
-  assert.match(
-    indexSource,
-    /async function journalOnly\([\s\S]*?\): Promise<boolean> \{\s*return writer\.recordJournalOnly\(event\)/,
-    'journalOnly must forward the writer outcome so the stamp can detect a lost append',
-  )
-  assert.match(
-    region,
-    /const journaled = await journalOnly\([\s\S]*?\)\s*if \(!journaled\) return null\s*return \{ headSha \}/,
-    "a failed receipt append must return null, reaching executeFlowAnswer's existing NOT head-pinned warning instead of success-only output",
-  )
-})
+// PMR-V31Z 7.1 — the answer-time head-stamp wiring test (makeAnswerDeps
+// wiring stampReviewPass to the bound flow worktree HEAD) is deleted with
+// the stampReviewPass seam itself: /flow answer no longer stamps code_review
+// command-receipts. journalOnly itself stays — other call sites remain.
 
 // --- Subtask 3.1: /plan dispatch arms the standalone awaiting marker ---
 

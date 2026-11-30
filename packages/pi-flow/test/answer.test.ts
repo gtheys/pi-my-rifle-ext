@@ -34,10 +34,10 @@ describe('parseFlowAnswerArgs', () => {
       ref: 'PMR-ZTVG',
       choice: 'approve',
     })
-    assert.deepEqual(parseFlowAnswerArgs('answer aven:PMR-ZTVG fail'), {
+    assert.deepEqual(parseFlowAnswerArgs('answer aven:PMR-ZTVG reject'), {
       kind: 'answer',
       ref: 'PMR-ZTVG',
-      choice: 'fail',
+      choice: 'reject',
     })
   })
 
@@ -59,6 +59,17 @@ describe('parseFlowAnswerArgs', () => {
     })
   })
 
+  // PMR-V31Z 7.1 — the review gate (pass/fail) is deleted; those choices
+  // now refuse with the same usage help, which names the spec gate.
+  it('returns help on the deleted review-gate choices', () => {
+    assert.deepEqual(parseFlowAnswerArgs('answer PMR-ZTVG pass'), {
+      kind: 'answer-help',
+    })
+    assert.deepEqual(parseFlowAnswerArgs('answer PMR-ZTVG fail'), {
+      kind: 'answer-help',
+    })
+  })
+
   it('returns help on a jira-shaped ref', () => {
     clearAvenPrefixes()
     assert.deepEqual(parseFlowAnswerArgs('answer DP-71 approve'), {
@@ -68,28 +79,27 @@ describe('parseFlowAnswerArgs', () => {
 
   it('accepts a jira-shaped bare ref registered as an aven prefix', () => {
     registerAvenPrefixes(['PMR'])
-    assert.deepEqual(parseFlowAnswerArgs('answer PMR-2424 pass'), {
+    assert.deepEqual(parseFlowAnswerArgs('answer PMR-2424 approve'), {
       kind: 'answer',
       ref: 'PMR-2424',
-      choice: 'pass',
+      choice: 'approve',
     })
     clearAvenPrefixes()
   })
 })
 
 describe('answerUsageText', () => {
-  it('mentions both gates and all four choices', () => {
-    for (const needle of [
-      'spec',
-      'review',
-      'approve',
-      'reject',
-      'pass',
-      'fail',
-    ]) {
+  it('names the spec gate and its two choices only (review gate deleted, PMR-V31Z 7.1)', () => {
+    for (const needle of ['spec gate', 'approve', 'reject']) {
       assert.ok(
         answerUsageText.includes(needle),
         `usage text should include ${needle}`,
+      )
+    }
+    for (const gone of ['review gate', 'pass', 'fail']) {
+      assert.ok(
+        !answerUsageText.includes(gone),
+        `usage text must not offer the deleted review-gate choice ${gone}`,
       )
     }
   })
@@ -124,15 +134,15 @@ function makeDeps(overrides: Partial<AnswerDeps> = {}): {
 }
 
 describe('executeFlowAnswer', () => {
+  // PMR-V31Z 7.1 — spec gate only; the review-gate rows (pass/fail →
+  // code-review journal) were deleted with the review gate.
   const cases: Array<{
     choice: AnswerChoice
-    gate: 'spec' | 'review'
-    journalGate: 'spec-review' | 'code-review'
+    gate: 'spec'
+    journalGate: 'spec-review'
   }> = [
     { choice: 'approve', gate: 'spec', journalGate: 'spec-review' },
     { choice: 'reject', gate: 'spec', journalGate: 'spec-review' },
-    { choice: 'pass', gate: 'review', journalGate: 'code-review' },
-    { choice: 'fail', gate: 'review', journalGate: 'code-review' },
   ]
 
   for (const { choice, gate, journalGate } of cases) {
@@ -183,7 +193,7 @@ describe('executeFlowAnswer', () => {
         levels.push(level)
       },
     })
-    await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
+    await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'approve' }, deps)
     assert.equal(journal.length, 1)
     assert.deepEqual(levels, ['warning', 'info'])
   })
@@ -194,7 +204,7 @@ describe('executeFlowAnswer', () => {
         throw new Error('disk full')
       },
     })
-    await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'fail' }, deps)
+    await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'reject' }, deps)
     assert.equal(notes.length, 1)
     assert.match(notes[0] ?? '', /recorded/)
   })
@@ -239,92 +249,6 @@ describe('executeFlowAnswer', () => {
     await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'approve' }, deps)
     assert.equal(notes.length, 1)
     assert.match(notes[0] ?? '', /recorded/)
-  })
-
-  // AIDEV-NOTE: PMR-5NZB 2.3 — review-pass head-stamping. The stamp is an
-  // OPTIONAL injected dep (dispatcher-owned, wired in index.ts); these tests
-  // pin the orchestration contract only: when it fires, and that a null or
-  // throwing stamp notifies the exact recovery without ever failing the
-  // answer itself.
-  describe('review-pass head-stamping (PMR-5NZB 2.3)', () => {
-    it('stamps a review pass with the ref and stays quiet on success', async () => {
-      const stamps: string[] = []
-      const { deps, notes } = makeDeps({
-        async stampReviewPass(ref) {
-          stamps.push(ref)
-          return { headSha: 'a'.repeat(40) }
-        },
-      })
-      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
-      assert.deepEqual(stamps, ['PMR-ZTVG'])
-      assert.equal(notes.length, 1)
-      assert.match(notes[0] ?? '', /PMR-ZTVG review=pass recorded/)
-    })
-
-    it('never stamps non-review or non-pass answers', async () => {
-      for (const choice of ['approve', 'reject', 'fail'] as AnswerChoice[]) {
-        let called = 0
-        const { deps } = makeDeps({
-          async stampReviewPass() {
-            called += 1
-            return { headSha: 'a'.repeat(40) }
-          },
-        })
-        await executeFlowAnswer({ ref: 'PMR-ZTVG', choice }, deps)
-        assert.equal(called, 0, `${choice} must never be head-stamped`)
-      }
-    })
-
-    it('a null stamp (worktree unbound) warns with the exact recovery and never fails the answer', async () => {
-      const notes: Array<{ msg: string; level: string }> = []
-      const { deps } = makeDeps({
-        notify(msg, level) {
-          notes.push({ msg, level })
-        },
-        async stampReviewPass() {
-          return null
-        },
-      })
-      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
-      assert.deepEqual(
-        notes.map((n) => n.level),
-        ['warning', 'info'],
-      )
-      assert.match(notes[0]?.msg ?? '', /pass recorded, but NOT head-pinned/)
-      assert.match(notes[0]?.msg ?? '', /fresh code_review pass/)
-      assert.match(
-        notes[0]?.msg ?? '',
-        /re-run \/flow answer after \/flow PMR-ZTVG binds the flow worktree/,
-      )
-      assert.match(notes[1]?.msg ?? '', /PMR-ZTVG review=pass recorded/)
-    })
-
-    it('a throwing stamp is fail-soft: same recovery warning, answer still succeeds', async () => {
-      const notes: Array<{ msg: string; level: string }> = []
-      const { deps, journal } = makeDeps({
-        notify(msg, level) {
-          notes.push({ msg, level })
-        },
-        async stampReviewPass() {
-          throw new Error('git boom')
-        },
-      })
-      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
-      assert.equal(journal.length, 1)
-      assert.deepEqual(
-        notes.map((n) => n.level),
-        ['warning', 'info'],
-      )
-      assert.match(notes[0]?.msg ?? '', /pass recorded, but NOT head-pinned/)
-      assert.match(notes[1]?.msg ?? '', /PMR-ZTVG review=pass recorded/)
-    })
-
-    it('no stampReviewPass dep → no stamp warning (backward compatible)', async () => {
-      const { deps, notes } = makeDeps()
-      await executeFlowAnswer({ ref: 'PMR-ZTVG', choice: 'pass' }, deps)
-      assert.equal(notes.length, 1)
-      assert.match(notes[0] ?? '', /PMR-ZTVG review=pass recorded/)
-    })
   })
 
   it('module sources contain no sendUserMessage and no pi import (no model turn, PMR-R5VB / ISC-6)', async () => {

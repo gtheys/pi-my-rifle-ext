@@ -102,14 +102,15 @@ export function lifecycleLabelMutation(command: string): string | null {
 // "plan-state=approved" for the P2 case so the interceptor can name it in
 // the block reason; null when the command is allowed.
 //
-// AIDEV-NOTE: PMR-R5VB — receipt keys spec-answer/review-answer are blocked
-// with ANY value (writing any value — approve, reject, pass, fail, or empty
-// — is a forge attempt; even clearing a reject must go through /flow
-// answer). plan-state is blocked ONLY with the value "approved": the
-// protected transition goes through the receipt-gated spec_approve tool.
-// plan-state=draft/review stay agent-writable — deliberate: the
-// feature-plan-aven skill legitimately writes those standalone, outside
-// flow context.
+// AIDEV-NOTE: PMR-R5VB — the receipt key spec-answer is blocked with ANY
+// value (writing any value — approve, reject, or empty — is a forge attempt;
+// even clearing a reject must go through /flow answer). plan-state is blocked
+// ONLY with the value "approved": the protected transition goes through the
+// receipt-gated spec_approve tool. plan-state=draft/review stay
+// agent-writable — deliberate: the feature-plan-aven skill legitimately
+// writes those standalone, outside flow context. The review-answer key left
+// the blocked set when PMR-V31Z 7.1 deleted the review gate: with no reader
+// left, writing it forges nothing.
 //
 // AIDEV-NOTE: PMR-TCE5/PMR-8N7C (mirrors lifecycleLabelMutation) — the
 // match only fires under the mutating subcommands `aven edit`, `aven add`,
@@ -126,8 +127,12 @@ export function lifecycleLabelMutation(command: string): string | null {
 // key-then-'=' match and produced a gate-passing value.
 export function receiptMetadataMutation(command: string): string | null {
   if (!command.includes('aven')) return null
+  // PMR-V31Z 7.1 rebase compose: the review-answer key left the blocked set
+  // (its reader was deleted with the review gate), while the VE27
+  // global-option matcher stays — read-only/global-option forms must still
+  // pass, mutating forms still block.
   if (!AVEN_MUTATION_RE.test(command)) return null
-  const keys = new Set<string>(['spec-answer', 'review-answer'])
+  const keys = new Set<string>(['spec-answer'])
   for (const flag of command.matchAll(
     /--metadata(?:=|\s+)["']?([\w-]+)\s*=/g,
   )) {

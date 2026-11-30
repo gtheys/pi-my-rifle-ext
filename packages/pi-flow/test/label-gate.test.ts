@@ -353,12 +353,14 @@ describe('receiptMetadataMutation', () => {
       'spec-answer',
     )
     assert.equal(
-      receiptMetadataMutation('aven edit PMR-1 --metadata review-answer=pass'),
-      'review-answer',
-    )
-    assert.equal(
       receiptMetadataMutation('aven edit PMR-1 --metadata spec-answer=reject'),
       'spec-answer',
+    )
+    // PMR-V31Z 7.1 deleted the review gate, so review-answer is no longer a
+    // forge vector (no reader) and is deliberately NOT blocked anymore.
+    assert.equal(
+      receiptMetadataMutation('aven edit PMR-1 --metadata review-answer=pass'),
+      null,
     )
   })
 
@@ -371,9 +373,9 @@ describe('receiptMetadataMutation', () => {
     )
     assert.equal(
       receiptMetadataMutation(
-        'aven bulk-update --query "PMR-1" --metadata review-answer=fail',
+        'aven bulk-update --query "PMR-1" --metadata spec-answer=reject',
       ),
-      'review-answer',
+      'spec-answer',
     )
   })
 
@@ -392,9 +394,9 @@ describe('receiptMetadataMutation', () => {
     )
     assert.equal(
       receiptMetadataMutation(
-        "aven edit PMR-1 --metadata 'review-answer=pass'",
+        "aven edit PMR-1 --metadata 'spec-answer=reject'",
       ),
-      'review-answer',
+      'spec-answer',
     )
   })
 
@@ -404,8 +406,8 @@ describe('receiptMetadataMutation', () => {
       'spec-answer',
     )
     assert.equal(
-      receiptMetadataMutation('aven edit PMR-1 --metadata=review-answer=pass'),
-      'review-answer',
+      receiptMetadataMutation('aven edit PMR-1 --metadata=spec-answer=reject'),
+      'spec-answer',
     )
   })
 
@@ -532,7 +534,9 @@ describe('receiptMetadataMutation', () => {
           'review-answer=fail',
         ),
       ),
-      'review-answer',
+      // PMR-V31Z 7.1 deleted the review gate: review-answer has no reader,
+      // so it is deliberately unblocked — even in global-option form.
+      null,
     )
     assert.equal(
       receiptMetadataMutation(

@@ -95,15 +95,6 @@ test('readGateAnswer: spec gate happy path returns the choice', async () => {
   })
 })
 
-test('readGateAnswer: review gate reads review-answer metadata', async () => {
-  await withFakeAven(async () => {
-    writeFileSync(KEY_FILE, 'review-answer')
-    writeFileSync(ANSWER_FILE, 'reject\n')
-    const choice = await readGateAnswer('PMR-ANS2', 'review')
-    assert.equal(choice, 'reject')
-  })
-})
-
 test('readGateAnswer: null when metadata block is absent', async () => {
   await withFakeAven(async () => {
     writeFileSync(ANSWER_FILE, '')

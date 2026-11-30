@@ -11,7 +11,10 @@
 // reach this path.
 //
 // GUARD ORDER (plan PMR-DMHH subtask 1.1 — do not reorder):
-//   1. gate !== 'spec' → silent return (review gate out of scope, ISC-12).
+//   1. gate !== 'spec' → silent return. VESTIGIAL since PMR-V31Z 7.1: the
+//      review gate is deleted and AnswerGate is the single-member 'spec'
+//      type, so no typed caller can pass anything else — the guard stays as
+//      fail-closed defense for untyped/legacy callers.
 //   2. Latch supersede: a prior 'plain' entry is deleted (a new human answer
 //      supersedes); a prior 'rearm' entry → in-flight notify, no send.
 //   3. loopActive() → notify reason, no send.
@@ -133,7 +136,8 @@ export async function wakeOnGateAnswer(
   choice: AnswerChoice,
   deps: AnswerWakeDeps,
 ): Promise<void> {
-  // (1) Review gate is out of scope — complete no-op, not even a notify.
+  // (1) Vestigial review-gate guard — kept fail-closed for untyped callers
+  // (the review gate itself was deleted, PMR-V31Z 7.1). Complete no-op.
   if (gate !== 'spec') return
 
   // (2) Latch supersede: a fresh human answer retires a 'plain' wake; a

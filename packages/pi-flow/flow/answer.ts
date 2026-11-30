@@ -8,11 +8,12 @@
 // SOLE wake seam: it fires only after a successful receipt record, and its
 // implementation lives outside this module (dispatcher-owned, wired in
 // index.ts). This module itself never injects a user message.
-// AIDEV-NOTE: PMR-5NZB 2.3 — the optional AnswerDeps.stampReviewPass hook is
-// the SOLE head-stamp seam: it fires only for gate 'review' + choice 'pass'
-// after the metadata write succeeded, and its implementation (bound flow
-// worktree HEAD → code_review command-receipt) is dispatcher-owned, wired in
-// index.ts. This module never resolves a HEAD or touches a journal itself.
+// AIDEV-NOTE: PMR-V31Z 7.1 — the review gate (pass/fail answers, the
+// review-answer metadata write, and the PMR-5NZB 2.3 head-stamp seam that
+// pinned review passes as code_review command-receipts) is DELETED: no flow
+// phase calls code_review anymore and flow_land no longer reads humanReview
+// receipts. `/flow answer` now serves ONLY the spec gate (approve/reject,
+// spec-answer receipts) — the receipt source spec_approve accepts.
 
 import type { AnswerChoice, AnswerGate } from '../aven/client.ts'
 import { parseRefKind } from './ref-kind.ts'
@@ -25,19 +26,12 @@ export type FlowAnswerArgs =
 export const answerUsageText =
   'Usage: /flow answer <aven-ref> <choice>\n' +
   'Records a protected human decision on the aven ticket.\n' +
-  'Choices — spec gate: approve | reject; review gate: pass | fail\n' +
+  'Choices — spec gate only: approve | reject\n' +
   'Example: /flow answer PMR-ZTVG approve'
 
 const CHOICE_GATE: Record<AnswerChoice, AnswerGate> = {
   approve: 'spec',
   reject: 'spec',
-  pass: 'review',
-  fail: 'review',
-}
-
-const GATE_JOURNAL: Record<AnswerGate, 'spec-review' | 'code-review'> = {
-  spec: 'spec-review',
-  review: 'code-review',
 }
 
 export function parseFlowAnswerArgs(raw: string): FlowAnswerArgs {
@@ -48,12 +42,7 @@ export function parseFlowAnswerArgs(raw: string): FlowAnswerArgs {
   const choice = parts[2] ?? ''
   const parsed = parseRefKind(refPart)
   if (parsed.kind === 'jira') return { kind: 'answer-help' }
-  if (
-    choice !== 'approve' &&
-    choice !== 'reject' &&
-    choice !== 'pass' &&
-    choice !== 'fail'
-  ) {
+  if (choice !== 'approve' && choice !== 'reject') {
     return { kind: 'answer-help' }
   }
   return { kind: 'answer', ref: parsed.ref, choice }
@@ -83,29 +72,18 @@ export interface AnswerDeps {
     gate: AnswerGate,
     choice: AnswerChoice,
   ): Promise<void> | void
-  // AIDEV-NOTE: PMR-5NZB 2.3 (decision D5) — optional head-stamp hook for
-  // review passes. Invoked only when gate === 'review' && choice === 'pass'
-  // after the metadata write succeeded. Returning null (worktree unbound, HEAD
-  // unresolvable, or receipt append lost) or throwing is FAIL-SOFT: the answer still stands and
-  // the human is told the pass is NOT head-pinned plus the exact recovery.
-  // Dispatcher-owned (index.ts): resolve the BOUND flow worktree (never the
-  // session/main HEAD), pin its HEAD as a code_review command-receipt — the
-  // same receipt shape the code_review tool writes, appended journal-only
-  // so successive passes at NEW heads all survive (the pre-TX2Y
-  // recordRunEvent projection fold deduped them by (command, target) and
-  // would have dropped a fix-round re-pass; PMR-TX2Y fixed the fold key,
-  // and journal-only remains the answer path's design).
-  stampReviewPass?(ref: string): Promise<{ headSha: string } | null>
 }
 
 // AIDEV-NOTE: structural subset of run-state.ts's FlowRunEvent 'gate-answer'
 // member — avoids importing run-state (and its transitive graph) into this
-// model-turn-free module. run-state's own member narrows this shape.
+// model-turn-free module. run-state's own member narrows this shape: this
+// module only ever WRITES spec-review answers now (the code-review journal
+// kind lives on in run-state for legacy-journal replay).
 type FlowRunEventSubset = {
   kind: 'gate-answer'
   at: string
   ref: string
-  gate: 'spec-review' | 'code-review'
+  gate: 'spec-review'
   choice: AnswerChoice
 }
 
@@ -138,41 +116,19 @@ export async function executeFlowAnswer(
     )
   }
 
-  // 3. Local journal projection — best effort.
+  // 3. Local journal projection — best effort. Spec-gate answers journal as
+  // 'spec-review'; the 'code-review' journal kind belongs to the deleted
+  // review gate (PMR-V31Z 7.1) and is never written from here anymore.
   try {
     await deps.appendJournal({
       kind: 'gate-answer',
       at: deps.now(),
       ref,
-      gate: GATE_JOURNAL[gate],
+      gate: 'spec-review',
       choice,
     })
   } catch {
     // Swallowed: journal is a projection, the aven metadata is authoritative.
-  }
-
-  // AIDEV-NOTE: PMR-5NZB 2.3 — head-stamp a durable review pass (D5). Only
-  // review passes carry landing authority, so only they are stamped. A null
-  // or throwing stamp never fails the answer: warn with the exact recovery
-  // (fresh code_review pass, or re-answer once /flow <ref> binds the
-  // worktree) and let the recorded answer stand.
-  if (
-    gate === 'review' &&
-    choice === 'pass' &&
-    deps.stampReviewPass !== undefined
-  ) {
-    let stamp: { headSha: string } | null = null
-    try {
-      stamp = await deps.stampReviewPass(ref)
-    } catch {
-      stamp = null
-    }
-    if (stamp === null) {
-      deps.notify(
-        `flow answer: ${ref} pass recorded, but NOT head-pinned — landing will require a fresh code_review pass, or re-run /flow answer after /flow ${ref} binds the flow worktree`,
-        'warning',
-      )
-    }
   }
 
   deps.notify(

@@ -398,11 +398,14 @@ export async function epicHasOpenChildren(ref: string): Promise<boolean> {
 // the operation targets the WRONG ticket and fails closed. aven exits 0 on
 // errors — never trust exit codes, only output text (stderr for reads,
 // `updated <ref>` stdout for writes).
-export type AnswerGate = 'spec' | 'review'
-export type AnswerChoice = 'approve' | 'reject' | 'pass' | 'fail'
+// AIDEV-NOTE: PMR-V31Z 7.1 — the review gate is deleted: AnswerGate is
+// 'spec' only, AnswerChoice is approve/reject only, and the old
+// `review: 'review-answer'` metadata mapping is gone. The spec gate stays —
+// its spec-answer receipt is what spec_approve accepts.
+export type AnswerGate = 'spec'
+export type AnswerChoice = 'approve' | 'reject'
 export const ANSWER_METADATA_KEY: Record<AnswerGate, string> = {
   spec: 'spec-answer',
-  review: 'review-answer',
 }
 
 /**
@@ -459,12 +462,7 @@ export async function readGateAnswer(
   const guarded = await showFullGuarded(ref, workspace)
   if (!guarded.ok) return null
   const value = parseMetadataBlock(guarded.stdout, ANSWER_METADATA_KEY[gate])
-  if (
-    value === 'approve' ||
-    value === 'reject' ||
-    value === 'pass' ||
-    value === 'fail'
-  ) {
+  if (value === 'approve' || value === 'reject') {
     return value
   }
   return null

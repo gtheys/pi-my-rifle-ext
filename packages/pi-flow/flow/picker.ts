@@ -9,12 +9,9 @@
 import type { AnswerChoice, ReadyTicket } from '../aven/client.ts'
 import type { OpenGate } from './gates.ts'
 
-const ANSWER_CHOICES: readonly AnswerChoice[] = [
-  'approve',
-  'reject',
-  'pass',
-  'fail',
-]
+// PMR-V31Z 7.1 — /flow answer serves the spec gate only (approve/reject);
+// the pass/fail choices went with the deleted review gate.
+const ANSWER_CHOICES: readonly AnswerChoice[] = ['approve', 'reject']
 
 function isAnswerChoice(value: string): value is AnswerChoice {
   return (ANSWER_CHOICES as readonly string[]).includes(value)
@@ -67,7 +64,14 @@ export const TICKET_ROW_OPTION: PickerOption = {
   value: TICKET_ROW_VALUE,
 }
 
-/** Choice vocabulary per gate kind (D5/D6): answer-gates default to approve/reject. */
+/** Choice vocabulary per gate kind (D5/D6): answer-gates default to approve/reject.
+ * AIDEV-NOTE: PMR-V31Z 7.1 — the code-review leg still SUGGESTS pass/fail,
+ * but `/flow answer` refuses both since the review gate was deleted: picking
+ * one fails closed to print-command, and running the printed command yields
+ * the usage refusal naming the spec gate. The suggestion (like the
+ * gates.ts code-review gate itself) is orphaned until subtask 7.2 rewrites
+ * the code_review tool's ad-hoc story; this module intentionally keeps the
+ * row instead of inventing a new closure vocabulary for it. */
 function choiceValuesForKind(kind: OpenGate['kind']): string[] {
   if (kind === 'code-review') {
     return ['pass', 'fail']

@@ -191,17 +191,18 @@ export type FlowRunEvent =
     }
   | {
       /**
-       * AIDEV-NOTE: PMR-R5VB — a human's raw gate answer (approve/reject/
-       * pass/fail) recorded journal-only by index.ts's journalOnly helper.
-       * The projection keeps the LATEST answer per gate. Journal kinds the
-       * reader doesn't know are ignored by design (PMR-Z2K7): old readers
-       * skip 'gate-answer' and new readers replay old journals fine.
+       * AIDEV-NOTE: PMR-R5VB — a human's raw gate answer (approve/reject;
+       * the deleted review gate also wrote pass/fail) recorded journal-only
+       * by index.ts's journalOnly helper. The projection keeps the LATEST
+       * answer per gate. Journal kinds the reader doesn't know are ignored
+       * by design (PMR-Z2K7): old readers skip 'gate-answer' and new readers
+       * replay old journals fine.
        */
       kind: 'gate-answer'
       at: string
       ref: string
       gate: Extract<GateJournalKind, 'spec-review' | 'code-review'>
-      choice: AnswerChoice
+      choice: JournalAnswerChoice
     }
   | {
       /**
@@ -568,7 +569,7 @@ export type FlowRunState = {
 
 export interface GateAnswerRecord {
   gate: GateJournalKind
-  choice: AnswerChoice
+  choice: JournalAnswerChoice
   at: string
 }
 
@@ -974,9 +975,17 @@ const GATE_STATUSES: readonly GateDecisionStatus[] = [
   'stale',
 ]
 
-// PMR-MGHQ — runtime mirror of AnswerChoice's members; the annotation is
-// compile-checked against the type, so the validator cannot drift from it.
-const ANSWER_CHOICES: readonly AnswerChoice[] = [
+// AIDEV-NOTE: PMR-V31Z 7.1 — `/flow answer` no longer writes 'pass'/'fail'
+// (the review gate is deleted; AnswerChoice narrowed to approve/reject), but
+// journals and projections from the review-gate era still carry them and
+// MUST keep replaying instead of failing isFlowRunState validation. This
+// widened union is the journal/projection vocabulary; the write-side answer
+// command uses the narrowed AnswerChoice.
+type JournalAnswerChoice = AnswerChoice | 'pass' | 'fail'
+
+// PMR-MGHQ — runtime mirror of JournalAnswerChoice's members; the annotation
+// is compile-checked against the type, so the validator cannot drift from it.
+const ANSWER_CHOICES: readonly JournalAnswerChoice[] = [
   'approve',
   'reject',
   'pass',
@@ -1069,7 +1078,7 @@ export function isFlowRunState(value: unknown): value is FlowRunState {
           (a as Record<string, unknown>).gate as GateJournalKind,
         ) &&
         ANSWER_CHOICES.includes(
-          (a as Record<string, unknown>).choice as AnswerChoice,
+          (a as Record<string, unknown>).choice as JournalAnswerChoice,
         ) &&
         typeof (a as Record<string, unknown>).at === 'string',
     )

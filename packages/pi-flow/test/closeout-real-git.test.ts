@@ -49,7 +49,6 @@ import {
   createReceiptJournal,
   projectRunState,
   readRunEvents,
-  recordIntegrationReceipt,
   recordRunEvent,
 } from '../run-state.ts'
 import { registerPhaseCompleteTool } from '../tools/phase-complete.ts'
@@ -937,21 +936,11 @@ test('real git: a sanctioned-rebase lineage (HEAD rewritten, receipt recorded) c
       reviewedHead,
       'fixture: the sanctioned rebase must rewrite the flow HEAD',
     )
-    // The lineage receipt flow_land records (PMR-5NZB 2.4) — the strict
-    // gate-blocking shape, journaled through the real writer. The PR
-    // delivery declares the effect for the REBASED head (what the PR
-    // actually carries after flow_land's rebase flow).
-    await recordIntegrationReceipt(agentDir, {
-      kind: 'integration-receipt',
-      at: new Date().toISOString(),
-      ref: REF,
-      link: 'rebase',
-      reviewedHead,
-      fromHead: reviewedHead,
-      toHead: rebasedHead,
-      suiteOk: true,
-      attempt: 1,
-    })
+    // The lineage receipt flow_land used to record (PMR-5NZB 2.4) is gone
+    // with the sanctioned-rebase subsystem (PMR-V31Z 5.1); nothing reads
+    // review/lineage receipts at close-out anymore. The PR delivery just
+    // declares the effect for the REBASED head (what the PR actually
+    // carries after flow_land's rebase flow).
     await declarePrEffect(agentDir, REF, rebasedHead)
 
     const tool = realPhaseCompleteTool(agentDir, {

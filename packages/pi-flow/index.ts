@@ -152,7 +152,6 @@ import {
   type FlowBindingSnapshot,
   type FlowWorktree,
   getActiveFlowRef,
-  getFlowWorktree,
   parseFlowBindingSnapshot,
   reactivateFlowRef,
   restoreFlowBinding,
@@ -228,7 +227,6 @@ import { registerDeviationReviewTool } from './tools/deviation.ts'
 import { registerFlowSubmitTool } from './tools/flow-submit.ts'
 import {
   createLandingState,
-  defaultResolveHead,
   defaultSuiteRunner,
   registerLandTool,
 } from './tools/land.ts'
@@ -980,50 +978,14 @@ export default function (
         writeGateAnswer(ref, gate, choice),
       writeAvenNote: (ref, text) => writeAvenNote(ref, text),
       appendJournal: async (event) => {
-        // This legacy answer journal stays void-context; only stampReviewPass
-        // consumes journalOnly's outcome.
+        // AIDEV-NOTE: PMR-V31Z 7.1 — void-context: the aven metadata is the
+        // authoritative receipt; the journal append is a best-effort
+        // projection (flow/answer.ts swallows failures). The former
+        // journalOnly-outcome consumer (the stampReviewPass head-stamp) was
+        // deleted with the review gate.
         await journalOnly(event)
       },
       now: () => new Date().toISOString(),
-      // AIDEV-NOTE: PMR-5NZB 2.3 (decision D5) — head-stamp a durable review
-      // pass. Fail-closed on the BINDING (only the flow worktree bound to
-      // THIS ref may be stamped — never the session/main HEAD) but fail-soft
-      // for the answer: null/throw makes executeFlowAnswer warn that the
-      // pass is NOT head-pinned, never fail. The receipt is the same
-      // head-pinned code_review command-receipt shape the code_review tool
-      // writes, so a stamped answer and an in-session pass are
-      // indistinguishable to flow_land's durable-receipt adoption route.
-      // It rides the journalOnly closure (writer.recordJournalOnly), NOT
-      // recordRunEvent — the answer path appends unconditionally and the
-      // daemon owns the projection while alive. The pre-TX2Y projection
-      // fold deduped command-receipts by (command, target) and
-      // recordRunEvent skipped the journal append when the fold returned
-      // unchanged state, so a fix-round re-pass at a NEW head would have
-      // been silently dropped; PMR-TX2Y fixed the fold key, and the
-      // journal-only append — which always preserves the event and never
-      // touches the projection — remains the answer path's contract. The
-      // append itself is best-effort: the writer seam swallows io errors
-      // and reports false, a lost receipt returns null so
-      // executeFlowAnswer warns at answer time, and flow_land still
-      // refuses without a matching receipt — never a silent pass.
-      stampReviewPass: async (ref) => {
-        const wt = getFlowWorktree()
-        if (wt === null) return null
-        if (wt.ref !== ref) return null
-        const headSha = await defaultResolveHead(wt.path)
-        if (headSha === null) return null
-        const journaled = await journalOnly({
-          kind: 'command-receipt',
-          at: new Date().toISOString(),
-          ref,
-          command: 'code_review',
-          target: ref,
-          headSha,
-          status: 'ok',
-        })
-        if (!journaled) return null
-        return { headSha }
-      },
       // AIDEV-NOTE: PMR-DMHH subtask 2.1 — post-record wake hook, fired by
       // executeFlowAnswer only after a successful receipt write. The typed
       // answer branch AND the zero-arg picker share makeAnswerDeps, so both
@@ -1491,11 +1453,13 @@ export default function (
       }
     }
     // AIDEV-NOTE: PMR-R5VB — receipt forge blocker. Writing aven metadata
-    // spec-answer/review-answer (any value) or plan-state=approved directly
-    // from the model's bash would forge a human receipt, reaching
-    // spec_approve without a human /flow answer (the flow_land consumer of
-    // such receipts died with the merge-main leg — PMR-V31Z 4.1 — but the
-    // spec_approve gate still stands).
+    // spec-answer (any value) or plan-state=approved directly from the
+    // model's bash would forge a human receipt, reaching spec_approve
+    // without a human /flow answer (the flow_land consumer of such receipts
+    // died with the merge-main leg — PMR-V31Z 4.1 — but the spec_approve
+    // gate still stands). The review-answer key left the blocked set when
+    // PMR-V31Z 7.1 deleted the review gate — with no reader it forges
+    // nothing.
     // receiptMetadataMutation (flow/label-gate.ts) gates those at this same
     // boundary; the extension's own aven writes (flow/answer.ts) bypass it
     // because they are not model tool calls.
@@ -1614,13 +1578,13 @@ export default function (
     readRunMode,
     prLandingEffect,
   )
-  // AIDEV-NOTE: PMR-5NZB 2.4 — the head-unpinned durable-answer route
-  // (PMR-R5VB readReviewAnswer) is REMOVED: a human-only /flow answer
-  // <ref> pass lands exclusively through the head-pinned code_review
-  // receipt the dispatcher stamps at answer time (stampReviewPass above).
-  // The lineage-route and 3.4 integration seams (raw-journal reader,
-  // ancestry probe, narrow exec, strict receipt writer) were deleted with
-  // the sanctioned-rebase subsystem (PMR-V31Z 4.2/5.1).
+  // AIDEV-NOTE: the durable answer-side landing routes are both gone: the
+  // head-unpinned route (PMR-R5VB readReviewAnswer) was removed earlier, and
+  // PMR-V31Z 7.1 deleted the review-gate answer and its dispatcher head-stamp
+  // (the former stampReviewPass wiring here). /flow answer now serves only
+  // the spec gate; the lineage-route and 3.4 integration seams (raw-journal
+  // reader, ancestry probe, narrow exec, strict receipt writer) were deleted
+  // with the sanctioned-rebase subsystem (PMR-V31Z 4.2/5.1).
   registerLandTool(
     pi,
     landingState,
