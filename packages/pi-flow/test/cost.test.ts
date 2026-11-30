@@ -16,20 +16,19 @@ import {
 import { parseCostArgs, registerFlowCostCommand } from '../flow/cost-command.ts'
 import type { FlowRunEvent } from '../run-state.ts'
 
-function assistantEntry(cost: number, input = 10): unknown {
-  return {
-    type: 'message',
-    message: {
-      role: 'assistant',
-      usage: {
-        input,
-        output: 5,
-        cacheRead: 2,
-        cacheWrite: 1,
-        cost: { total: cost },
-      },
+function assistantEntry(cost: number, input = 10, model?: string): unknown {
+  const message: Record<string, unknown> = {
+    role: 'assistant',
+    usage: {
+      input,
+      output: 5,
+      cacheRead: 2,
+      cacheWrite: 1,
+      cost: { total: cost },
     },
   }
+  if (model !== undefined) message.model = model
+  return { type: 'message', message }
 }
 
 function toolEntry(tool: string, isError: boolean): unknown {
@@ -398,6 +397,84 @@ test('buildPushBody emits labeled metrics and skips usage-less rows', () => {
   )
   // dark row contributed nothing
   assert.ok(!body.includes('agent="dark"'))
+  // AIDEV-NOTE (PMR-NRH8): model-less fixtures are the byte-stable golden;
+  // model_info is additive and must not perturb any existing line or order.
+  assert.equal(
+    body,
+    [
+      'pi_flow_run_role_info{ref="PMR-TEST",session="c1",role="worker"} 1',
+      'pi_flow_run_cost_usd{ref="PMR-TEST",phase="implement",agent="worker \\"quoted\\"",subtask="PMR-A1",session="c1"} 0.5',
+      'pi_flow_tokens_total{ref="PMR-TEST",phase="implement",agent="worker \\"quoted\\"",kind="input",session="c1"} 100',
+      'pi_flow_tokens_total{ref="PMR-TEST",phase="implement",agent="worker \\"quoted\\"",kind="output",session="c1"} 5',
+      'pi_flow_tokens_total{ref="PMR-TEST",phase="implement",agent="worker \\"quoted\\"",kind="cacheRead",session="c1"} 2',
+      'pi_flow_tokens_total{ref="PMR-TEST",phase="implement",agent="worker \\"quoted\\"",kind="cacheWrite",session="c1"} 1',
+      'pi_flow_tool_calls_total{ref="PMR-TEST",phase="implement",agent="worker \\"quoted\\"",tool="bash",status="error",session="c1"} 1',
+      'pi_flow_run_duration_seconds{ref="PMR-TEST",phase="implement"} 42.5',
+      '',
+    ].join('\n'),
+  )
+})
+
+test('buildPushBody emits model info for an assistant message model', () => {
+  const rows = buildWorkerRows(
+    [
+      {
+        childId: 'c1',
+        name: 'worker',
+        kind: 'spawn' as const,
+        subtask: null,
+        sessionFile: '/s1.jsonl',
+        at: '',
+        phase: 'implement' as const,
+      },
+    ],
+    [],
+    new Map<string, readonly unknown[]>([
+      ['/s1.jsonl', [assistantEntry(0.5, 100, 'openai/gpt-5')]],
+    ]),
+  )
+  const body = buildPushBody('PMR-TEST', rows, [])
+  const modelLines = body
+    .split('\n')
+    .filter((line) => line.startsWith('pi_flow_run_model_info{'))
+  assert.deepEqual(modelLines, [
+    'pi_flow_run_model_info{ref="PMR-TEST",session="c1",model="openai/gpt-5"} 1',
+  ])
+})
+
+test('buildPushBody emits one model info series per distinct model in first-seen order', () => {
+  const rows = buildWorkerRows(
+    [
+      {
+        childId: 'c1',
+        name: 'worker',
+        kind: 'spawn' as const,
+        subtask: null,
+        sessionFile: '/s1.jsonl',
+        at: '',
+        phase: 'implement' as const,
+      },
+    ],
+    [],
+    new Map<string, readonly unknown[]>([
+      [
+        '/s1.jsonl',
+        [
+          assistantEntry(0.5, 100, 'openai/gpt-5'),
+          assistantEntry(0.2, 50, 'openai/gpt-5'),
+          assistantEntry(0.1, 25, 'anthropic/claude-sonnet-4'),
+        ],
+      ],
+    ]),
+  )
+  const body = buildPushBody('PMR-TEST', rows, [])
+  const modelLines = body
+    .split('\n')
+    .filter((line) => line.startsWith('pi_flow_run_model_info{'))
+  assert.deepEqual(modelLines, [
+    'pi_flow_run_model_info{ref="PMR-TEST",session="c1",model="openai/gpt-5"} 1',
+    'pi_flow_run_model_info{ref="PMR-TEST",session="c1",model="anthropic/claude-sonnet-4"} 1',
+  ])
 })
 
 // PMR-WBC2 fix round: fetchGroupBody's keep-rule retains ONLY lines whose

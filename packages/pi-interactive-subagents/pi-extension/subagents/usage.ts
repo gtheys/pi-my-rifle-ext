@@ -29,12 +29,18 @@ export interface UsageSummary {
   totals: UsageTotals
   /** False when no entry carried a usage block — never show invented zeros. */
   sawUsage: boolean
+  /**
+   * AIDEV-NOTE (PMR-NRH8): assistant models in first-seen order. Optional for
+   * legacy record-projected summaries; model-less push bodies stay byte-stable.
+   */
+  models?: Set<string>
 }
 
 export function createUsageSummary(): UsageSummary {
   return {
     totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
     sawUsage: false,
+    models: new Set<string>(),
   }
 }
 
@@ -69,6 +75,10 @@ export function addEntryUsage(summary: UsageSummary, entry: unknown): void {
   if (e.type === 'message') {
     const message = e.message as Record<string, unknown> | undefined
     if (message == null) return
+    if (message.role === 'assistant' && typeof message.model === 'string') {
+      if (summary.models === undefined) summary.models = new Set<string>()
+      summary.models.add(message.model)
+    }
     if (message.role === 'assistant' || message.role === 'toolResult') {
       addUsageBlock(summary, message.usage)
     }

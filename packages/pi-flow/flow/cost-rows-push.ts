@@ -43,6 +43,7 @@ export function buildPushBody(
 ): string {
   const lines: string[] = []
   const roleSeen = new Set<string>()
+  const modelSeen = new Set<string>()
   for (const row of rows) {
     if (!row.summary.sawUsage) continue
     // AIDEV-NOTE: role rides on its own info series (one per ref+session) so
@@ -52,6 +53,17 @@ export function buildPushBody(
       roleSeen.add(row.childId)
       lines.push(
         `pi_flow_run_role_info{${labelString({ ref, session: row.childId, role: row.role ?? agentRole(null, row.name) })}} 1`,
+      )
+    }
+    // AIDEV-NOTE (PMR-NRH8): model metadata is an additive info family, never
+    // new labels on existing metrics. Empty model sets emit no bytes, keeping
+    // model-less bodies byte-identical; dedupe also covers per-phase main rows.
+    for (const model of row.models) {
+      const key = JSON.stringify([row.childId, model])
+      if (modelSeen.has(key)) continue
+      modelSeen.add(key)
+      lines.push(
+        `pi_flow_run_model_info{${labelString({ ref, session: row.childId, model })}} 1`,
       )
     }
     let phase = ''

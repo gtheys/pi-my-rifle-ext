@@ -31,6 +31,8 @@ export interface WorkerRow {
   phase: FlowPhase | null
   sessionFile: string | null
   summary: UsageSummary
+  /** AIDEV-NOTE (PMR-NRH8): additive model metadata; empty sets preserve the byte-stable model-less body. */
+  models: ReadonlySet<string>
   sessionAvailable: boolean
   toolCalls: ToolCallCount[]
 }
@@ -99,6 +101,7 @@ export function buildWorkerRows(
       phase: note.phase,
       sessionFile: note.sessionFile,
       summary,
+      models: summary.models ?? new Set<string>(),
       sessionAvailable,
       toolCalls,
     })
@@ -152,6 +155,7 @@ export function buildMainRows(
         phase: null,
         sessionFile: file,
         summary: createUsageSummary(),
+        models: new Set<string>(),
         sessionAvailable: false,
         toolCalls: [],
       })
@@ -178,6 +182,7 @@ export function buildMainRows(
         phase,
         sessionFile: file,
         summary,
+        models: summary.models ?? new Set<string>(),
         sessionAvailable: true,
         toolCalls: countToolCalls(phaseEntries),
       })

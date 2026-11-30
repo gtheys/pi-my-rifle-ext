@@ -6645,10 +6645,16 @@ describe('usage.ts (PMR-874G)', () => {
     rmSync(usageRoot, { recursive: true, force: true })
   })
 
-  const assistantEntry = (input: number, output: number, cost: number) => ({
+  const assistantEntry = (
+    input: number,
+    output: number,
+    cost: number,
+    model?: string,
+  ) => ({
     type: 'message',
     message: {
       role: 'assistant',
+      model,
       content: [],
       usage: {
         input,
@@ -6700,6 +6706,22 @@ describe('usage.ts (PMR-874G)', () => {
       assert.equal(summary.sawUsage, false)
       assert.equal(summary.totals.input, 0)
       assert.equal(summary.totals.cost, 0)
+    })
+
+    it('collects distinct assistant models in first-seen order', () => {
+      const summary = summarizeEntriesUsage([
+        assistantEntry(100, 50, 0.01, 'openai/gpt-5'),
+        assistantEntry(100, 50, 0.01, 'openai/gpt-5'),
+        assistantEntry(100, 50, 0.01, 'anthropic/claude-sonnet-4'),
+        {
+          type: 'message',
+          message: { role: 'user', model: 'ignored/user-model' },
+        },
+      ])
+      assert.deepEqual(
+        summary.models,
+        new Set(['openai/gpt-5', 'anthropic/claude-sonnet-4']),
+      )
     })
   })
 
