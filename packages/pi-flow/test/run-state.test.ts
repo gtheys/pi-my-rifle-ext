@@ -1419,29 +1419,32 @@ test('createEffectJournal: find returns the record with its recipe; headSha exac
   const effects = createEffectJournal('/agent', fakeIo(files))
   const declared = await effects.declare({
     ref: 'PMR-1',
-    effect: 'merge-main',
-    command: 'git -C /main merge --ff-only feat',
-    recipe: ['git -C /main reset --hard ORIG_HEAD'],
+    effect: 'git-push',
+    command: 'git push origin feat',
+    recipe: ['revert the push'],
     headSha: 'b'.repeat(40),
   })
   assert.ok(declared.ok)
   const found = await effects.find({
     ref: 'PMR-1',
-    effect: 'merge-main',
+    effect: 'git-push',
     headSha: 'b'.repeat(40),
   })
   assert.ok(found)
-  assert.deepEqual(found.recipe, ['git -C /main reset --hard ORIG_HEAD'])
-  assert.equal(found.command, 'git -C /main merge --ff-only feat')
+  assert.deepEqual(found.recipe, ['revert the push'])
+  assert.equal(found.command, 'git push origin feat')
   assert.equal(
     await effects.find({
       ref: 'PMR-1',
-      effect: 'merge-main',
+      effect: 'git-push',
       headSha: 'c'.repeat(40),
     }),
     null,
   )
-  assert.equal(await effects.find({ ref: 'PMR-1', effect: 'git-push' }), null)
+  assert.equal(
+    await effects.find({ ref: 'PMR-1', effect: 'gh-pr-create' }),
+    null,
+  )
 })
 
 test('createEffectJournal: find returns null on missing journal', async () => {
@@ -1707,13 +1710,13 @@ test('recordRunEvent: owner-session reaches the projection (not journal-only)', 
 
 // --- legacy journal parse pin (PMR-V31Z 5.1) ---
 // The sanctioned-rebase subsystem (tools/integrate.ts, flow/approval-lineage.ts)
-// is deleted: journals written by pre-PMR-V31Z builds still carry
-// 'integration-receipt' lines, and 'merge-main'/'rebase-flow' effect
-// declarations remain in the EffectKind vocabulary until phase 6 removes
-// them. readRunEvents parses leniently (JSON.parse cast, torn lines skipped),
-// so this pin guards the documented fallback: old lines PARSE and survive,
-// the projection replay IGNORES the retired kind (applyEvent default), and
-// nothing crashes.
+// is deleted, and PMR-V31Z 6.1 removed 'merge-main'/'rebase-flow' from the
+// EffectKind vocabulary. Journals written by pre-PMR-V31Z builds still carry
+// 'integration-receipt' lines and merge-main/rebase-flow effect declarations.
+// readRunEvents parses leniently (JSON.parse cast, torn lines skipped), so
+// this pin guards the documented fallback: old lines PARSE and survive in the
+// raw event list, the projection replay DROPS the retired kinds (applyEvent
+// out-of-vocabulary guard), and nothing crashes.
 const INTEGRATION_ROOT = 'a'.repeat(40)
 const INTEGRATION_HEAD = 'b'.repeat(40)
 
@@ -1725,7 +1728,10 @@ function legacyJournal(): string {
     effect: 'merge-main',
     effectId: effectDeclarationId({
       ref: 'PMR-1',
-      effect: 'merge-main',
+      // Retired since PMR-V31Z 6.1 — the fixture deliberately builds
+      // pre-shrink journal lines; the cast mirrors readRunEvents' lenient
+      // JSON.parse cast.
+      effect: 'merge-main' as EffectKind,
       command: 'git merge --ff-only',
       headSha: INTEGRATION_ROOT,
     }),
@@ -1740,7 +1746,8 @@ function legacyJournal(): string {
     effect: 'rebase-flow',
     effectId: effectDeclarationId({
       ref: 'PMR-1',
-      effect: 'rebase-flow',
+      // Retired since PMR-V31Z 6.1 — see the merge-main cast above.
+      effect: 'rebase-flow' as EffectKind,
       command: 'git rebase main',
       headSha: INTEGRATION_HEAD,
     }),
@@ -1800,6 +1807,84 @@ test('legacy journal: the retired integration-receipt kind is ignored by replay'
     } as unknown as FlowRunEvent,
   ])
   assert.equal(isFlowRunState(state), true)
+})
+
+test('legacy journal: replay drops retired effect declarations so the rebuilt projection stays valid (PMR-V31Z 6.1)', () => {
+  // Exactly what readRunEvents hands back for a pre-PMR-V31Z declaration
+  // line: kind effect-declaration, effect a string outside the shrunk
+  // EffectKind union (cast mirrors readRunEvents' lenient JSON.parse cast).
+  const legacyDeclaration = (effect: string, effectId: string): FlowRunEvent =>
+    ({
+      kind: 'effect-declaration',
+      at: '2026-11-01T00:00:00Z',
+      ref: 'PMR-1',
+      effect,
+      effectId,
+      command: 'git merge --ff-only main',
+      recipe: ['git reset --hard ORIG_HEAD'],
+      headSha: INTEGRATION_ROOT,
+    }) as unknown as FlowRunEvent
+  const state = projectRunState([
+    {
+      kind: 'run-start',
+      at: '2026-11-01T00:00:00Z',
+      ref: 'PMR-1',
+      mode: 'personal',
+    },
+    legacyDeclaration('merge-main', 'dead00000001'),
+    legacyDeclaration('rebase-flow', 'dead00000002'),
+    // A live-vocabulary declaration still projects alongside the retired ones.
+    {
+      kind: 'effect-declaration',
+      at: '2026-11-01T00:03:00Z',
+      ref: 'PMR-1',
+      effect: 'git-push',
+      effectId: 'dead00000003',
+      command: 'git push origin feat',
+      recipe: ['revert the push'],
+      headSha: INTEGRATION_HEAD,
+    },
+  ])
+  // The invariant (see the applyEvent AIDEV-NOTE): applyEvent must only emit
+  // guard-valid state — a rebuilt projection that still carried a retired
+  // declaration would fail isFlowRunState forever (the daemon rewrite-loop
+  // scar tissue). Retired kinds are dropped; the live kind survives.
+  // assert.ok (not assert.equal) so the type guard narrows state.
+  assert.ok(isFlowRunState(state))
+  assert.deepEqual(
+    state.effectDeclarations?.map((record) => record.effect),
+    ['git-push'],
+  )
+})
+
+test('legacy journal: isFlowRunState rejects a projection carrying a retired declaration', () => {
+  // The guard side of the PMR-V31Z 6.1 tolerance line: the shrunk vocabulary
+  // stays STRICT in isFlowRunState — replay is what keeps retired records out
+  // of the projection, and a hand-forged projection (or a stale projection
+  // file written by a pre-shrink build) is rejected and rebuilt from the
+  // journal instead.
+  const state = projectRunState([
+    {
+      kind: 'run-start',
+      at: '2026-11-01T00:00:00Z',
+      ref: 'PMR-1',
+      mode: 'personal',
+    },
+  ])
+  const withLegacy = {
+    ...state,
+    effectDeclarations: [
+      {
+        effect: 'merge-main',
+        effectId: 'dead00000001',
+        command: 'git merge --ff-only main',
+        recipe: ['git reset --hard ORIG_HEAD'],
+        headSha: INTEGRATION_ROOT,
+        at: '2026-11-01T00:00:00Z',
+      },
+    ],
+  } as unknown
+  assert.equal(isFlowRunState(withLegacy), false)
 })
 
 test('readRunEvents: a missing journal is null (ISC-A-5 — refuse, never a silent pass)', async () => {

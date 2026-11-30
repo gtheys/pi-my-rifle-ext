@@ -2,14 +2,15 @@
 // (buildEffectDeclaration) lives in run-state.ts since PMR-5ME4 so the
 // journal's declare() can enforce it on the production write path without an
 // import cycle; this module re-exports it and carries DEFAULT_RECIPES (the
-// plain-language undo steps shown to the agent on declaration, ISC-4) and
-// MERGE_RE + mergeIntercept — the stray-merge matcher and its interceptor
-// (PMR-VZEV; PMR-V31Z 4.1 made the block unconditional — no authorization
-// escape). PMR-5NZB 3.1 adds
-// REBASE_RE + rebaseBashIntercept (rebase START forms gated while a flow is
-// active; --continue/--abort/--skip always allowed) and the R4 runs-journal
-// forge blocker (runsJournalWrite / runsJournalWriteBlock). All pure — no fs,
-// no git, no clock (timestamp is injected via the `now` parameter for
+// plain-language undo steps shown to the agent on declaration, ISC-4).
+// The active matchers are the stray-merge block — MERGE_RE + mergeIntercept,
+// unconditional while a flow ref is active (PMR-VZEV; PMR-V31Z 4.1 removed
+// the authorization escape) — and the R4 runs-journal forge blocker
+// (runsJournalWrite / runsJournalWriteBlock). The PMR-5NZB 3.1 rebase
+// start-form interceptor (REBASE_RE + rebaseBashIntercept) was deleted in
+// PMR-V31Z 6.1 with the sanctioned-rebase subsystem it guarded: rebase
+// start-forms are no longer intercepted during flows. All pure — no fs, no
+// git, no clock (timestamp is injected via the `now` parameter for
 // testability).
 
 import type { EffectKind } from '../run-state.ts'
@@ -21,11 +22,9 @@ import {
 
 // AIDEV-NOTE: plain-language undo steps per effect kind. These are shown to
 // the agent when the effect is declared (ISC-4) so recovery is always at hand.
+// Exactly the shrunk EffectKind set (PMR-V31Z 6.1 retired the merge-main and
+// rebase-flow recipes with their kinds).
 export const DEFAULT_RECIPES: Record<EffectKind, string[]> = {
-  'merge-main': [
-    'git -C <main repo> reset --hard ORIG_HEAD — restores main to the commit before the fast-forward to the sanctioned SHA (safe: a ff-only merge creates no new commits)',
-    'verify: git -C <main repo> log --oneline -3',
-  ],
   'git-push': [
     'nothing local to undo — a push moves the remote branch; recover remote-side: git revert <range> on the remote branch, or git push origin --delete <branch> if the push itself was mistaken',
   ],
@@ -45,13 +44,6 @@ export const DEFAULT_RECIPES: Record<EffectKind, string[]> = {
   // recover; the recipe states that instead of a fake undo step.
   'workspace-close': [
     'the closed workspace was proven dangling (checkout path gone, absent from herdr worktree list, no agents attached) — nothing to recover; if the worktree is needed again: worktree tool action=create branch=<branch>',
-  ],
-  // AIDEV-NOTE: PMR-5NZB 3.1 — the pre-integration HEAD is recorded in the
-  // rebase-flow effect declaration (headSha) and the integration receipt, so
-  // the undo is a plain reset --hard back to that recorded commit.
-  'rebase-flow': [
-    'git -C <flow worktree> reset --hard <pre-rebase head> — the pre-integration HEAD is recorded in the rebase-flow effect declaration and the integration receipt',
-    'verify: git -C <flow worktree> log --oneline -3',
   ],
 }
 
@@ -91,42 +83,6 @@ export function mergeIntercept(
   const reason = mergeBashBlock(command, activeRef)
   if (reason === null) return { action: 'allow', clear: false }
   return { action: 'block', reason }
-}
-
-// AIDEV-NOTE: PMR-5NZB 3.1 — rebase start-form matcher, same command-position
-// + git-option grammar as MERGE_RE (CMD_START/GIT_OPTS). The negative
-// lookahead (?![\w-]) is load-bearing: rebase-apply-shaped words
-// (`git rebase-apply`, `git rebasehelper`) must never match. Only START forms
-// are gated: the first argument after `rebase` decides — --continue / --abort
-// / --skip are conflict-resolution forms and always allowed. flow_land's own
-// sanctioned integration rebase runs via internal exec (not a bash tool_call)
-// and is never intercepted. Guardrail, NOT a privilege boundary (same known
-// limits as land-gate PMR-4Y1Z / MERGE_RE): aliases, `sh -c '...'`, and
-// variable-built commands are not detected.
-const REBASE_RE = new RegExp(`${CMD_START}git${GIT_OPTS}\\s+rebase(?![\\w-])`)
-// Same grammar, capturing the first rebase argument so the interceptor can
-// tell start forms from --continue/--abort/--skip.
-const REBASE_ARG_RE = new RegExp(
-  `${CMD_START}git${GIT_OPTS}\\s+rebase(?![\\w-])\\s+(\\S+)`,
-)
-const REBASE_CONTINUE_ARGS: readonly string[] = [
-  '--continue',
-  '--abort',
-  '--skip',
-]
-
-// Returns the block reason when a rebase START form runs while a flow ref is
-// active, or null when the command is allowed (no active ref, non-rebase
-// command, or a --continue/--abort/--skip conflict-resolution form).
-export function rebaseBashIntercept(
-  command: string,
-  activeRef: string | null,
-): string | null {
-  if (activeRef === null) return null
-  if (!REBASE_RE.test(command)) return null
-  const arg = REBASE_ARG_RE.exec(command)
-  if (arg !== null && REBASE_CONTINUE_ARGS.includes(arg[1])) return null
-  return 'rebase start-forms are gated during a flow — flow_land performs the sanctioned integration rebase; conflict resolution may use git rebase --continue / --abort / --skip'
 }
 
 // AIDEV-NOTE: PMR-5NZB 3.1 (R4) — runs-journal forge blocker. The pi-flow

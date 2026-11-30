@@ -87,11 +87,7 @@ import {
   type FlowRefDerivation,
   type ParkedCandidate,
 } from './flow/durable-refs.ts'
-import {
-  mergeIntercept,
-  rebaseBashIntercept,
-  runsJournalWriteBlock,
-} from './flow/effect-gate.ts'
+import { mergeIntercept, runsJournalWriteBlock } from './flow/effect-gate.ts'
 import type { OpenGate } from './flow/gates.ts'
 import { collectOpenGates, createGateDeps } from './flow/gates.ts'
 import { resolveJiraEpic } from './flow/jira-ref.ts'
@@ -1475,18 +1471,15 @@ export default function (
   // every git-merge form is blocked while a flow ref is active — the
   // flow's delivery is its GitHub PR (PMR-V31Z 4.1 deleted the merge-main
   // landing and its one-shot mergeAuthorized pin), so there is no
-  // authorization that can clear this block.
-  // AIDEV-NOTE: PMR-5NZB 3.1 — rebase start-form interceptor
-  // (rebaseBashIntercept, additive after the merge matcher; mergeIntercept
-  // itself is untouched). Only rebase START forms are blocked while a flow
-  // ref is active — --continue/--abort/--skip stay available for conflict
-  // resolution, and flow_land's sanctioned integration rebase runs via
-  // internal exec (never a bash tool_call, never intercepted). The same
-  // block also carries the R4 runs-journal forge blocker
-  // (runsJournalWriteBlock): bash writes/appends/redirects onto
-  // pi-flow/runs are blocked while a flow is active — guardrail hardening
-  // for the receipt surface, NOT a security boundary (aliases/`sh -c` and
-  // unmatched writers remain known limits, see flow/effect-gate.ts).
+  // authorization that can clear this block. The same handler carries the
+  // R4 runs-journal forge blocker (runsJournalWriteBlock): bash
+  // writes/appends/redirects onto pi-flow/runs are blocked while a flow is
+  // active — guardrail hardening for the receipt surface, NOT a security
+  // boundary (aliases/`sh -c` and unmatched writers remain known limits, see
+  // flow/effect-gate.ts). PMR-V31Z 6.1 removed the rebase start-form
+  // interceptor (rebaseBashIntercept) that shared this handler — the
+  // sanctioned integration rebase it guarded is gone; rebases are no longer
+  // intercepted during flows.
   const landingState = createLandingState()
   pi.on('tool_call', (event) => {
     if (!isToolCallEventType('bash', event)) return undefined
@@ -1535,13 +1528,6 @@ export default function (
     const mergeDecision = mergeIntercept(event.input.command, loop.activeRef())
     if (mergeDecision.action === 'block') {
       return { block: true, reason: mergeDecision.reason }
-    }
-    const rebaseReason = rebaseBashIntercept(
-      event.input.command,
-      loop.activeRef(),
-    )
-    if (rebaseReason !== null) {
-      return { block: true, reason: rebaseReason }
     }
     const journalReason = runsJournalWriteBlock(
       event.input.command,

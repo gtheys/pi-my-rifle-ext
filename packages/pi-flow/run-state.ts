@@ -69,26 +69,26 @@ const RECEIPT_COMMANDS: readonly ReceiptCommand[] = [
 
 // AIDEV-NOTE: PMR-VDVJ — kinds of side-effecting actions that must declare
 // themselves in the run journal BEFORE they may run (see effect-declaration).
-// PMR-5NZB 3.1 adds 'rebase-flow': flow_land's sanctioned integration rebase
-// declares itself (with the pre-rebase HEAD as headSha) before it runs.
+// PMR-V31Z 6.1 retired 'merge-main' and 'rebase-flow' with the merge-main
+// landing route and the sanctioned-rebase subsystem: the flow delivers via
+// its GitHub PR (flow_land), so the vocabulary is exactly what flow_land and
+// the worktree tools declare. Old journals carrying retired declarations are
+// tolerated (see the applyEvent effect-declaration guard and the
+// legacy-journal pins in test/run-state.test.ts).
 export type EffectKind =
-  | 'merge-main'
   | 'git-push'
   | 'gh-pr-create'
   | 'worktree-create'
   | 'worktree-remove'
   | 'workspace-close'
-  | 'rebase-flow'
 
 // Exported for flow/effect-gate.ts (PMR-VDVJ phase 2) to mirror the union.
 export const EFFECT_KINDS: readonly EffectKind[] = [
-  'merge-main',
   'git-push',
   'gh-pr-create',
   'worktree-create',
   'worktree-remove',
   'workspace-close',
-  'rebase-flow',
 ]
 
 export interface CommandReceiptRecord {
@@ -172,7 +172,7 @@ export type FlowRunEvent =
       at: string
       ref: string
       command: ReceiptCommand
-      /** Phase name for flow_phase_complete; route ('pr' | 'merge-main') for flow_land. */
+      /** Phase name for flow_phase_complete; landing target 'pr' for flow_land. */
       target: string
       /** Worktree HEAD when the transition committed; flow_land adopts only on an exact match. */
       headSha?: string
@@ -386,8 +386,8 @@ export type FlowRunEvent =
   | {
       /**
        * AIDEV-NOTE: PMR-VDVJ — effect declaration: journaled BEFORE a
-       * side-effecting action may run (push / pr create / merge-main /
-       * worktree create / remove). Carries the recovery recipe so undo
+       * side-effecting action may run (push / pr create / worktree create /
+       * remove / workspace close). Carries the recovery recipe so undo
        * steps are journal-readable. Journal-only + STRICT: unlike receipts,
        * a failed declaration write refuses the effect (fail-closed by
        * design — this gate never degrades to prompt).
@@ -765,6 +765,15 @@ export function applyEvent(
     case 'effect-declaration': {
       if (state === null || state.ref !== event.ref)
         return state as FlowRunState
+      // AIDEV-NOTE: PMR-V31Z 6.1 — legacy-tolerance guard, mirroring the
+      // phase/run-input drift checks above: readRunEvents parses leniently,
+      // so pre-shrink journals still carry 'merge-main'/'rebase-flow'
+      // declarations even though those kinds left EffectKind. Projecting one
+      // verbatim would emit a state isFlowRunState rejects (the daemon
+      // rewrite-loop scar tissue this switch exists to prevent), so
+      // out-of-vocabulary declarations are dropped here; the journal line
+      // itself is never removed (the journal stays authoritative).
+      if (!EFFECT_KINDS.includes(event.effect)) return state
       const effectDeclarations = state.effectDeclarations ?? []
       // AIDEV-NOTE: PMR-VDVJ — idempotent by effectId: re-declaring the
       // same effect (same deterministic id) returns the same state.
