@@ -671,6 +671,7 @@ interface SweepHarnessOptions {
   agents?: unknown[]
   emptyHerdr?: boolean
   failAppend?: boolean
+  failAnnotations?: boolean
   // Real temp dir standing in for the main checkout: the fake
   // `git worktree list` returns it instead of SWEEP_MAIN_CWD and residue
   // twins are written under it. Required when any ref has a residue fixture.
@@ -971,6 +972,10 @@ function makeSweepHarness(options: SweepHarnessOptions): SweepHarness {
         },
         annotate: async (ref: string, body: string) => {
           annotations.push({ ref, body })
+          if (options.failAnnotations === true) {
+            return false
+          }
+          return true
         },
         sessionGitRoot: async () => sessionGitRoot,
         notify: (message: string, level: 'info' | 'warning') => {
@@ -1900,6 +1905,183 @@ test('sweep scenario 20: identical deferrals annotate once, changed state re-ann
     assert.deepEqual(fx.avenRefs(), [], 'zero aven execs on re-run')
   })
 })
+
+for (const orphan of [false, true]) {
+  let bindingName = 'bound'
+  if (orphan) {
+    bindingName = 'orphan'
+  }
+  test(`sweep scenario 21: identical ${bindingName} kept-all retries notify once but keep journaling (PMR-7RJA)`, async () => {
+    await withFakeAven('', 'ok', async () => {
+      const ref = `PMR-7RJA-${bindingName.toUpperCase()}`
+      const fx = makeSweepHarness({
+        refs: [{ ref, labels: DONE_LABELS, orphan }],
+        mergeBaseOk: false,
+      })
+      const mergeProofProbes = () =>
+        fx.calls.filter(
+          (call) =>
+            call.command === 'git' && call.args.startsWith('merge-base'),
+        ).length
+
+      await fx.run()
+      assert.equal(fx.notifications.length, 1)
+      assert.equal(fx.notifications[0]?.level, 'warning')
+      assert.match(fx.notifications[0]?.message ?? '', /kept .*flow worktree/)
+      assert.equal(fx.markersFor(ref).length, 1)
+      const probesAfterFirstRun = mergeProofProbes()
+
+      await fx.run()
+      assert.equal(
+        fx.notifications.length,
+        1,
+        'an identical non-terminal outcome does not repeat its toast',
+      )
+      assert.equal(
+        fx.markersFor(ref).length,
+        2,
+        'the quiet retry still journals its sweep marker',
+      )
+      assert.equal(
+        fx.annotations.length,
+        1,
+        'the confirmed durable note remains deduped',
+      )
+      assert.ok(
+        mergeProofProbes() > probesAfterFirstRun,
+        'the quiet retry still re-attempts cleanup',
+      )
+      assert.ok(existsSync(fx.wtPathFor(ref)), 'the unmerged worktree remains')
+    })
+  })
+}
+
+for (const orphan of [false, true]) {
+  let bindingName = 'bound'
+  if (orphan) {
+    bindingName = 'orphan'
+  }
+  test(`sweep scenario 22: a changed ${bindingName} kept-all diagnosis notifies again (PMR-7RJA)`, async () => {
+    await withFakeAven('', 'ok', async () => {
+      const ref = `PMR-7RJA-CHANGED-${bindingName.toUpperCase()}`
+      const fx = makeSweepHarness({
+        refs: [
+          {
+            ref,
+            labels: DONE_LABELS,
+            orphan,
+            seedEvents: [
+              {
+                kind: 'worktree-sweep',
+                at: 't2',
+                ref,
+                source: 'sweep',
+                outcome: 'kept-all',
+                detail: 'the previous unmerged diagnosis',
+                annotated: true,
+              },
+            ],
+          },
+        ],
+        mergeBaseOk: false,
+      })
+
+      await fx.run()
+
+      assert.equal(fx.notifications.length, 1)
+      assert.equal(fx.notifications[0]?.level, 'warning')
+      assert.match(fx.notifications[0]?.message ?? '', /kept .*flow worktree/)
+      assert.doesNotMatch(
+        fx.notifications[0]?.message ?? '',
+        /the previous unmerged diagnosis/,
+      )
+      assert.equal(fx.annotations.length, 1, 'the changed state writes a note')
+      assert.equal(fx.markersFor(ref).length, 2)
+    })
+  })
+
+  test(`sweep scenario 23: ${bindingName} kept-all to terminal removal still notifies (PMR-7RJA)`, async () => {
+    await withFakeAven('', 'ok', async () => {
+      const ref = `PMR-7RJA-REMOVED-${bindingName.toUpperCase()}`
+      const fx = makeSweepHarness({
+        refs: [
+          {
+            ref,
+            labels: DONE_LABELS,
+            orphan,
+            seedEvents: [
+              {
+                kind: 'worktree-sweep',
+                at: 't2',
+                ref,
+                source: 'sweep',
+                outcome: 'kept-all',
+                detail: 'the previous unmerged diagnosis',
+                annotated: true,
+              },
+            ],
+          },
+        ],
+        mergeBaseOk: true,
+      })
+
+      await fx.run()
+
+      let expectedMessage = `Sweep: removed flow worktree for ${ref}`
+      if (orphan) {
+        expectedMessage = `Sweep: removed orphaned flow worktree for ${ref}`
+      }
+      assert.deepEqual(fx.notifications, [
+        { message: expectedMessage, level: 'info' },
+      ])
+      const markers = fx.markersFor(ref)
+      assert.equal(markers.length, 2)
+      assert.equal(markers[1]?.outcome, 'removed')
+      if (orphan) {
+        assert.equal(existsSync(fx.wtPathFor(ref)), false)
+        assert.equal(fx.gitWorktreeRemoves.length, 1)
+        assert.equal(fx.herdrRemoves.length, 0)
+      } else {
+        assert.equal(fx.gitWorktreeRemoves.length, 0)
+        assert.equal(fx.herdrRemoves.length, 1)
+      }
+    })
+  })
+
+  test(`sweep scenario 24: identical ${bindingName} kept-all delivery failures still warn every time (PMR-7RJA)`, async () => {
+    await withFakeAven('', 'ok', async () => {
+      const ref = `PMR-7RJA-DELIVERY-${bindingName.toUpperCase()}`
+      const fx = makeSweepHarness({
+        refs: [{ ref, labels: DONE_LABELS, orphan }],
+        mergeBaseOk: false,
+        failAnnotations: true,
+      })
+
+      await fx.run()
+      assert.equal(fx.notifications.length, 2)
+      assert.match(fx.notifications[0]?.message ?? '', /delivery failed/)
+      assert.match(fx.notifications[1]?.message ?? '', /kept .*flow worktree/)
+
+      await fx.run()
+      assert.equal(
+        fx.notifications.length,
+        3,
+        'the retry adds only the independent delivery-failure warning',
+      )
+      assert.equal(fx.notifications[2]?.level, 'warning')
+      assert.match(fx.notifications[2]?.message ?? '', /delivery failed/)
+      assert.equal(
+        fx.annotations.length,
+        2,
+        'failed delivery remains retryable',
+      )
+      const markers = fx.markersFor(ref)
+      assert.equal(markers.length, 2)
+      assert.equal(markers[0]?.annotated, false)
+      assert.equal(markers[1]?.annotated, false)
+    })
+  })
+}
 
 process.on('exit', () => {
   try {

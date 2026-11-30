@@ -263,13 +263,15 @@ export interface SweepDeps {
  * CleanupFlowWorktreeSummary vocabulary, so the worktree-sweep marker is
  * identical either way; only the outcome notify wording differs ('orphaned'
  * when herdr no longer tracks the worktree). Delivery failures additionally
- * warn on both paths. Marker/notify failures change nothing else.
+ * warn on both paths. Identical non-terminal outcome notifies stay quiet;
+ * marker/notify failures change nothing else.
  */
 async function journalSweepOutcome(
   deps: SweepDeps,
   ref: string,
   summary: CleanupFlowWorktreeSummary,
   orphaned: boolean,
+  prior: SweepDiagnosisPick | null,
 ): Promise<void> {
   try {
     const event: Extract<FlowRunEvent, { kind: 'worktree-sweep' }> = {
@@ -297,7 +299,18 @@ async function journalSweepOutcome(
       // A failed notify changes nothing else.
     }
   }
-  if (summary.action === 'removed' || summary.action === 'kept-all') {
+  // AIDEV-NOTE: PMR-7RJA — identical non-terminal retries keep journaling
+  // and retrying quietly; changed states and terminal outcomes still notify.
+  // The independent annotated=false delivery warning above always fires.
+  const identicalNonTerminal =
+    prior !== null &&
+    !isTerminalSweepOutcome(summary.action) &&
+    prior.outcome === summary.action &&
+    prior.detail === summary.reason
+  if (
+    !identicalNonTerminal &&
+    (summary.action === 'removed' || summary.action === 'kept-all')
+  ) {
     if (deps.notify !== undefined) {
       let level: 'info' | 'warning'
       let message: string
@@ -476,7 +489,7 @@ export async function sweepMergedFlowWorktrees(
       } catch {
         continue
       }
-      await journalSweepOutcome(deps, ref, orphanSummary, true)
+      await journalSweepOutcome(deps, ref, orphanSummary, true, prior)
       continue
     }
     if (binding.kind === 'none' || binding.kind === 'gone') {
@@ -522,6 +535,6 @@ export async function sweepMergedFlowWorktrees(
     } catch {
       continue
     }
-    await journalSweepOutcome(deps, ref, summary, false)
+    await journalSweepOutcome(deps, ref, summary, false, prior)
   }
 }
