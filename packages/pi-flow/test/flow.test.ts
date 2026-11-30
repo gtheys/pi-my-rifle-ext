@@ -14,6 +14,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { answerUsageText } from '../flow/answer.ts'
+import { wakeOnGateAnswer } from '../flow/answer-wake.ts'
 import { FLOW_USAGE, parseFlowArgs } from '../flow/args.ts'
 import {
   landingGateApplies,
@@ -33,6 +34,8 @@ import {
 } from '../flow/worktree-context.ts'
 import { resolveRepoRoot } from '../herdr/sync.ts'
 import flowExtension, { setAvenSessionCwd } from '../index.ts'
+import { type FlowRunState, projectRunState } from '../run-state.ts'
+import { resumeParkedRun } from '../server/consumer.ts'
 
 // --- FLOW_USAGE ---
 
@@ -1317,6 +1320,57 @@ function seedRunStart(ref: string): void {
   )
 }
 
+// AIDEV-NOTE: PMR-VE27 — append a journaled event to a seeded journal (the
+// evidence/seeding pins below build on seedRunStart). File content only —
+// never real aven mutations.
+function appendJournalEvent(ref: string, event: Record<string, unknown>): void {
+  const jp = journalPath(HANDLER_AGENT_DIR, ref)
+  mkdirSync(path.dirname(jp), { recursive: true })
+  writeFileSync(jp, `${readFileSync(jp, 'utf8')}${JSON.stringify(event)}\n`)
+}
+
+// AIDEV-NOTE: PMR-VE27 — the journaled gh-pr-create effect declaration the
+// work/personal-yolo close-out legs read (PMR-VDVJ shape; flow_land route=pr
+// declares it before authorizing).
+function seedPrEffect(ref: string): void {
+  appendJournalEvent(ref, {
+    kind: 'effect-declaration',
+    at: 't',
+    ref,
+    effect: 'gh-pr-create',
+    effectId: 'eff-test-1',
+    command: 'gh pr create --fill',
+    recipe: 'gh pr create --fill',
+  })
+}
+
+// AIDEV-NOTE: yolo plan 2.2 — a journaled yolo run: the run-start + run-input
+// events in the journal AND the projected state file the full writer would
+// have written (isYoloRun reads the PROJECTION, fail-closed false without
+// it — the same post-run state a real yolo run leaves behind).
+function seedYoloRunStart(ref: string): void {
+  seedRunStart(ref)
+  appendJournalEvent(ref, {
+    kind: 'run-input',
+    at: 't',
+    ref,
+    input: {
+      mode: 'personal',
+      gitRoot: HANDLER_WS,
+      workRoots: [],
+      yolo: true,
+    },
+  })
+  const events = journalEvents(ref)
+  const state = projectRunState(events as never[])
+  if (state !== null) {
+    writeFileSync(
+      journalPath(HANDLER_AGENT_DIR, ref).replace(/\.journal\.jsonl$/, '.json'),
+      JSON.stringify(state),
+    )
+  }
+}
+
 // AIDEV-NOTE: PMR-YG2N 4.2 — a swept ref must carry a run-input whose gitRoot
 // matches the sweep's session root (resolveRepoRoot(), the same seam index.ts
 // wires as sessionGitRoot), so the local filter passes before any aven exec.
@@ -1528,10 +1582,15 @@ test('session_start sweep keys on the session repo root, not the install root �
   rmSync(foreignRoot, { recursive: true, force: true })
 })
 
-// AIDEV-NOTE: PMR-YG2N fix round — kept-all is a deliberate KEEP (unmerged
-// worktree left in place), not a deferral; the done-branch notify must not
-// label it 'deferred'.
-test('flow handler: done + unmerged worktree notifies kept, not deferred (PMR-YG2N fix round)', async () => {
+// AIDEV-NOTE: PMR-VE27 (plan decision 5) — the deliberate change: done +
+// unmerged + unverified is NO LONGER the terminal kept treatment. The done
+// branch consults reconcileTerminalEntry, and the ordinary-personal unmerged
+// leg re-enters at validate with the landing-continuation suffix (the
+// worktree survives via the existing unmerged-remove guards; the PMR-HG75
+// budget and the done teardown do the rest). The OLD pure pin
+// (reconcileStartPhase done-mapping pass-through) stays green untouched —
+// the behavioral change is pinned HERE, at the sink.
+test('flow handler: done + unmerged worktree re-enters at validate with the landing-continuation suffix, no cleanup (PMR-VE27 ISC-6)', async () => {
   const ref = 'PMR-KEPT1'
   const wtDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-kept-wt-'))
   writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
@@ -1550,13 +1609,43 @@ test('flow handler: done + unmerged worktree notifies kept, not deferred (PMR-YG
     )
     const notifications: Array<{ message: string; level: string }> = []
     await handler(ref, flowCtx(notifications))
-    assert.equal(sent.length, 0)
-    assert.equal(notifications.length, 1)
-    assert.equal(notifications[0].level, 'info')
-    assert.match(notifications[0].message, /Worktree cleanup: kept \(/)
-    assert.doesNotMatch(notifications[0].message, /Worktree cleanup: deferred/)
+    // The unmerged re-entry takes the RUN path at validate, never the
+    // terminal treatment.
+    assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
+    assert.match(sent[0], /^Validate phase \(PIV flow\)\. Mode: personal\./)
+    assert.ok(
+      sent[0].endsWith(landingContinuationSuffix(ref)),
+      'the done re-entry validate prompt must carry landingContinuationSuffix(ref)',
+    )
+    assert.ok(
+      notifications.some(
+        (n) =>
+          n.level === 'info' &&
+          n.message.includes(
+            "branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation",
+          ),
+      ),
+      'expected the landing-continuation info notify',
+    )
+    assert.ok(
+      !notifications.some((n) => n.message.includes('Worktree cleanup')),
+      'no terminal cleanup notify may fire on the continuation leg',
+    )
+    assert.ok(
+      !calls.some((call) => call.startsWith('herdr worktree remove')),
+      'the unmerged worktree must never be removed by the re-entry',
+    )
     const journal = readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8')
-    assert.match(journal, /"outcome":"kept-all"/)
+    assert.doesNotMatch(
+      journal,
+      /"kind":"worktree-sweep"/,
+      'no terminal sweep marker may be journaled on the continuation leg',
+    )
+    await drainUntil(() =>
+      journalEvents(ref).some(
+        (event) => event.kind === 'phase-start' && event.phase === 'validate',
+      ),
+    )
   })
   rmSync(wtDir, { recursive: true, force: true })
 })
@@ -1600,11 +1689,61 @@ test('flow handler: done + note-bound worktree is swept to removed (PMR-YG2N 3.2
   rmSync(wtDir, { recursive: true, force: true })
 })
 
-test('flow handler: done + no worktree note ends in noop marker (PMR-YG2N 3.2)', async () => {
+// AIDEV-NOTE: PMR-VE27 (decision 7) — the deliberate change, part 2: done +
+// no resolvable worktree + NO feedback close-out receipt is no longer a
+// clean noop — the terminal re-entry is BLOCKED (informational refusal,
+// nothing destroyed, the label stays). The clean noop for this shape moved
+// to the receipt-carrying pin below (ISC-14 journal fallback).
+test('flow handler: done + no worktree + no closeout receipt is blocked, nothing destroyed (PMR-VE27)', async () => {
   const ref = 'PMR-DONE2'
   writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
   writeFileSync(HANDLER_WORKTREE, '')
   seedRunStart(ref)
+  // No live binding either: the ancestry probe cannot run and the journal
+  // has no receipt — the fail-closed block leg.
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(ref, flowCtx(notifications))
+    assert.equal(sent.length, 0, 'no phase prompt may be sent on the block')
+    const block = notifications.find(
+      (n) => n.level === 'warning' && n.message.includes('terminal re-entry'),
+    )
+    assert.ok(block, 'expected a terminal-reentry block warning')
+    assert.match(block.message, /no bound flow worktree to probe/)
+    assert.match(block.message, /flow_phase_complete receipt for feedback/)
+    assert.ok(
+      !notifications.some((n) => n.message.includes('Worktree cleanup')),
+      'nothing may be cleaned up on the block leg',
+    )
+    const journal = readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8')
+    assert.doesNotMatch(
+      journal,
+      /"kind":"worktree-sweep"/,
+      'the block must not journal a terminal sweep marker',
+    )
+  })
+})
+
+// AIDEV-NOTE: PMR-VE27 (decision 7, ISC-14) — the journal fallback: a
+// genuinely completed ordinary-personal flow (flow_phase_complete minted the
+// feedback command-receipt after the gate passed) re-enters terminal even
+// with the worktree gone — the clean no-op, not a false block.
+test('flow handler: done + no worktree + journaled feedback receipt keeps the clean no-op (ISC-14 journal fallback)', async () => {
+  const ref = 'PMR-DONE2R'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  seedRunStart(ref)
+  appendJournalEvent(ref, {
+    kind: 'command-receipt',
+    at: 't',
+    ref,
+    command: 'flow_phase_complete',
+    target: 'feedback',
+    status: 'ok',
+  })
+  restoreFlowBinding({ ref: null, worktree: null })
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand()
     const notifications: Array<{ message: string; level: string }> = []
@@ -1620,6 +1759,352 @@ test('flow handler: done + no worktree note ends in noop marker (PMR-YG2N 3.2)',
     const journal = readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8')
     assert.match(journal, /"kind":"worktree-sweep"/)
     assert.match(journal, /"outcome":"noop"/)
+  })
+})
+
+// AIDEV-NOTE: PMR-VE27 (ISC-6/ISC-13) — work and personal-yolo terminal
+// re-entries verify the JOURNALED gh-pr-create effect and never require
+// local-main ancestry (the personal ancestry leg is ignored by the policy
+// dispatch): with the effect journaled the re-entry is terminal even with a
+// probe-less environment; without it the re-entry is blocked. The work leg
+// runs in a workRoots workspace — the handler's mode is the REPO mode
+// (decision 2's "mode from handler" provenance), so a work run must be
+// re-entered from a work repo, exactly as production does.
+test('flow handler: work-mode done re-entry verifies the journaled gh-pr-create effect — missing effect blocks', async () => {
+  const ref = 'PMR-DONEWRK'
+  const ws = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-handler-workdone-'))
+  mkdirSync(path.join(ws, '.pi', 'pi-flow'), { recursive: true })
+  writeFileSync(
+    path.join(ws, '.pi', 'pi-flow', 'config.json'),
+    JSON.stringify({ workRoots: [ws], runServer: { enabled: false } }),
+  )
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  const jp = journalPath(HANDLER_AGENT_DIR, ref)
+  mkdirSync(path.dirname(jp), { recursive: true })
+  writeFileSync(
+    jp,
+    `${JSON.stringify({ kind: 'run-start', at: 't', ref, mode: 'work' })}\n`,
+  )
+  restoreFlowBinding({ ref: null, worktree: null })
+  const exec: FlowExec = async (command, args) => {
+    const argv = args.join(' ')
+    if (command === 'git' && argv === 'rev-parse --show-toplevel') {
+      return { code: 0, stdout: `${ws}\n`, stderr: '' }
+    }
+    if (command === 'acli') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          fields: {
+            summary: 'work done re-entry',
+            issuetype: { name: 'Story' },
+          },
+        }),
+        stderr: '',
+      }
+    }
+    return { code: 0, stdout: '', stderr: '' }
+  }
+  try {
+    await withHandlerEnv(async () => {
+      setAvenSessionCwd(ws)
+      const { handler, sent } = captureFlowCommand(exec)
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(ref, {
+        cwd: ws,
+        hasUI: true,
+        ui: {
+          notify: (message: string, level: string) =>
+            notifications.push({ message, level }),
+        },
+      })
+      assert.equal(sent.length, 0)
+      // The work abort reason is the policy's close-out refusal — find the
+      // warning by the effect text, not the personal fallback wording.
+      const block = notifications.find(
+        (n) => n.level === 'warning' && n.message.includes('gh-pr-create'),
+      )
+      assert.ok(
+        block,
+        `expected the missing-effect block warning; got: ${JSON.stringify(notifications)}`,
+      )
+      assert.match(block.message, /gh-pr-create effect/)
+      assert.ok(
+        !notifications.some((n) => n.message.includes('Worktree cleanup')),
+      )
+      assert.doesNotMatch(
+        readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8'),
+        /"kind":"worktree-sweep"/,
+      )
+    })
+  } finally {
+    writeFileSync(HANDLER_WORKTREE, '')
+    writeFileSync(HANDLER_LABELS, '')
+    rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('flow handler: work-mode done re-entry with the journaled effect keeps the clean no-op (no ancestry requirement)', async () => {
+  const ref = 'PMR-DONEWRK2'
+  const ws = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-handler-workdone2-'))
+  mkdirSync(path.join(ws, '.pi', 'pi-flow'), { recursive: true })
+  writeFileSync(
+    path.join(ws, '.pi', 'pi-flow', 'config.json'),
+    JSON.stringify({ workRoots: [ws], runServer: { enabled: false } }),
+  )
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  const jp = journalPath(HANDLER_AGENT_DIR, ref)
+  mkdirSync(path.dirname(jp), { recursive: true })
+  writeFileSync(
+    jp,
+    `${JSON.stringify({ kind: 'run-start', at: 't', ref, mode: 'work' })}\n`,
+  )
+  seedPrEffect(ref)
+  restoreFlowBinding({ ref: null, worktree: null })
+  const exec: FlowExec = async (command, args) => {
+    const argv = args.join(' ')
+    if (command === 'git' && argv === 'rev-parse --show-toplevel') {
+      return { code: 0, stdout: `${ws}\n`, stderr: '' }
+    }
+    if (command === 'acli') {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          fields: {
+            summary: 'work done re-entry ok',
+            issuetype: { name: 'Story' },
+          },
+        }),
+        stderr: '',
+      }
+    }
+    return { code: 0, stdout: '', stderr: '' }
+  }
+  try {
+    await withHandlerEnv(async () => {
+      setAvenSessionCwd(ws)
+      const { handler, sent } = captureFlowCommand(exec)
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(ref, {
+        cwd: ws,
+        hasUI: true,
+        ui: {
+          notify: (message: string, level: string) =>
+            notifications.push({ message, level }),
+        },
+      })
+      assert.equal(sent.length, 0)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      assert.match(notifications[0].message, /nothing to run/)
+      const journal = readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8')
+      assert.match(journal, /"kind":"worktree-sweep"/)
+      assert.match(journal, /"outcome":"noop"/)
+    })
+  } finally {
+    writeFileSync(HANDLER_WORKTREE, '')
+    writeFileSync(HANDLER_LABELS, '')
+    rmSync(ws, { recursive: true, force: true })
+  }
+})
+
+test('flow handler: personal-yolo done re-entry verifies the journaled effect (yolo journal, no ancestry)', async () => {
+  const ref = 'PMR-DONEYOL'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  seedYoloRunStart(ref)
+  seedPrEffect(ref)
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(ref, flowCtx(notifications))
+    assert.equal(sent.length, 0)
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0].level, 'info')
+    assert.match(notifications[0].message, /nothing to run/)
+    const journal = readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8')
+    assert.match(journal, /"kind":"worktree-sweep"/)
+    assert.match(journal, /"outcome":"noop"/)
+  })
+})
+
+test('flow handler: personal-yolo done re-entry without the effect is blocked', async () => {
+  const ref = 'PMR-DONEYOL2'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  seedYoloRunStart(ref)
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(ref, flowCtx(notifications))
+    assert.equal(sent.length, 0)
+    // The yolo abort reason is the policy's close-out refusal — find the
+    // warning by the effect text, not the personal fallback wording.
+    const block = notifications.find(
+      (n) => n.level === 'warning' && n.message.includes('gh-pr-create'),
+    )
+    assert.ok(
+      block,
+      `expected the missing-effect block warning; got: ${JSON.stringify(notifications)}`,
+    )
+    assert.match(block.message, /gh-pr-create effect/)
+    assert.doesNotMatch(
+      readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8'),
+      /"kind":"worktree-sweep"/,
+    )
+  })
+})
+
+// AIDEV-NOTE: PMR-VE27 — the answer-wake injection (`/flow <ref>` via
+// sendUserMessage) reaches the SAME registerCommand('flow') handler, so an
+// injected all-labels run hits the terminal reconciliation like a typed one
+// — no bypass.
+test('flow handler: the answer-wake injected run reaches the guarded done branch (no bypass)', async () => {
+  const ref = 'PMR-WAKEGRD'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  seedRunStart(ref)
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    const { handler } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    // deps.send is synchronous void — the injected handler runs async, so
+    // the test collects its promises and awaits them before asserting.
+    const injectedRuns: Promise<void>[] = []
+    // The REARM wake (paused run owned by this session) is the injection
+    // that sends the literal `/flow <ref>` command — the exact string Pi
+    // dispatches into the SAME registerCommand('flow') handler; simulated
+    // here by invoking the captured handler with the parsed args.
+    await wakeOnGateAnswer(ref, 'spec', 'approve', {
+      loopActive: () => false,
+      readRunState: async () =>
+        ({
+          schema: 'gtheys.pi-flow.run-state.v2',
+          ref,
+          mode: 'personal',
+          startedAt: 't',
+          updatedAt: 't',
+          completedPhases: [],
+          currentPhase: 'plan',
+          notes: [],
+          loop: { status: 'paused' },
+          owner: {
+            pid: process.pid,
+            sessionFile: '/sessions/wake-guard.jsonl',
+          },
+        }) as unknown as FlowRunState,
+      localIdentity: () => ({
+        pid: process.pid,
+        sessionFile: '/sessions/wake-guard.jsonl',
+      }),
+      hasStandaloneAwait: () => false,
+      consumeStandaloneAwait: () => {},
+      latch: new Map(),
+      notify: () => {},
+      send: (message) => {
+        assert.equal(
+          message,
+          `/flow ${ref}`,
+          'the wake must inject the plain /flow command',
+        )
+        injectedRuns.push(handler(ref, flowCtx(notifications)))
+      },
+    })
+    await Promise.all(injectedRuns)
+    const block = notifications.find(
+      (n) => n.level === 'warning' && n.message.includes('terminal re-entry'),
+    )
+    assert.ok(
+      block,
+      `the injected run must go through the terminal reconciliation (blocked here: no evidence); got: ${JSON.stringify(notifications)}`,
+    )
+    assert.match(block.message, /no bound flow worktree to probe/)
+    assert.doesNotMatch(
+      readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8'),
+      /"kind":"worktree-sweep"/,
+    )
+  })
+})
+
+// AIDEV-NOTE: PMR-VE27 — the daemon parked-run resume injects '/flow <ref>'
+// the same way; the injected done run must reach the guarded done branch.
+test('flow handler: the parked-run resume injected run reaches the guarded done branch (no bypass)', async () => {
+  const ref = 'PMR-PARKGRD'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed', 'done'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  seedRunStart(ref)
+  // Parked journal state (isStillParked): loop-state running + awaiting.
+  appendJournalEvent(ref, {
+    kind: 'loop-state',
+    at: 't',
+    ref,
+    loop: {
+      phase: 'plan',
+      awaitingOutcome: true,
+      blockerRetries: 0,
+      validateStartedAt: '',
+      status: 'running',
+    },
+  })
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    const { handler } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    const injectedRuns: Promise<void>[] = []
+    const pendingDir = path.join(HANDLER_AGENT_DIR, 'pi-flow', 'pending')
+    mkdirSync(pendingDir, { recursive: true })
+    // The full pending-record shape the daemon writes (parsePendingRecord
+    // requires exactly five keys with the pending schema) — the same record
+    // a real parked run leaves behind.
+    writeFileSync(
+      path.join(pendingDir, `${ref}.json`),
+      `${JSON.stringify(
+        {
+          schema: 'gtheys.pi-flow.pending.v1',
+          ref,
+          phase: 'plan',
+          createdAt: 't',
+          sourceAt: 't',
+        },
+        null,
+        2,
+      )}\n`,
+    )
+    await resumeParkedRun({
+      ref,
+      agentDir: HANDLER_AGENT_DIR,
+      pendingDir,
+      enabled: () => true,
+      loopActive: () => false,
+      latch: new Set<string>(),
+      notify: () => {},
+      // Pi dispatches the injected '/flow <ref>' into the SAME handler.
+      send: (message) => {
+        assert.equal(
+          message,
+          `/flow ${ref}`,
+          'the resume must inject the plain /flow command',
+        )
+        injectedRuns.push(handler(ref, flowCtx(notifications)))
+      },
+    })
+    await Promise.all(injectedRuns)
+    const block = notifications.find(
+      (n) => n.level === 'warning' && n.message.includes('terminal re-entry'),
+    )
+    assert.ok(
+      block,
+      `the injected parked run must go through the terminal reconciliation; got: ${JSON.stringify(notifications)}`,
+    )
+    assert.match(block.message, /no bound flow worktree to probe/)
+    assert.doesNotMatch(
+      readFileSync(journalPath(HANDLER_AGENT_DIR, ref), 'utf8'),
+      /"kind":"worktree-sweep"/,
+    )
   })
 })
 

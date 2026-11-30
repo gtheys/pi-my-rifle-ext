@@ -219,7 +219,7 @@ export function eligibleLandingRoute(
 // must not spend the journal probe the personal leg never reads).
 export async function probeLanded(
   ref: string,
-  landedFn?: (ref: string) => Promise<LandingProof>,
+  landedFn?: (ref: string) => Promise<LandingProof | null>,
 ): Promise<LandingProof | null> {
   if (landedFn === undefined) return null
   try {
@@ -241,11 +241,17 @@ async function probePrEffect(
   }
 }
 
-/** Run both close-out probes fail-closed; the policy dispatches per mode. */
+/**
+ * Run both close-out probes fail-closed; the policy dispatches per mode.
+ * The landed probe may return null when the caller's binding cannot resolve
+ * (the terminal re-entry's journal-fallback leg — a null landed proof is
+ * exactly what reconcileTerminalEntry's receipt fallback reads); a THROWN
+ * probe maps to the failure leg, never a pass.
+ */
 export async function resolveCloseoutProofs(
   ref: string,
   probes: {
-    landedFn?: (ref: string) => Promise<LandingProof>
+    landedFn?: (ref: string) => Promise<LandingProof | null>
     prEffectFn?: (ref: string) => Promise<PrEffectProbe>
   },
 ): Promise<CloseoutProofs> {

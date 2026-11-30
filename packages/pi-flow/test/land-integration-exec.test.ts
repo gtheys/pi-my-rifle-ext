@@ -212,6 +212,11 @@ interface HarnessOptions {
   receiptThrows?: boolean
   isAncestor?: AncestorProbe
   git?: Partial<FakeGitState>
+  /** PMR-VE27 — journaled mode provenance for the route-eligibility gate.
+   * Default null (unverifiable → merge-main eligible); route=pr tests pass
+   * 'work'. */
+  readMode?: () => Promise<'work' | 'personal' | null>
+  readYolo?: () => Promise<boolean>
   /** Test hook: runs at the end of every advancement-check fake call (the
    * review-P3 head-move window between integration and adoption). */
   afterAdvancement?: (calls: number, state: FakeGitState) => void
@@ -380,6 +385,9 @@ function integrationHarness(options?: HarnessOptions): Harness {
     integrationExec,
     recordIntegrationStrict,
     integrationProbeDirectory,
+    // PMR-VE27 — route provenance (null = unverifiable → merge-main only).
+    options?.readMode ?? (async () => null),
+    options?.readYolo ?? (async () => false),
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return {
@@ -1101,7 +1109,7 @@ test('an unresolvable HEAD after the integration refuses fail-closed — no adop
 // ---------------------------------------------------------------------------
 
 test('route=pr never touches the integration seams (spy assertions, mode-leakage guard)', async () => {
-  const harness = integrationHarness({})
+  const harness = integrationHarness({ readMode: async () => 'work' })
   await withFakeAven(async () => {
     const result = await harness.execute('i21', { ref: REF, route: 'pr' })
     assert.equal(result.isError, undefined)

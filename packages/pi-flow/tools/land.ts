@@ -5,6 +5,15 @@
 // cross-checked. On ok, the ref's landing is authorized so the subsequent
 // git push / gh pr create passes the interceptor. Route is recorded, not
 // re-derived: mode detection stays the phase prompts' concern.
+// AIDEV-NOTE: PMR-VE27 (decision 8, ISC-7) — the route is no longer taken
+// from the caller verbatim: a route-eligibility gate at the top of execute()
+// derives the eligible route from the run journal's mode/yolo provenance
+// (readRunMode + isYoloRun, both injectable; eligibleLandingRoute from
+// flow/lifecycle-policy.ts). Work and personal-yolo may land only via pr;
+// ordinary personal only via merge-main; an unverifiable mode keeps only
+// the conservative merge-main route (human-gated, never pushes). The gate
+// runs BEFORE the ref-mismatch gate — an ineligible route refuses without
+// spending heal or suite work.
 
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -27,6 +36,7 @@ import {
 } from '../flow/binding-heal.ts'
 import { DEFAULT_RECIPES } from '../flow/effect-gate.ts'
 import { landDecision } from '../flow/land-gate.ts'
+import { eligibleLandingRoute } from '../flow/lifecycle-policy.ts'
 import { type FlowWorktree, getFlowWorktree } from '../flow/worktree-context.ts'
 import {
   createEffectJournal,
@@ -35,8 +45,10 @@ import {
   type FlowRunEvent,
   type IntegrationReceiptEvent,
   isIntegrationReceiptEvent,
+  isYoloRun,
   type ReceiptJournal,
   readRunEvents,
+  readRunMode,
   recordIntegrationReceipt,
 } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
@@ -48,6 +60,7 @@ import {
   resolveMergeBase,
 } from '../shared/flow-base.ts'
 import { isFullSha } from '../validate/gate-target.ts'
+import type { WorkMode } from '../work-mode.ts'
 import {
   type DirectoryProbe,
   type IntegrationDeps,
@@ -1226,6 +1239,13 @@ export function registerLandTool(
     event,
   ) => recordIntegrationReceipt(getAgentDir(), event),
   integrationProbeDirectory: DirectoryProbe = probeDirectoryWithStat,
+  // AIDEV-NOTE: PMR-VE27 (decision 8) — landing-route provenance, injectable
+  // with production defaults (mirrors registerPhaseCompleteTool's readModeFn
+  // pattern): readModeFn is readRunMode (last journaled run-start wins,
+  // null = unverifiable), isYoloRunFn is the fail-closed isYoloRun. Added
+  // LAST positionally to keep earlier positional call sites working.
+  readModeFn: (ref: string) => Promise<WorkMode | null> = readRunMode,
+  isYoloRunFn: (ref: string) => Promise<boolean> = isYoloRun,
 ): void {
   let effectiveReceipts = receipts
   if (writer !== undefined) {
@@ -1281,6 +1301,44 @@ export function registerLandTool(
       _onUpdate?: unknown,
       ctx?: ExtensionToolContext,
     ): Promise<AgentToolResult<{ ok: boolean; reason: string }>> {
+      // AIDEV-NOTE: PMR-VE27 (decision 8, ISC-7) — the landing-route
+      // eligibility gate runs FIRST (before the ref-mismatch gate): the
+      // eligible route derives from the run journal's mode/yolo provenance,
+      // never the caller's preference. Work and personal-yolo land only via
+      // pr; ordinary personal only via merge-main; an unverifiable mode (no
+      // readable run-start) keeps ONLY the conservative merge-main route —
+      // the fail-safe default (human-gated, never pushes, and a
+      // never-flowed ref cannot reach route=pr). The refusal names the
+      // eligible route + provenance so the agent can rerun correctly.
+      const runMode = await readModeFn(params.ref)
+      const journaledYolo = await isYoloRunFn(params.ref)
+      let eligible: 'pr' | 'merge-main'
+      if (runMode === null) {
+        eligible = 'merge-main'
+      } else {
+        eligible = eligibleLandingRoute(runMode, journaledYolo)
+      }
+      if (params.route !== eligible) {
+        let provenance: string
+        if (runMode === null) {
+          provenance =
+            'no journaled run mode (fail-safe default: merge-main — human-gated, never pushes)'
+        } else if (runMode === 'work') {
+          provenance = 'journaled run mode work'
+        } else if (journaledYolo) {
+          provenance = 'journaled run mode personal (yolo)'
+        } else {
+          provenance = 'journaled run mode personal (ordinary)'
+        }
+        return toolResult(
+          `flow_land refused route=${params.route} for ${params.ref}: this run's eligible landing route is ${eligible} (${provenance}) — route eligibility derives from the journaled mode/yolo, never the caller's preference (PMR-VE27). Re-call flow_land with route=${eligible}.`,
+          {
+            ok: false,
+            reason: 'landing route does not match the journaled mode',
+          },
+          { isError: true },
+        )
+      }
       // AIDEV-NOTE: PMR-C6AK — the human code-review gate check lives here
       // (PMR-T8ZG wrote the field) so behavior flips in one child. Only
       // route=merge-main (personal) requires the marker recorded by the

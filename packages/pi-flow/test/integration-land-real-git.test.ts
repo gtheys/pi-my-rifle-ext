@@ -316,6 +316,9 @@ function makeHarness(input: {
   agentDir: string
   ref: string
   flow: FlowTree
+  /** Journaled run mode for the route-eligibility gate (PMR-VE27).
+   * Default 'personal' (ordinary → merge-main eligible). */
+  mode?: 'work' | 'personal'
 }): Promise<Harness> {
   const { root, mainRepo, agentDir, ref, flow } = input
   const receipts = createReceiptJournal(agentDir)
@@ -329,7 +332,7 @@ function makeHarness(input: {
     kind: 'run-start',
     at: new Date().toISOString(),
     ref,
-    mode: 'personal',
+    mode: input.mode ?? 'personal',
   })
   // AIDEV-NOTE: the human pass is seeded as a durable, head-pinned
   // code_review receipt through the REAL journal writer — the exact shape
@@ -407,6 +410,21 @@ function makeHarness(input: {
         return sandboxExec(cmd, args, options)
       },
       (event) => recordIntegrationReceipt(agentDir, event),
+      undefined,
+      // AIDEV-NOTE: PMR-VE27 — the route-eligibility provenance reads the
+      // FIXTURE journal (the production default reads getAgentDir(), not
+      // this sandbox agent dir): last run-start mode wins, exactly the
+      // readRunMode semantics the gate relies on.
+      async () => {
+        const events = await readRunEvents(agentDir, ref)
+        if (events === null) return null
+        let mode: 'work' | 'personal' | null = null
+        for (const event of events) {
+          if (event.kind === 'run-start') mode = event.mode
+        }
+        return mode
+      },
+      async () => false,
     )
     if (!execute) throw new Error('flow_land tool not registered')
     const registered = execute
@@ -451,6 +469,7 @@ async function setupFlow(input: {
   ref: string
   branch?: string
   flowChange?: { file: string; content: string }
+  mode?: 'work' | 'personal'
 }): Promise<Harness> {
   const root = registerSandbox(
     mkdtempSync(path.join(tmpdir(), 'flow-land-int-')),
@@ -476,6 +495,7 @@ async function setupFlow(input: {
     agentDir,
     ref: input.ref,
     flow,
+    mode: input.mode,
   })
   bindFlow(input.ref, flow.worktree, flow.branch)
   return harness
@@ -976,7 +996,9 @@ test('(7) no-rebase unchanged: main did not advance -> suite -> pin -> merge, wi
 // ---------------------------------------------------------------------------
 
 test('(8) work-mode regression: route=pr never touches the integration machinery, existing PR authorization intact', async () => {
-  const h = await setupFlow({ ref: 'PMR-INT8' })
+  // PMR-VE27 — a work-mode regression test journals WORK mode so the
+  // route-eligibility gate admits route=pr (the mode is now load-bearing).
+  const h = await setupFlow({ ref: 'PMR-INT8', mode: 'work' })
   // Even with a moved main, the pr route must not integrate.
   advanceMain(h, 'main-advance.txt', 'x\n', 'main advances after the pass')
 

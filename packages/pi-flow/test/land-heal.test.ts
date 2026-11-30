@@ -78,6 +78,15 @@ function landExecute(
     async () => 'flow-branch',
     async () => ({ ok: true }),
     healBinding,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    // PMR-VE27 — a journaled work run, so these heal pins keep exercising
+    // route=pr past the route-eligibility gate.
+    async () => 'work',
+    async () => false,
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return execute

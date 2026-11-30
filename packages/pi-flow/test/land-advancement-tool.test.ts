@@ -128,6 +128,9 @@ function landHarness(options?: {
   checker?: Checker
   resolveMainRepo?: () => Promise<string | null>
   resolveHead?: () => Promise<string | null>
+  /** PMR-VE27 — route provenance (default null → merge-main eligible). */
+  readMode?: () => Promise<'work' | 'personal' | null>
+  readYolo?: () => Promise<boolean>
 }): Harness {
   let suiteRunCount = 0
   const countingSuite: SuiteRunner = async () => {
@@ -162,6 +165,14 @@ function landHarness(options?: {
     // matches, but never the real journal either).
     async () => [],
     async () => false,
+    // PMR-5NZB 3.4 integration seams (defaults) — the route provenance
+    // fakes below sit AFTER them (positions 18-19, readModeFn/isYoloRunFn).
+    undefined,
+    undefined,
+    undefined,
+    // PMR-VE27 — route provenance (null = unverifiable → merge-main only).
+    options?.readMode ?? (async () => null),
+    options?.readYolo ?? (async () => false),
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return { execute, suiteRuns: () => suiteRunCount, effects }
@@ -370,6 +381,7 @@ test('route=pr never consults the main-advancement check (PMR-1KAE)', async () =
       calls += 1
       return { ok: false, kind: 'refuse', reason: 'should not be called' }
     },
+    readMode: async () => 'work',
   })
   await withFakeAven(async () => {
     const result = await harness.execute('a8', {

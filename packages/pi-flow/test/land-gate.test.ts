@@ -213,6 +213,23 @@ describe('flow_land ref validation', () => {
       createLandingState(),
       () => activeRef,
       async () => ({ ok: true, summary: 'ok' }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      // PMR-VE27 — a journaled work run, so these ref-gate pins keep
+      // exercising route=pr past the route-eligibility gate.
+      async () => 'work',
+      async () => false,
     )
     if (!execute) throw new Error('flow_land tool not registered')
     return execute
