@@ -457,12 +457,17 @@ receipt shape.
 Personal feedback runs AFTER validate merged the branch into main — and the
 ordering is CODE-enforced (PMR-5THZ), not prompt-ordered: the loop's
 landing gate at the validate settle (`flow/loop-settle.ts`) requires a
-fresh git ancestry proof of the flow branch in local main before the run
-may advance, and `/flow` start/resume reconciles the label-derived mapping
-against the same proof (`reconcileStartPhase`, `flow/landing-guard.ts`).
-An unmerged branch is re-sent the validate prompt with a landing
-continuation (the run stays in validate); a failed or absent probe halts
-with `landing_check_failed`. The landing state is already consumed when
+fresh git ancestry proof of the flow branch in the main checkout's
+checked-out branch before the run may advance, and `/flow` start/resume
+reconciles the label-derived mapping against the same proof
+(`reconcileStartPhase`, `flow/landing-guard.ts`). An unmerged branch is
+re-sent the validate prompt with a landing continuation (the run stays in
+validate). A failed or absent probe fails closed at both call sites, with
+different mechanics: the settle site halts with `landing_check_failed`
+(halt journaled, `state-change{halted}` v2 event emitted); the start site
+aborts pre-run with a warning notify — the run never starts, so nothing
+is journaled and no v2 event is emitted. The landing state is already
+consumed when
 feedback runs: `git push` stays blocked and
 `flow_land` must NOT be called again (`feedback/prompt.ts:66-70`). Steps:
 

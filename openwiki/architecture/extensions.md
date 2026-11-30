@@ -351,10 +351,14 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   phase prompt at a time and advances only when the phase turn settles **and**
   its completion label landed — with one code-enforced extra gate
   (PMR-5THZ): personal validate→feedback additionally requires a fresh git
-  ancestry proof of the flow branch in local main, checked by the landing
-  gate in `flow/loop-settle.ts` and the `/flow` start/resume reconciliation
-  in `flow/landing-guard.ts` (unmerged → landing-continuation re-injected;
-  probe failure → fail-closed `landing_check_failed` halt). It no longer
+  ancestry proof of the flow branch in the main checkout's checked-out
+  branch, checked by the landing gate in `flow/loop-settle.ts` and the
+  `/flow` start/resume reconciliation in `flow/landing-guard.ts` (unmerged
+  → landing-continuation re-injected; probe failure → fail-closed at both
+  call sites, differently: the settle site halts with
+  `landing_check_failed` — halt journaled, `state-change{halted}` v2
+  event emitted — while the start site aborts pre-run with a warning
+  notify, nothing journaled, no v2 event). It no longer
   halts mid-phase while a subagent is in flight (`90f41b6`, via
   pi-interactive-subagents durable assignments).
   A flow pauses gracefully while a spec awaits approval (`be43caf`) instead of
