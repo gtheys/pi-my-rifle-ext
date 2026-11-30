@@ -944,10 +944,42 @@ test('cleanupOrphanedWorktree: unresolvable branch metadata defers with the exac
 
     assert.equal(summary.action, 'deferred')
     assert.match(summary.reason, /orphan branch resolution failed/)
-    assert.match(
+    assert.ok(
+      summary.reason.endsWith(
+        ` — diagnose with git worktree list and inspect .git/worktrees/<id>; for broken metadata, run git worktree prune, then delete ${fixture.wtPath} manually only after genuine user work has been ruled out or preserved; for a plain non-worktree directory, delete ${fixture.wtPath} manually under the same guard`,
+      ),
+      'metadata failure names a diagnosis and guarded cleanup path that works without git worktree remove',
+    )
+    assert.equal(effects.declarations.length, 0)
+    assert.ok(existsSync(fixture.wtPath))
+  })
+})
+
+test('cleanupOrphanedWorktree: status failure names metadata diagnosis and guarded manual recovery', async () => {
+  await withPaneId(undefined, async () => {
+    const fixture = makeOrphanFixture('pi-flow-orphan-status-')
+    const { exec: realExec } = makeOrphanExec({ agents: [] })
+    const exec: typeof realExec = async (command, args, options) => {
+      if (command === 'git' && args[0] === 'status') {
+        return {
+          code: 128,
+          stdout: '',
+          stderr: 'fatal: not a git repository',
+        }
+      }
+      return realExec(command, args, options)
+    }
+    const effects = makeFakeEffects(true)
+    const summary = await cleanupOrphanedWorktree(
+      { exec } as unknown as ExtensionAPI,
+      effects,
+      makeInput(fixture),
+    )
+
+    assert.equal(summary.action, 'deferred')
+    assert.equal(
       summary.reason,
-      /remove manually \(git worktree remove/,
-      'metadata failure names the manual recovery command',
+      `orphan worktree ${fixture.wtPath} is dirty-check-unverifiable: git status failed: fatal: not a git repository — diagnose with git worktree list and inspect .git/worktrees/<id>; for broken metadata, run git worktree prune, then delete ${fixture.wtPath} manually only after genuine user work has been ruled out or preserved; for a plain non-worktree directory, delete ${fixture.wtPath} manually under the same guard`,
     )
     assert.equal(effects.declarations.length, 0)
     assert.ok(existsSync(fixture.wtPath))

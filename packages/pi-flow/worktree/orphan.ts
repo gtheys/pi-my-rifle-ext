@@ -125,6 +125,10 @@ export async function cleanupOrphanedWorktree(
     // ALWAYS probed (read-only, before any status/agent/removal side
     // effect): a missing note branch is derived from it, and a SUPPLIED
     // note branch is verified against it.
+    // AIDEV-NOTE: PMR-1X4A — branch/status probe failures can mean broken
+    // worktree metadata or a plain directory. Their recovery text diagnoses
+    // metadata and guards manual deletion instead of recommending the same
+    // `git worktree remove` that cannot work for those failure modes.
     const headProbe = await pi.exec(
       'git',
       ['rev-parse', '--abbrev-ref', 'HEAD'],
@@ -145,7 +149,7 @@ export async function cleanupOrphanedWorktree(
       if (headProbe.code !== 0) {
         return annotateOutcome(
           'deferred',
-          `orphan branch resolution failed: ${headProbe.stderr || headProbe.stdout} — remove manually (git worktree remove ${wtPath})`,
+          `orphan branch resolution failed: ${headProbe.stderr || headProbe.stdout} — diagnose with git worktree list and inspect .git/worktrees/<id>; for broken metadata, run git worktree prune, then delete ${wtPath} manually only after genuine user work has been ruled out or preserved; for a plain non-worktree directory, delete ${wtPath} manually under the same guard`,
         )
       }
       branch = headProbe.stdout.trim()
@@ -186,7 +190,7 @@ export async function cleanupOrphanedWorktree(
     if (status.code !== 0) {
       return annotateOutcome(
         'deferred',
-        `orphan worktree ${wtPath} is dirty-check-unverifiable: git status failed: ${status.stderr || status.stdout} — inspect the worktree manually; the next sweep retries automatically`,
+        `orphan worktree ${wtPath} is dirty-check-unverifiable: git status failed: ${status.stderr || status.stdout} — diagnose with git worktree list and inspect .git/worktrees/<id>; for broken metadata, run git worktree prune, then delete ${wtPath} manually only after genuine user work has been ruled out or preserved; for a plain non-worktree directory, delete ${wtPath} manually under the same guard`,
       )
     }
     // Resolve main only for dirty worktrees and reuse it for merged proof.
