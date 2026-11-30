@@ -47,8 +47,10 @@ export type GateDecisionStatus =
 // tools/run-attempt.ts reads/journals attempt-record events (the projection
 // half landed in phase 4) through the writer seam.
 // AIDEV-NOTE: PMR-XTQQ 5.1 — 'code_review' joins the receipt commands: the
-// code_review tool records a headSha-pinned receipt after a HUMAN pass, the
-// durable twin of LandingState.humanReviewPassed (flow_land adoption is 5.2).
+// code_review tool records a headSha-pinned receipt after a HUMAN pass —
+// the durable twin of LandingState.humanReviewPassed. (PMR-V31Z 4.1: the
+// flow_land reader of both died with the merge-main leg; code_review keeps
+// writing until phase 7 removes the surface.)
 // AIDEV-NOTE: PMR-CD46 — 'spec_approve' joins the receipt commands: the
 // spec_approve tool records a target='plan' receipt after a successful
 // approval and adopts it on duplicate calls (single-use dedup).

@@ -6,9 +6,11 @@
 // then ask the human pass/fail via the ask_user_question EXTENSION tool.
 // Pass records LandingState.humanReviewPassed — head-shaped {ref, headSha}
 // since PMR-5NZB 2.2, pinned to the SAME resolveHead result the durable
-// receipt uses; an unresolvable HEAD records NEITHER (fail-closed). The
-// flow_land CHECK for it is sibling ticket PMR-C6AK — deliberately NOT
-// here. Fail records the tuicr
+// receipt uses; an unresolvable HEAD records NEITHER (fail-closed).
+// PMR-V31Z 4.1: flow_land no longer READS humanReviewPassed (the merge-main
+// gate is gone — PR delivery is the only landing); the field and this write
+// remain only as the code_review surface until phase 7 removes them.
+// Fail records the tuicr
 // findings as an aven note and routes back to /implement. The tool's I/O
 // seams (ReviewDeps) are injected so tests assert the exact exec sequences.
 // AIDEV-NOTE: PMR-R5VB phase 4 — the agent-attested fallback (PMR-3ZY1
@@ -16,7 +18,7 @@
 // blocking ask_user_question gate is now the ONLY in-session pass route;
 // when the ask extension is absent the tool returns an isError refusal
 // directing the human to the durable, human-only /flow answer <ref>
-// pass|fail command (accepted by flow_land). No code path here sets
+// pass|fail command. No code path here sets
 // humanReviewPassed outside that blocking ask.
 import type {
   AgentToolResult,

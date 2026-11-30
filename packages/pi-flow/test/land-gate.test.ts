@@ -14,7 +14,7 @@ import { mkTmpDir } from './tmpdir.ts'
 
 type LandExecute = (
   toolCallId: string,
-  params: { ref: string; route: 'pr' | 'merge-main'; artifact?: string },
+  params: { ref: string; artifact?: string },
 ) => Promise<{
   content: { type: string; text: string }[]
   isError?: boolean
@@ -213,23 +213,6 @@ describe('flow_land ref validation', () => {
       createLandingState(),
       () => activeRef,
       async () => ({ ok: true, summary: 'ok' }),
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      // PMR-VE27 — a journaled work run, so these ref-gate pins keep
-      // exercising route=pr past the route-eligibility gate.
-      async () => 'work',
-      async () => false,
     )
     if (!execute) throw new Error('flow_land tool not registered')
     return execute
@@ -247,7 +230,7 @@ describe('flow_land ref validation', () => {
 
   it('refuses when the ref does not match the active flow ref', async () => {
     const execute = executeWithActiveRef('PMR-OTHER')
-    const result = await execute('r1', { ref: 'PMR-ABC1', route: 'pr' })
+    const result = await execute('r1', { ref: 'PMR-ABC1' })
     assert.equal(result.isError, true)
     assert.match(result.content[0].text, /does not match/)
   })
@@ -255,7 +238,7 @@ describe('flow_land ref validation', () => {
   it('allows when the ref matches the active flow ref', async () => {
     const execute = executeWithActiveRef('PMR-ABC1')
     await withFakeAven(async () => {
-      const result = await execute('r2', { ref: 'PMR-ABC1', route: 'pr' })
+      const result = await execute('r2', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, undefined)
       assert.match(result.content[0].text, /authorized/)
     })
@@ -264,7 +247,7 @@ describe('flow_land ref validation', () => {
   it('allows when no flow is active (hand-run landing outside a flow)', async () => {
     const execute = executeWithActiveRef(null)
     await withFakeAven(async () => {
-      const result = await execute('r3', { ref: 'PMR-ABC1', route: 'pr' })
+      const result = await execute('r3', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, undefined)
       assert.match(result.content[0].text, /authorized/)
     })

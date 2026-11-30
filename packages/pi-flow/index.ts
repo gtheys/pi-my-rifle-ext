@@ -1213,7 +1213,6 @@ export default function (
     resetLandingState: () => {
       landingState.authorized = null
       landingState.humanReviewPassed = null
-      landingState.mergeAuthorized = null
     },
     sendPrompt: (prompt) => {
       pi.sendUserMessage(prompt)
@@ -1472,13 +1471,11 @@ export default function (
   // landing command; the next push re-blocks. No flow active → normal git
   // use outside pi-flow is never touched. A human running git by hand is
   // out of scope (humans own the run).
-  // AIDEV-NOTE: PMR-VDVJ phase 4 — merge-main interceptor (mergeIntercept):
-  // the same matcher pair for the personal route. A merge-main ok pins
-  // landingState.mergeAuthorized to the EXACT command flow_land returned;
-  // only that exact command is allowed once (clear:true clears ONLY
-  // mergeAuthorized — never authorized/humanReviewPassed, which belong to
-  // the push one-shot), and any other merge form (different branch, -C
-  // path, or extra flags) stays blocked while the flow is active.
+  // AIDEV-NOTE: PMR-VDVJ phase 4 — merge interceptor (mergeIntercept):
+  // every git-merge form is blocked while a flow ref is active — the
+  // flow's delivery is its GitHub PR (PMR-V31Z 4.1 deleted the merge-main
+  // landing and its one-shot mergeAuthorized pin), so there is no
+  // authorization that can clear this block.
   // AIDEV-NOTE: PMR-5NZB 3.1 — rebase start-form interceptor
   // (rebaseBashIntercept, additive after the merge matcher; mergeIntercept
   // itself is untouched). Only rebase START forms are blocked while a flow
@@ -1503,7 +1500,9 @@ export default function (
     // AIDEV-NOTE: PMR-R5VB — receipt forge blocker. Writing aven metadata
     // spec-answer/review-answer (any value) or plan-state=approved directly
     // from the model's bash would forge a human receipt, reaching
-    // spec_approve / flow_land merge-main without a human /flow answer.
+    // spec_approve without a human /flow answer (the flow_land consumer of
+    // such receipts died with the merge-main leg — PMR-V31Z 4.1 — but the
+    // spec_approve gate still stands).
     // receiptMetadataMutation (flow/label-gate.ts) gates those at this same
     // boundary; the extension's own aven writes (flow/answer.ts) bypass it
     // because they are not model tool calls.
@@ -1533,16 +1532,9 @@ export default function (
       landingState.authorized = null
       landingState.humanReviewPassed = null
     }
-    const mergeDecision = mergeIntercept(
-      event.input.command,
-      loop.activeRef(),
-      landingState.mergeAuthorized,
-    )
+    const mergeDecision = mergeIntercept(event.input.command, loop.activeRef())
     if (mergeDecision.action === 'block') {
       return { block: true, reason: mergeDecision.reason }
-    }
-    if (mergeDecision.clear) {
-      landingState.mergeAuthorized = null
     }
     const rebaseReason = rebaseBashIntercept(
       event.input.command,
@@ -1652,7 +1644,7 @@ export default function (
     undefined,
     undefined,
     writer,
-    // AIDEV-NOTE: PMR-VDVJ — strict effect journal for route=pr's
+    // AIDEV-NOTE: PMR-VDVJ — strict effect journal for the pr landing's
     // declare-before-authorize gate; journal-only O_APPEND writes are
     // daemon-safe by design (the projection folds in on the next full write).
     createEffectJournal(getAgentDir()),

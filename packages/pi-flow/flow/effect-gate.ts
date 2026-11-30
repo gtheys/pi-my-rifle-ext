@@ -3,8 +3,9 @@
 // journal's declare() can enforce it on the production write path without an
 // import cycle; this module re-exports it and carries DEFAULT_RECIPES (the
 // plain-language undo steps shown to the agent on declaration, ISC-4) and
-// MERGE_RE + mergeIntercept — the merge-main twin of land-gate's landing
-// matcher and one-shot interceptor (PMR-VZEV). PMR-5NZB 3.1 adds
+// MERGE_RE + mergeIntercept — the stray-merge matcher and its interceptor
+// (PMR-VZEV; PMR-V31Z 4.1 made the block unconditional — no authorization
+// escape). PMR-5NZB 3.1 adds
 // REBASE_RE + rebaseBashIntercept (rebase START forms gated while a flow is
 // active; --continue/--abort/--skip always allowed) and the R4 runs-journal
 // forge blocker (runsJournalWrite / runsJournalWriteBlock). All pure — no fs,
@@ -73,29 +74,22 @@ export function mergeBashBlock(
 ): string | null {
   if (activeRef === null) return null
   if (!MERGE_RE.test(command)) return null
-  return `merge-main for flow ${activeRef} is gated — call the flow_land tool (ref=${activeRef}, route=merge-main); direct git merge during a flow run are blocked`
+  return `merges are blocked while flow ${activeRef} is active — the flow delivers via its GitHub PR; call the flow_land tool (ref=${activeRef}) to authorize the git push / gh pr create step`
 }
 
-// AIDEV-NOTE: PMR-VZEV mirrored for merge-main — pure decision behind the
-// index.ts tool_call interceptor. `clear` is true only when the command
-// matches the pinned authorized command exactly AND the authorization was
-// issued for the active ref: one authorization = one merge command, so the
-// caller clears mergeAuthorized. The command names the sanctioned tested
-// SHA, so later branch-tip commits cannot ride along; any other merge form
-// (different SHA, path, whitespace) blocks.
+// AIDEV-NOTE: PMR-V31Z 4.1 — pure decision behind the index.ts tool_call
+// interceptor. While a flow is active EVERY git-merge form is blocked and
+// there is NO clear path: the flow's delivery is its GitHub PR (flow_land
+// authorizes the git push / gh pr create step), never a local merge.
+// PMR-VZEV's one-shot mergeAuthorized pin is gone with the merge-main
+// landing route.
 export function mergeIntercept(
   command: string,
   activeRef: string | null,
-  mergeAuthorized: { ref: string; command: string } | null,
 ): LandingInterceptDecision {
   if (activeRef === null) return { action: 'allow', clear: false }
   const reason = mergeBashBlock(command, activeRef)
   if (reason === null) return { action: 'allow', clear: false }
-  const authorizedForActiveRef =
-    mergeAuthorized !== null &&
-    mergeAuthorized.ref === activeRef &&
-    mergeAuthorized.command === command
-  if (authorizedForActiveRef) return { action: 'allow', clear: true }
   return { action: 'block', reason }
 }
 

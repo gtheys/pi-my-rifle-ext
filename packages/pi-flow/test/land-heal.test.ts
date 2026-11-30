@@ -32,7 +32,7 @@ after(() => {
 
 type LandExecute = (
   toolCallId: string,
-  params: { ref: string; route: 'pr' | 'merge-main'; artifact?: string },
+  params: { ref: string; artifact?: string },
 ) => Promise<{
   content: { type: string; text: string }[]
   isError?: boolean
@@ -74,19 +74,7 @@ function landExecute(
     undefined,
     undefined,
     memEffects(),
-    async () => '/repo',
-    async () => 'flow-branch',
-    async () => ({ ok: true }),
     healBinding,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    // PMR-VE27 — a journaled work run, so these heal pins keep exercising
-    // route=pr past the route-eligibility gate.
-    async () => 'work',
-    async () => false,
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return execute
@@ -123,7 +111,7 @@ test('healed binding sends the suite to the healed worktree path', async () => {
     return { ok: true, summary: 'ok' }
   }, heal)
   await withFakeAven(async () => {
-    const result = await execute('t1', { ref: 'PMR-ABC1', route: 'pr' })
+    const result = await execute('t1', { ref: 'PMR-ABC1' })
     assert.notEqual(result.isError, true)
     assert.equal(seenCwd, healedPath)
   })
@@ -148,7 +136,7 @@ test('heal failure with an active flow refuses loudly and skips the suite', asyn
     () => 'PMR-ABC1',
   )
   await withFakeAven(async () => {
-    const result = await execute('t2', { ref: 'PMR-ABC1', route: 'pr' })
+    const result = await execute('t2', { ref: 'PMR-ABC1' })
     assert.equal(result.isError, true)
     assert.match(result.content[0].text, /\/flow PMR-ABC1/)
     assert.match(result.content[0].text, /refused/)
@@ -173,7 +161,7 @@ test('heal failure without an active flow warns and falls back to cwd', async ()
     return { ok: true, summary: 'ok' }
   }, failHeal)
   await withFakeAven(async () => {
-    const result = await execute('t3', { ref: 'PMR-ABC1', route: 'pr' })
+    const result = await execute('t3', { ref: 'PMR-ABC1' })
     assert.notEqual(result.isError, true)
     assert.equal(seenCwd, process.cwd())
     assert.match(result.content[0].text, /WARNING/)

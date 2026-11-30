@@ -54,70 +54,75 @@ describe('mergeBashBlock regex matrix', () => {
   it('returns null with no active ref', () => {
     assert.equal(mergeBashBlock('git merge main', null), null)
   })
-  it('names flow_land with ref and route in the block reason', () => {
+  it('names flow_land with ref and the PR-delivery story in the block reason', () => {
     const reason = mergeBashBlock('git merge main', 'PMR-VDVJ')
     assert.ok(reason !== null)
     assert.match(reason, /flow_land/)
     assert.match(reason, /ref=PMR-VDVJ/)
-    assert.match(reason, /route=merge-main/)
+    assert.match(reason, /GitHub PR/)
+    // PMR-V31Z 4.1: no route vocabulary in the block reason.
+    assert.doesNotMatch(reason, /route/)
+    assert.doesNotMatch(reason, /merge-main/)
   })
 })
 
-describe('mergeIntercept', () => {
-  const command = 'git -C /main merge --ff-only PMR-VDVJ'
+// PMR-V31Z 4.1 — mergeIntercept is an unconditional stray-merge block: TWO
+// arguments, no authorization state, no clear path. Every git-merge form is
+// blocked while a flow is active (the flow delivers via its GitHub PR);
+// the grammar still skips merge-base / merge-file / merge-tree.
+describe('mergeIntercept (always-block while a flow is active)', () => {
   const ref = 'PMR-VDVJ'
-  const authorized = { ref, command }
 
   it('allows any command with no active ref', () => {
-    const d = mergeIntercept('git merge main', null, authorized)
-    assert.deepEqual(d, { action: 'allow', clear: false })
-  })
-  it('allows non-merge commands without clearing', () => {
-    const d = mergeIntercept('bun run check', ref, authorized)
-    assert.deepEqual(d, { action: 'allow', clear: false })
-  })
-  it('allows the exact authorized command once and clears', () => {
-    const d = mergeIntercept(command, ref, authorized)
-    assert.deepEqual(d, { action: 'allow', clear: true })
-  })
-  it('blocks on a second call (one-shot)', () => {
-    const d = mergeIntercept(command, ref, null)
-    assert.equal(d.action, 'block')
-  })
-  it('blocks when mergeAuthorized is null', () => {
-    const d = mergeIntercept(command, ref, null)
-    assert.equal(d.action, 'block')
-  })
-  it('blocks a different branch', () => {
-    const d = mergeIntercept(
-      'git -C /main merge --ff-only other',
-      ref,
-      authorized,
-    )
-    assert.equal(d.action, 'block')
-  })
-  it('blocks a different path', () => {
-    const d = mergeIntercept(
-      'git -C /other merge --ff-only PMR-VDVJ',
-      ref,
-      authorized,
-    )
-    assert.equal(d.action, 'block')
-  })
-  it('blocks different whitespace', () => {
-    const d = mergeIntercept(
-      'git -C /main merge --ff-only  PMR-VDVJ',
-      ref,
-      authorized,
-    )
-    assert.equal(d.action, 'block')
-  })
-  it('blocks an authorized ref mismatch', () => {
-    const d = mergeIntercept(command, ref, {
-      ref: 'PMR-OTHER',
-      command,
+    assert.deepEqual(mergeIntercept('git merge main', null), {
+      action: 'allow',
+      clear: false,
     })
+  })
+  it('allows non-merge commands', () => {
+    assert.deepEqual(mergeIntercept('bun run check', ref), {
+      action: 'allow',
+      clear: false,
+    })
+  })
+  it('blocks a plain merge', () => {
+    const d = mergeIntercept('git merge --ff-only main', ref)
     assert.equal(d.action, 'block')
+  })
+  it('blocks a merge after global git options', () => {
+    const d = mergeIntercept('git -C /main merge main', ref)
+    assert.equal(d.action, 'block')
+  })
+  it('blocks a bare git merge', () => {
+    const d = mergeIntercept('git merge', ref)
+    assert.equal(d.action, 'block')
+  })
+  it('blocks a merge with extra flags', () => {
+    const d = mergeIntercept('git -C /main merge --ff-only main --no-edit', ref)
+    assert.equal(d.action, 'block')
+  })
+  it('blocks repeated identical calls (no one-shot, no clear path)', () => {
+    const command = 'git -C /main merge --ff-only main'
+    assert.equal(mergeIntercept(command, ref).action, 'block')
+    assert.equal(mergeIntercept(command, ref).action, 'block')
+  })
+  it('never triggers on git merge-base', () => {
+    assert.deepEqual(mergeIntercept('git merge-base HEAD main', ref), {
+      action: 'allow',
+      clear: false,
+    })
+  })
+  it('never triggers on git merge-file', () => {
+    assert.deepEqual(mergeIntercept('git merge-file a b c', ref), {
+      action: 'allow',
+      clear: false,
+    })
+  })
+  it('never triggers on git merge-tree', () => {
+    assert.deepEqual(mergeIntercept('git merge-tree a b', ref), {
+      action: 'allow',
+      clear: false,
+    })
   })
 })
 
@@ -234,40 +239,22 @@ describe('effectDeclarationId determinism', () => {
   })
 })
 
-// --- PMR-VDVJ phase 4 additions ---
+// --- PMR-VDVJ phase 4 legacy: the stray extra-flag block case moved into
+// the always-block matrix above.
 
-describe('mergeIntercept extra cases', () => {
-  const command = 'git -C /main merge --ff-only PMR-VDVJ'
-  const ref = 'PMR-VDVJ'
-  const authorized = { ref, command }
-
-  it('blocks a merge with extra flags', () => {
-    const d = mergeIntercept(`${command} --no-edit`, ref, authorized)
-    assert.equal(d.action, 'block')
-  })
-  it('never triggers on git merge-base', () => {
-    const d = mergeIntercept('git merge-base HEAD main', ref, null)
-    assert.deepEqual(d, { action: 'allow', clear: false })
-  })
-})
-
-// PMR-VZEV regression, shared state shape: a push allow clears authorized +
-// humanReviewPassed (the push one-shot) and does NOT clear mergeAuthorized;
-// a merge allow clears ONLY mergeAuthorized (authorized stays cleared).
-describe('PMR-VZEV: push and merge one-shots are independent', () => {
+// PMR-V31Z 4.1 — the merge one-shot is gone: there is no mergeAuthorized
+// state and mergeIntercept never clears anything. The push one-shot is
+// unchanged, and the two interceptors stay independent: a push allow clears
+// only the push state, while merges stay blocked the whole time.
+describe('PMR-VZEV: push one-shot clears only the push state; merges stay blocked', () => {
   const ref = 'PMR-ABC1'
-  const mergeCommand = "git -C '/repo' merge --ff-only flow-branch"
 
-  it('a push allow clears authorized + humanReviewPassed but keeps mergeAuthorized', () => {
+  it('a push allow clears authorized + humanReviewPassed', () => {
     const state = {
       authorized: ref as string | null,
       humanReviewPassed: { ref, headSha: 'aaa111' } as {
         ref: string
         headSha: string
-      } | null,
-      mergeAuthorized: { ref, command: mergeCommand } as {
-        ref: string
-        command: string
       } | null,
     }
     const push = landingIntercept(
@@ -282,35 +269,14 @@ describe('PMR-VZEV: push and merge one-shots are independent', () => {
     }
     assert.equal(state.authorized, null)
     assert.equal(state.humanReviewPassed, null)
-    assert.deepEqual(state.mergeAuthorized, { ref, command: mergeCommand })
-    // The merge authorization survives and still allows the exact command.
-    const merge = mergeIntercept(mergeCommand, ref, state.mergeAuthorized)
-    assert.deepEqual(merge, { action: 'allow', clear: true })
   })
 
-  it('a merge allow clears only mergeAuthorized — authorized stays as-is', () => {
-    const state = {
-      authorized: ref as string | null,
-      humanReviewPassed: { ref, headSha: 'aaa111' } as {
-        ref: string
-        headSha: string
-      } | null,
-      mergeAuthorized: { ref, command: mergeCommand } as {
-        ref: string
-        command: string
-      } | null,
-    }
-    const merge = mergeIntercept(mergeCommand, ref, state.mergeAuthorized)
-    assert.deepEqual(merge, { action: 'allow', clear: true })
-    if (merge.action === 'allow' && merge.clear) {
-      state.mergeAuthorized = null
-    }
-    assert.equal(state.mergeAuthorized, null)
-    assert.equal(state.authorized, ref)
-    assert.deepEqual(state.humanReviewPassed, { ref, headSha: 'aaa111' })
-    // One-shot: the second identical merge re-blocks.
-    const second = mergeIntercept(mergeCommand, ref, state.mergeAuthorized)
-    assert.equal(second.action, 'block')
+  it('a merge stays blocked while the push is authorized (no merge escape hatch)', () => {
+    const authorized = ref
+    const push = landingIntercept('git push origin x', ref, authorized)
+    assert.deepEqual(push, { action: 'allow', clear: true })
+    const merge = mergeIntercept('git merge --ff-only flow-branch', ref)
+    assert.equal(merge.action, 'block')
   })
 })
 

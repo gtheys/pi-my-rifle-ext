@@ -3,17 +3,8 @@
 // landDecision (flow/land-gate.ts): 'review-passed' label required, and when
 // the agent supplies the review artifact its blockers_count verdict is
 // cross-checked. On ok, the ref's landing is authorized so the subsequent
-// git push / gh pr create passes the interceptor. Route is recorded, not
-// re-derived: mode detection stays the phase prompts' concern.
-// AIDEV-NOTE: PMR-VE27 (decision 8, ISC-7) — the route is no longer taken
-// from the caller verbatim: a route-eligibility gate at the top of execute()
-// derives the eligible route from the run journal's mode/yolo provenance
-// (readRunMode + isYoloRun, both injectable; eligibleLandingRoute from
-// flow/lifecycle-policy.ts). Work and personal-yolo may land only via pr;
-// ordinary personal only via merge-main; an unverifiable mode keeps only
-// the conservative merge-main route (human-gated, never pushes). The gate
-// runs BEFORE the ref-mismatch gate — an ineligible route refuses without
-// spending heal or suite work.
+// git push / gh pr create passes the interceptor. PMR-V31Z 4.1: PR delivery
+// is the only story — the route parameter and the merge-main leg are gone.
 
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -36,7 +27,6 @@ import {
 } from '../flow/binding-heal.ts'
 import { DEFAULT_RECIPES } from '../flow/effect-gate.ts'
 import { landDecision } from '../flow/land-gate.ts'
-import { eligibleLandingRoute } from '../flow/lifecycle-policy.ts'
 import { type FlowWorktree, getFlowWorktree } from '../flow/worktree-context.ts'
 import {
   createEffectJournal,
@@ -45,11 +35,8 @@ import {
   type FlowRunEvent,
   type IntegrationReceiptEvent,
   isIntegrationReceiptEvent,
-  isYoloRun,
   type ReceiptJournal,
   readRunEvents,
-  readRunMode,
-  recordIntegrationReceipt,
 } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
 import { EXEC_TIMEOUT_MARKER, type Exec } from '../shared/diff-base.ts'
@@ -60,13 +47,10 @@ import {
   resolveMergeBase,
 } from '../shared/flow-base.ts'
 import { isFullSha } from '../validate/gate-target.ts'
-import type { WorkMode } from '../work-mode.ts'
 import {
-  type DirectoryProbe,
   type IntegrationDeps,
   type IntegrationOutcome,
   openRebaseDeclaration,
-  probeDirectoryWithStat,
   resumeIntegration,
   runIntegrationCycle,
 } from './integrate.ts'
@@ -100,8 +84,8 @@ const execFileAsync = promisify(execFile)
 const LAND_SUITE_TIMEOUT_MS = 10 * 60 * 1000
 const LAND_SUITE_TAIL_CHARS = 2000
 
-// AIDEV-NOTE: PMR-VDVJ — declare-before-authorize for route=pr: git-push and
-// gh-pr-create must both be journaled (canonical commands + DEFAULT_RECIPES)
+// AIDEV-NOTE: PMR-VDVJ — declare-before-authorize for the pr landing:
+// git-push and gh-pr-create must both be journaled (canonical commands + DEFAULT_RECIPES)
 // before the landing is authorized. Declarations are fail-closed, receipts
 // stay best-effort — the deliberate split. Shared by BOTH success paths
 // (receipt adoption and fresh suite) so neither can authorize undeclared.
@@ -131,6 +115,11 @@ async function declarePushEffects(
   return { ok: true }
 }
 
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: the merge-main landing leg that called
+// authorizeMergeMain was deleted in 4.1 (PR delivery is the only story);
+// nothing in src reaches this function anymore (exported only to keep the
+// lint gate quiet until then). Deleted with its tests in 4.2 — do not
+// re-wire it.
 // AIDEV-NOTE: PMR-VDVJ phase 4 — the merge-main exact-command contract.
 // Resolve main checkout + landing branch (either null -> fail-closed
 // refusal), pin command = git -C '<mainRepo>' merge --ff-only <testedHeadSha>
@@ -141,7 +130,7 @@ async function declarePushEffects(
 // AIDEV-NOTE: PMR-C26T — the SHA pin excludes commits written to the branch
 // after authorization; a missing tested head refuses instead of falling back
 // to the movable branch name.
-async function authorizeMergeMain(
+export async function authorizeMergeMain(
   state: LandingState,
   effects: EffectJournal,
   ref: string,
@@ -206,10 +195,13 @@ async function authorizeMergeMain(
   return { ok: true, command }
 }
 
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: the merge-main ok-text note; nothing
+// in src calls it since 4.1 (exported only to keep the lint gate quiet
+// until then). Deleted with its tests in 4.2.
 // AIDEV-NOTE: PMR-VDVJ phase 4 — the ok result text for merge-main must name
 // the EXACT pinned command, the recovery recipe (ISC-4), and that any other
 // merge form is blocked while the flow is active.
-function mergeOkNote(command: string): string {
+export function mergeOkNote(command: string): string {
   const recovery = DEFAULT_RECIPES['merge-main'].join('; ')
   return ` Run EXACTLY this command in the main checkout: ${command} — run it ALONE, nothing appended (the interceptor compares the full command string byte-for-byte, so a compound command like "${command} && git log" is refused). The ff-only pin is the tested SHA, not the movable branch name, so later branch commits are excluded. Any other merge form is blocked while the flow is active. Recovery if the merge goes wrong: ${recovery}. Do not push.`
 }
@@ -218,29 +210,17 @@ function mergeOkNote(command: string): string {
 // interceptor refuses git push / gh pr create for the active flow ref until
 // this state names it.
 // AIDEV-NOTE: PMR-T8ZG — humanReviewPassed records the human code-review
-// gate pass for the ref (set ONLY by the code_review tool). The flow_land
-// CHECK that reads it lives below (PMR-C6AK) and gates route=merge-main.
-// AIDEV-NOTE: PMR-5NZB 2.2 — the marker is head-shaped ({ref, headSha}):
-// code_review pins the RESOLVED review worktree HEAD it saw at pass time
-// (the same resolveHead result its durable receipt pins), and an
-// unresolvable HEAD sets NO marker at all (fail-closed). The flow_land
-// CHECK (resolveMergeMainHumanGate, PMR-5NZB 2.4) adopts the marker only
-// when its headSha equals the CURRENT HEAD.
-// AIDEV-NOTE: PMR-5NZB 2.4 — the durable alternative is now a head-pinned
-// code_review RECEIPT (tool-written, or stamped at answer time by the
-// human-only /flow answer <ref> pass — PMR-5NZB 2.3); the head-UNPINNED
-// readReviewAnswer adoption route (PMR-R5VB) is REMOVED. The head-checked
-// three-route gate lives in resolveMergeMainHumanGate below.
-// PMR-HYZA: route=merge-main NEVER sets `authorized` — the personal landing
-// is a LOCAL ff-only merge into main in the main checkout, so a git push
-// stays blocked even after flow_land returns ok. Only route=pr (work mode)
-// authorizes git push / gh pr create.
+// gate pass for the ref (set ONLY by the code_review tool, which still
+// writes it). PMR-V31Z 4.1: flow_land no longer READS it — the merge-main
+// gate that consumed the marker is gone. The field and the code_review
+// write stay until phase 7 removes the code_review receipt surface.
 export interface LandingState {
   authorized: string | null
   humanReviewPassed: { ref: string; headSha: string } | null
-  // AIDEV-NOTE: PMR-HYZA — deliberately separate from `authorized`: a
-  // merge-main ok sets ONLY mergeAuthorized (the pinned exact merge command);
-  // it must never unblock `git push`, which stays gated by `authorized`.
+  // AIDEV-TODO: PMR-V31Z 4.2 — orphan-written only: authorizeMergeMain (the
+  // orphan kept compiling until 4.2) is the last writer. No production path
+  // sets it since 4.1 deleted the merge-main landing, and the interceptor
+  // no longer reads or clears it. Deleted together with the orphan in 4.2.
   mergeAuthorized: { ref: string; command: string } | null
 }
 
@@ -263,6 +243,13 @@ export interface SuiteRun {
 
 export type SuiteRunner = (cwd: string) => Promise<SuiteRun>
 
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: this seam fed registerLandTool's
+// readEvents param (deleted in 4.1); only resolveMergeMainHumanGate consumes
+// it. Deleted with the gate in 4.2.
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: this seam fed registerLandTool's
+// readEvents param (deleted in 4.1); only resolveMergeMainHumanGate consumes
+// it (exported only to keep the lint gate quiet until then). Deleted with
+// the gate in 4.2.
 // AIDEV-NOTE: PMR-5NZB 2.4 — run-journal read for the lineage route of the
 // merge-main human gate. Injected (production: readRunEvents on the agent
 // dir) so tests never touch the real journal. FAIL-CLOSED by contract:
@@ -270,10 +257,15 @@ export type SuiteRunner = (cwd: string) => Promise<SuiteRun>
 // missing journal is never a silent pass (ISC-A-5).
 export type RunEventsReader = (ref: string) => Promise<FlowRunEvent[] | null>
 
-function defaultReadRunEvents(ref: string): Promise<FlowRunEvent[] | null> {
+export function defaultReadRunEvents(
+  ref: string,
+): Promise<FlowRunEvent[] | null> {
   return readRunEvents(getAgentDir(), ref)
 }
 
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: this seam fed registerLandTool's
+// isAncestor param (deleted in 4.1); only resolveMergeMainHumanGate consumes
+// it. Deleted with the gate in 4.2.
 // AIDEV-NOTE: PMR-5NZB 2.4 — ancestry probe for continuation-eligibility
 // (git merge-base --is-ancestor semantics: equality counts). Injected so
 // tests never run real git; null means the probe failed, which is NEVER
@@ -283,7 +275,7 @@ export type AncestorProbe = (
   descendant: string,
 ) => Promise<boolean | null>
 
-async function defaultIsAncestor(
+export async function defaultIsAncestor(
   ancestor: string,
   descendant: string,
 ): Promise<boolean | null> {
@@ -697,6 +689,9 @@ export async function checkMainAdvancement(
   return { ok: true }
 }
 
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: registerLandTool stopped taking the
+// checkMainAdvancement seam in 4.1; only land-advancement tests reach this
+// wrapper. Deleted with them in 4.2.
 export function defaultCheckMainAdvancement(
   mainRepo: string,
   branch: string,
@@ -704,48 +699,9 @@ export function defaultCheckMainAdvancement(
   return checkMainAdvancement(execAsFlowBase, mainRepo, branch)
 }
 
-// AIDEV-NOTE: same parsing as worktree/index.ts mainCheckout — first
-// `worktree <path>` line of `git worktree list --porcelain`. Run in the
-// landing suite cwd (flow worktree when bound, else cwd). Fail-closed: any
-// error or empty output returns null, which refuses the landing.
-export async function defaultResolveMainRepo(): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['worktree', 'list', '--porcelain'],
-      { cwd: landingSuiteCwd() },
-    )
-    for (const line of stdout.split('\n')) {
-      if (line.startsWith('worktree ')) {
-        const repoPath = line.slice('worktree '.length).trim()
-        if (repoPath.length > 0) return repoPath
-      }
-    }
-    return null
-  } catch {
-    return null
-  }
-}
-
-// AIDEV-NOTE: the bound flow worktree's branch wins (flow/worktree-context.ts);
-// fallback is `git rev-parse --abbrev-ref HEAD` in the landing suite cwd.
-export async function defaultResolveLandingBranch(): Promise<string | null> {
-  const bound = getFlowWorktree()?.branch
-  if (bound !== undefined) return bound
-  try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['rev-parse', '--abbrev-ref', 'HEAD'],
-      { cwd: landingSuiteCwd() },
-    )
-    const branch = stdout.trim()
-    if (branch.length === 0) return null
-    return branch
-  } catch {
-    return null
-  }
-}
-
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: registerLandTool stopped calling this
+// in 4.1 (merge-main leg deleted; PR delivery is the only story). Deleted
+// with its tests in 4.2.
 // AIDEV-NOTE: PMR-5NZB 2.4 — the merge-main human gate: EXACTLY three
 // adoption routes, each tying the human's pass to the exact current HEAD or
 // to a lineage chain rooted at a passed HEAD (ISC-8/12):
@@ -928,6 +884,9 @@ export async function resolveMergeMainHumanGate(
   }
 }
 
+// AIDEV-TODO: PMR-V31Z 4.2 — ORPHAN: the merge-main integration step; the
+// handler branch that called it was deleted in 4.1 (exported only to keep
+// the lint gate quiet until then). Deleted with its tests in 4.2.
 // AIDEV-NOTE: PMR-5NZB 3.4 — merge-main automatic integration wiring (D1).
 // The integration CORE lives in tools/integrate.ts (pure, injected); the
 // helpers below are the flow_land seam: the advancement precheck is the
@@ -1074,7 +1033,7 @@ function mapIntegrationOutcome(
 //    runIntegrationCycle in the bound flow worktree. Unresolvable
 //    main-repo/branch resolvers fall through — authorizeMergeMain refuses
 //    with the existing resolver texts.
-async function runMergeMainIntegration(input: {
+export async function runMergeMainIntegration(input: {
   ref: string
   continuation: boolean
   integrationExec: Exec
@@ -1200,52 +1159,18 @@ export function registerLandTool(
   // receipt writes route through it (journal-only while the daemon owns the
   // projection); absent = today's exact full-writer behavior.
   writer?: EventWriter,
-  // AIDEV-NOTE: PMR-VDVJ — strict effect journal (run-state.ts). route=pr
-  // declares git-push + gh-pr-create through it BEFORE setting `authorized`;
-  // a failed declaration refuses the landing (fail-closed).
+  // AIDEV-NOTE: PMR-VDVJ — strict effect journal (run-state.ts). The pr
+  // landing declares git-push + gh-pr-create through it BEFORE setting
+  // `authorized`; a failed declaration refuses the landing (fail-closed).
   effects: EffectJournal = createEffectJournal(getAgentDir()),
-  // AIDEV-NOTE: PMR-VDVJ phase 4 — merge-main pins the EXACT merge command:
-  // resolve the main checkout + landing branch, declare the merge-main
-  // effect with that command, then set mergeAuthorized. Injected so tests
-  // never run real git.
-  resolveMainRepo: MainRepoResolver = defaultResolveMainRepo,
-  resolveLandingBranch: LandingBranchResolver = defaultResolveLandingBranch,
-  // AIDEV-NOTE: PMR-1KAE — main-advancement gate for route=merge-main,
-  // injected so tests never run real git. Runs on EVERY merge-main
-  // authorization (fresh suite AND receipt adoption) before the command is
-  // pinned; a refusal must not journal a merge-main effect.
-  checkMainAdvancement: MainAdvancementChecker = defaultCheckMainAdvancement,
-  // AIDEV-NOTE: PMR-DRKH — injectable heal seam, added LAST positionally to
-  // keep earlier positional call sites (tests, index.ts) working. Absent =
+  // AIDEV-NOTE: PMR-DRKH — injectable heal seam, LAST positional param so
+  // earlier positional call sites (tests, index.ts) keep working. Absent =
   // production defaultHealBinding above.
+  // PMR-V31Z 4.1 — the merge-main seams (resolveMainRepo, resolveLandingBranch,
+  // checkMainAdvancement, readEvents, isAncestor, integrationExec,
+  // recordIntegrationStrict, integrationProbeDirectory) are deleted with the
+  // merge-main leg; their defaults die in 4.2 with the orphaned helpers.
   healBinding?: (ref: string) => Promise<HealResult>,
-  // AIDEV-NOTE: PMR-5NZB 2.4 — lineage-route seams for the merge-main human
-  // gate, added LAST positionally (same convention as healBinding). Both
-  // fail-closed: a null journal read or a null ancestry probe refuses,
-  // never passes.
-  readEvents: RunEventsReader = defaultReadRunEvents,
-  isAncestor: AncestorProbe = defaultIsAncestor,
-  // AIDEV-NOTE: PMR-5NZB 3.4 — integration seams, added LAST positionally
-  // (same convention). integrationExec drives the rebase + probes INSIDE
-  // the bound flow worktree (production: the same narrow execAsFlowBase the
-  // advancement check uses — never the main checkout); tests inject fakes
-  // so no real git runs. recordIntegrationStrict is the STRICT
-  // gate-blocking recorder (run-state recordIntegrationReceipt): a throw
-  // refuses the integration, never a silent pass (ISC-A-5).
-  // integrationProbeDirectory is the portable filesystem boundary for the
-  // rebase-state probe; production uses stat, tests inject their fake state.
-  integrationExec: Exec = execAsFlowBase,
-  recordIntegrationStrict: (event: IntegrationReceiptEvent) => Promise<void> = (
-    event,
-  ) => recordIntegrationReceipt(getAgentDir(), event),
-  integrationProbeDirectory: DirectoryProbe = probeDirectoryWithStat,
-  // AIDEV-NOTE: PMR-VE27 (decision 8) — landing-route provenance, injectable
-  // with production defaults (mirrors registerPhaseCompleteTool's readModeFn
-  // pattern): readModeFn is readRunMode (last journaled run-start wins,
-  // null = unverifiable), isYoloRunFn is the fail-closed isYoloRun. Added
-  // LAST positionally to keep earlier positional call sites working.
-  readModeFn: (ref: string) => Promise<WorkMode | null> = readRunMode,
-  isYoloRunFn: (ref: string) => Promise<boolean> = isYoloRun,
 ): void {
   let effectiveReceipts = receipts
   if (writer !== undefined) {
@@ -1259,7 +1184,7 @@ export function registerLandTool(
     name: 'flow_land',
     label: 'flow land',
     description:
-      "Gate a flow landing: verifies the review-passed label (and an optional review artifact verdict) for the ref. route=pr (work) then authorizes git push / gh pr create for it; route=merge-main (personal) does NOT authorize a push — merge the sanctioned tested SHA into main locally instead. Direct git push / gh pr create are blocked while the flow is active, and stay blocked for route=merge-main. It runs the land test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. A red suite refuses the landing with the failing output. route=merge-main also integrates automatically after the human pass: when main advanced, flow_land rebases the flow branch in its bound flow worktree onto the main checkout's branch (a declared rebase-flow effect — never rebase by hand), runs the suite on the integrated HEAD, and records a gate-blocking lineage receipt — no fresh review. A conflicted rebase pauses with resolution steps (resolve, git add, git rebase --continue, re-call flow_land). Integration is bounded at 3 cycles per call; on exhaustion flow_land refuses naming the tested head and the recovery (re-call for a fresh budget).",
+      'Gate a flow landing: verifies the review-passed label (and an optional review artifact verdict) for the ref, then authorizes git push / gh pr create for it. Direct git push / gh pr create are blocked while the flow is active until this returns ok. It runs the land test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. A red suite refuses the landing with the failing output.',
     promptSnippet:
       'Gated landing for PIV flow runs — call before pushing the branch or creating the PR.',
     promptGuidelines: [
@@ -1269,25 +1194,11 @@ export function registerLandTool(
       // the defaultSuiteRunner doc comment. Agents read this string to
       // predict which command the gate runs.
       'Call flow_land AFTER flow_phase_complete(phase="validate") and BEFORE git push / gh pr create — direct landing commands are blocked until it returns ok.',
-      'For route=merge-main (personal), collect the human pass first — via the code_review tool (in-session, head-pinned at pass time) or the human-only /flow answer <ref> pass while the flow worktree is bound (durable, head-pinned at answer time) — flow_land refuses until a pass tied to the exact current HEAD exists for the ref (or a suite-green integration lineage from a passed HEAD). After ok, flow_land resolves the main checkout and landing branch for its advancement check and returns the EXACT merge command pinned to the tested HEAD SHA — run that command verbatim. NEVER push.',
-      // AIDEV-NOTE: PMR-5NZB 3.4 — automatic integration guidance. Keep in
-      // sync with runMergeMainIntegration + tools/integrate.ts (conflict
-      // pause procedure, 3-cycle budget, exhaustion recovery).
-      'route=merge-main integrates automatically when main advanced after the pass: flow_land rebases the branch in the bound flow worktree (NEVER rebase by hand — rebase start-forms are blocked during a flow), tests the integrated HEAD, and records the lineage receipt, then pins the merge command — no fresh review. On a conflict-pause result, resolve the conflicts in the flow worktree (git add, git rebase --continue) and re-call flow_land. On an exhaustion refusal, re-call flow_land for a fresh integration budget or let the human land competing flows first — never force or non-ff merge.',
       'flow_land runs the test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. The run summary names the command and its source (config, detected signal, or bun default), so refusals are explainable. A red suite refuses the landing with the failing output. Never claim tests are green to skip it; the gate does not read claims.',
-      'A refusal carries the gate reason (missing review-passed label, blockers in the artifact, missing human code-review pass, red test suite); fix the cause, do not retry the call.',
+      "A refusal carries the gate reason (missing review-passed label, blockers in the artifact, red test suite); fix the cause, do not retry the call. After ok, run the git push and gh pr create step — that PR is the flow's delivery; direct merges are blocked while the flow is active.",
     ],
     parameters: Type.Object({
       ref: Type.String({ description: 'Aven ticket ref, e.g. PMR-ABC1' }),
-      // AIDEV-NOTE: PMR-V31Z 1.1 — route is OPTIONAL with default 'pr' so
-      // route-free prompt prose works; the parameter itself is deleted with
-      // the merge-main leg in phase 4.
-      route: Type.Optional(
-        Type.Union([Type.Literal('pr'), Type.Literal('merge-main')], {
-          description:
-            "Optional; defaults to 'pr' (work mode). pr: create a PR via gh (work mode). merge-main: flow_land resolves and pins the exact git -C <main repo> merge --ff-only <tested HEAD SHA> command — run the pinned command verbatim; never a push (personal mode).",
-        }),
-      ),
       artifact: Type.Optional(
         Type.String({
           description:
@@ -1299,66 +1210,12 @@ export function registerLandTool(
       _toolCallId: string,
       params: {
         ref: string
-        route?: 'pr' | 'merge-main'
         artifact?: string
       },
       _signal?: AbortSignal,
       _onUpdate?: unknown,
       ctx?: ExtensionToolContext,
     ): Promise<AgentToolResult<{ ok: boolean; reason: string }>> {
-      // AIDEV-NOTE: PMR-V31Z 1.1 — route is optional and defaults to 'pr'
-      // (the pr leg); every route decision below reads this resolved value.
-      const route: 'pr' | 'merge-main' = params.route ?? 'pr'
-      // AIDEV-NOTE: PMR-VE27 (decision 8, ISC-7) — the landing-route
-      // eligibility gate runs FIRST (before the ref-mismatch gate): the
-      // eligible route derives from the run journal's mode/yolo provenance,
-      // never the caller's preference. Work and personal-yolo land only via
-      // pr; ordinary personal only via merge-main; an unverifiable mode (no
-      // readable run-start) keeps ONLY the conservative merge-main route —
-      // the fail-safe default (human-gated, never pushes, and a
-      // never-flowed ref cannot reach route=pr). The refusal names the
-      // eligible route + provenance so the agent can rerun correctly.
-      // PMR-V31Z rebase note: the gate compares the RESOLVED route so an
-      // omitted route rides the default; this gate dies with the route
-      // parameter in PMR-V31Z 4.1.
-      const runMode = await readModeFn(params.ref)
-      const journaledYolo = await isYoloRunFn(params.ref)
-      let eligible: 'pr' | 'merge-main'
-      if (runMode === null) {
-        eligible = 'merge-main'
-      } else {
-        eligible = eligibleLandingRoute(runMode, journaledYolo)
-      }
-      if (route !== eligible) {
-        let provenance: string
-        if (runMode === null) {
-          provenance =
-            'no journaled run mode (fail-safe default: merge-main — human-gated, never pushes)'
-        } else if (runMode === 'work') {
-          provenance = 'journaled run mode work'
-        } else if (journaledYolo) {
-          provenance = 'journaled run mode personal (yolo)'
-        } else {
-          provenance = 'journaled run mode personal (ordinary)'
-        }
-        return toolResult(
-          `flow_land refused route=${route} for ${params.ref}: this run's eligible landing route is ${eligible} (${provenance}) — route eligibility derives from the journaled mode/yolo, never the caller's preference (PMR-VE27). Re-call flow_land with route=${eligible}.`,
-          {
-            ok: false,
-            reason: 'landing route does not match the journaled mode',
-          },
-          { isError: true },
-        )
-      }
-      // AIDEV-NOTE: PMR-C6AK — the human code-review gate check lives here
-      // (PMR-T8ZG wrote the field) so behavior flips in one child. Only
-      // route=merge-main (personal) requires the marker recorded by the
-      // code_review tool for THIS ref; route=pr (work) is unchanged.
-      // AIDEV-NOTE: PMR-R5VB — two accepted routes: the in-session marker
-      // (short-circuits, the durable read is skipped) OR a durable 'pass'
-      // aven answer. Null on read failure or absence -> refusal (fail
-      // closed by construction); 'fail' also refuses. The refusal names
-      // both routes so the agent can route the human to either.
       // AIDEV-NOTE: PMR-VZEV — ref validation: a live flow only lands its
       // OWN ref. null = no flow active, the gate does not apply (matches
       // the interceptor, which also stands down without an active ref).
@@ -1441,197 +1298,42 @@ export function registerLandTool(
       // lineage rooted at a passed HEAD. The head-unpinned /flow answer
       // route (PMR-R5VB) is REMOVED — a durable answer lands only via its
       // answer-time-stamped receipt (PMR-5NZB 2.3).
-      let humanGateNote = ''
-      // AIDEV-NOTE: PMR-5NZB 3.4 — a continuation-eligible head (an OPEN
-      // integration: a red terminal ancestor of HEAD, or an unconsumed
-      // rebase-flow declaration on a valid chain position) is PROVISIONAL:
-      // the continuity step below (runMergeMainIntegration →
-      // resumeIntegration) must finish or refuse it BEFORE any
-      // authorization — it never lands unfinished.
-      let humanGateContinuation = false
-      if (route === 'merge-main') {
-        const humanGate = await resolveMergeMainHumanGate(
-          {
-            marker: state.humanReviewPassed,
-            resolveHead,
-            hasPassReceipt: async (ref, head) => {
-              const pass = await effectiveReceipts.find({
-                ref,
-                command: 'code_review',
-                target: ref,
-                headSha: head,
-              })
-              return pass !== null
-            },
-            readEvents,
-            isAncestor,
-          },
-          params.ref,
-        )
-        if (humanGate.kind === 'refused') {
-          return toolResult(
-            `flow_land refused landing ${params.ref} via merge-main: ${humanGate.reason}`,
-            { ok: false, reason: 'human code-review gate not passed' },
-            { isError: true },
-          )
-        }
-        if (humanGate.kind === 'continuation') {
-          humanGateContinuation = true
-        } else {
-          humanGateNote = humanGate.note
-        }
-      }
       const labels = await readAvenLabels(params.ref)
       const decision = landDecision(labels, params.artifact ?? null)
       if (!decision.ok) {
         return toolResult(
-          `flow_land refused landing ${params.ref} via ${route}: ${decision.reason}`,
+          `flow_land refused landing ${params.ref}: ${decision.reason}`,
           { ok: false, reason: decision.reason },
           { isError: true },
         )
       }
-      // AIDEV-NOTE: PMR-5NZB 3.4 — merge-main ONLY (route=pr never enters;
-      // mode-leakage guard, PMR gotcha 6): automatic post-approval
-      // integration. Runs AFTER the human gate + labels and BEFORE the
-      // suite/adoption + authorizeMergeMain, so a stored suite receipt can
-      // never rubber-stamp a stale main: the advancement precheck is the
-      // integration trigger, and the suite-receipt adoption below applies
-      // at the FINAL (possibly integrated) head. Every integration outcome
-      // maps to an explicit refusal or proceeds with an additive note.
-      let integrationNote = ''
-      let integratedHead: string | null = null
-      if (route === 'merge-main') {
-        // AIDEV-NOTE: PMR-5NZB 3.4 / PMR-5PQH — a merge-main attempt that
-        // reaches the integration step invalidates any previous pin FIRST
-        // (same doctrine as authorizeMergeMain): a refused integration must
-        // never leave an earlier merge command authorized.
-        state.mergeAuthorized = null
-        const integration = await runMergeMainIntegration({
-          ref: params.ref,
-          continuation: humanGateContinuation,
-          integrationExec,
-          makeIntegrationDeps: (worktreePath, baseBranch, flowBranch) => ({
-            exec: integrationExec,
-            flowBranch,
-            probeDirectory: integrationProbeDirectory,
-            runSuite,
-            declareRebase: async (ref, fromHead) =>
-              effects.declare({
-                ref,
-                effect: 'rebase-flow',
-                command: `git -C '${worktreePath}' rebase ${baseBranch}`,
-                recipe: DEFAULT_RECIPES['rebase-flow'],
-                headSha: fromHead,
-              }),
-            recordReceipt: recordIntegrationStrict,
-            // Best-effort flow_land suite receipt at the integrated head —
-            // a re-call ADOPTS it instead of running a duplicate suite.
-            recordSuiteReceipt: async (integratedAt) => {
-              await effectiveReceipts.record({
-                ref: params.ref,
-                command: 'flow_land',
-                target: route,
-                headSha: integratedAt,
-              })
-            },
-            resolveHead: (cwd) => resolveHead(cwd),
-            checkAdvancement: checkMainAdvancement,
-            readEvents,
-          }),
-          resolveMainRepo,
-          resolveLandingBranch,
-          checkAdvancement: checkMainAdvancement,
-        })
-        if (integration.kind === 'refused') {
-          return toolResult(
-            `flow_land refused landing ${params.ref} via merge-main: ${integration.text}`,
-            { ok: false, reason: integration.reason },
-            { isError: true },
-          )
-        }
-        integrationNote = integration.note
-        integratedHead = integration.head
-      }
       // AIDEV-NOTE: PMR-4S6V — best-effort receipt adoption: on a hit for
-      // (ref, flow_land, route) with unchanged HEAD, return the stored ok
-      // WITHOUT re-running the suite. Gate order is unchanged — a receipt
-      // only ever skips the suite, never the ref/human/labels gates above.
-      // PMR-5NZB 3.4: after a sanctioned integration the adoption must see
-      // EXACTLY the integrated (suite-tested) head — the integration
-      // already recorded its best-effort receipt there, so the adoption
-      // below hits instead of running a duplicate suite — but only after
-      // the fail-closed TOCTOU guard re-proves HEAD did not move.
-      let head: string | null
-      if (integratedHead !== null) {
-        // AIDEV-NOTE: PMR-5NZB 3.4 review P3 — HEAD could have moved between
-        // the integration's final recheck and this adoption point (another
-        // process, a racing commit). Re-resolve and require EXACT equality:
-        // a null or different head refuses with NO suite, NO receipt
-        // adoption, NO merge declaration, NO authorization. Never
-        // "re-resolve and continue" on a new head — unreviewed bytes must
-        // re-enter through the human gate on the next call. (The pin was
-        // already invalidated at the top of the integration block, so no
-        // earlier merge command stays authorized either.)
-        const current = await resolveHead()
-        if (current === null) {
-          return toolResult(
-            `flow_land refused landing ${params.ref} via merge-main: the worktree HEAD became unresolvable after the integration completed at ${integratedHead} — the landing is NOT authorized. Fix the worktree's git state, then re-call flow_land: the human gate re-validates the current HEAD (integration lineage or a fresh code_review pass) before anything lands`,
-            { ok: false, reason: 'head unresolvable after integration' },
-            { isError: true },
-          )
-        }
-        if (current !== integratedHead) {
-          return toolResult(
-            `flow_land refused landing ${params.ref} via merge-main: the worktree HEAD moved after the integration completed (${integratedHead} → ${current}) — the suite and the lineage receipt pin ${integratedHead}, not the current bytes, so the landing is NOT authorized. Re-call flow_land: the human gate re-validates the current HEAD (integration lineage or a fresh code_review pass) before anything lands`,
-            { ok: false, reason: 'head moved after integration' },
-            { isError: true },
-          )
-        }
-        head = current
-      } else {
-        head = await resolveHead()
-      }
+      // (ref, flow_land, target 'pr' — the only landing since PMR-V31Z 4.1)
+      // with unchanged HEAD, return the stored ok WITHOUT re-running the
+      // suite. Gate order is unchanged — a receipt only ever skips the
+      // suite, never the ref/labels gates above. The 'pr' target keeps
+      // adoption working across the 4.1 surface change (pre-4.1 pr receipts
+      // stored the same target).
+      const head = await resolveHead()
       if (head !== null) {
         const stored = await effectiveReceipts.find({
           ref: params.ref,
           command: 'flow_land',
-          target: route,
+          target: 'pr',
           headSha: head,
         })
         if (stored !== null) {
-          if (route === 'pr') {
-            const declared = await declarePushEffects(effects, params.ref, head)
-            if (!declared.ok) {
-              return toolResult(
-                `flow_land refused landing ${params.ref} via pr: ${declared.reason} — the landing is NOT authorized`,
-                { ok: false, reason: 'effect declaration failed' },
-                { isError: true },
-              )
-            }
-            state.authorized = params.ref
+          const declared = await declarePushEffects(effects, params.ref, head)
+          if (!declared.ok) {
             return toolResult(
-              `flow_land: landing for ${params.ref} authorized via pr — adopted the stored receipt from ${stored.at} (HEAD unchanged) — the suite was NOT re-run — run the git push / gh pr create step now${healWarning}`,
-              { ok: true, reason: '' },
-            )
-          }
-          const merge = await authorizeMergeMain(
-            state,
-            effects,
-            params.ref,
-            head,
-            resolveMainRepo,
-            resolveLandingBranch,
-            checkMainAdvancement,
-          )
-          if (!merge.ok) {
-            return toolResult(
-              `flow_land refused landing ${params.ref} via merge-main: ${merge.reason} — the landing is NOT authorized`,
-              { ok: false, reason: 'merge-main authorization failed' },
+              `flow_land refused landing ${params.ref} via pr: ${declared.reason} — the landing is NOT authorized`,
+              { ok: false, reason: 'effect declaration failed' },
               { isError: true },
             )
           }
+          state.authorized = params.ref
           return toolResult(
-            `flow_land: landing for ${params.ref} gated ok via merge-main — adopted the stored receipt from ${stored.at} (HEAD unchanged) — the suite was NOT re-run.${humanGateNote}${integrationNote}${mergeOkNote(merge.command)}${healWarning}`,
+            `flow_land: landing for ${params.ref} authorized via pr — adopted the stored receipt from ${stored.at} (HEAD unchanged) — the suite was NOT re-run — run the git push / gh pr create step now${healWarning}`,
             { ok: true, reason: '' },
           )
         }
@@ -1650,50 +1352,23 @@ export function registerLandTool(
         )
       }
       // AIDEV-NOTE: PMR-4S6V — best-effort receipt record after a green
-      // suite (both routes); a journal failure never blocks authorization.
+      // suite; a journal failure never blocks authorization.
       try {
         await effectiveReceipts.record({
           ref: params.ref,
           command: 'flow_land',
-          target: route,
+          target: 'pr',
           headSha: head ?? undefined,
         })
       } catch {
         // best-effort — journal failures never block a gate transition
       }
-      // AIDEV-NOTE: PMR-HYZA — only work mode's PR route releases the
-      // interceptor's git push / gh pr create block. merge-main keeps
-      // `authorized` null: the landing is a local ff-only merge, never a
-      // push, so a git push after ok must stay blocked.
-      // AIDEV-NOTE: PMR-VDVJ — both route=pr success paths declare the push
-      // effects BEFORE setting `authorized`: declarations are fail-closed,
-      // receipts stay best-effort — the deliberate split (plan Key decision
-      // 3). On a failed declaration the landing is NOT authorized (any suite
-      // cost already spent is accepted; correctness first). Phase 4:
-      // route=merge-main runs the exact-command contract (authorizeMergeMain)
-      // instead — declare the pinned merge command, then set mergeAuthorized.
-      if (route === 'merge-main') {
-        const merge = await authorizeMergeMain(
-          state,
-          effects,
-          params.ref,
-          head,
-          resolveMainRepo,
-          resolveLandingBranch,
-          checkMainAdvancement,
-        )
-        if (!merge.ok) {
-          return toolResult(
-            `flow_land refused landing ${params.ref} via merge-main: ${merge.reason} — the landing is NOT authorized`,
-            { ok: false, reason: 'merge-main authorization failed' },
-            { isError: true },
-          )
-        }
-        return toolResult(
-          `flow_land: landing for ${params.ref} gated ok via merge-main${humanGateNote}${integrationNote} — the suite ran green just now.${mergeOkNote(merge.command)}${healSuiteWarning}`,
-          { ok: true, reason: '' },
-        )
-      }
+      // AIDEV-NOTE: PMR-VDVJ — both pr success paths (receipt adoption and
+      // fresh suite) declare the push effects BEFORE setting `authorized`:
+      // declarations are fail-closed, receipts stay best-effort — the
+      // deliberate split (plan Key decision 3). On a failed declaration the
+      // landing is NOT authorized (any suite cost already spent is accepted;
+      // correctness first).
       const declared = await declarePushEffects(effects, params.ref, head)
       if (!declared.ok) {
         return toolResult(

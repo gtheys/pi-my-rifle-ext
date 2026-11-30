@@ -601,7 +601,7 @@ test('yolo validate: agent runs tests itself, no human gates (yolo 4.2)', async 
   assert.match(gate, /plan-path/)
 })
 
-test('yolo validate: deviations always fix, lands via flow_land route=pr (yolo 4.2)', async () => {
+test('yolo validate: deviations always fix, lands via flow_land PR delivery (yolo 4.2, PMR-V31Z route-free)', async () => {
   const result = await buildPhasePrompt('validate', { ...BASE, yolo: true })
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
@@ -609,7 +609,8 @@ test('yolo validate: deviations always fix, lands via flow_land route=pr (yolo 4
   assert.match(p, /never auto-accept/)
   assert.match(p, /flow_phase_complete/)
   assert.match(p, /flow_land/)
-  assert.match(p, /route=pr/)
+  assert.match(p, /gh pr create/)
+  assert.doesNotMatch(p, /route=/)
   // landing happens in the feedback phase, not in validate (double-authorize guard)
   assert.match(p, /feedback lands via/)
   assert.match(p, /Do NOT land here/)

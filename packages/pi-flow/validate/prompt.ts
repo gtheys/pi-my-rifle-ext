@@ -320,11 +320,11 @@ export interface ValidatePromptInput {
 // every personal validate prompt — yolo always skipped it), deviations_count
 // > 0 ALWAYS routes back to implement via the blocker-retry loop (never
 // auto-accept — there is no human to accept), and the landing is
-// flow_land(route=pr) with feedback handled by the feedback phase — no local
-// merge-main, no code_review. flow_phase_complete(validate) runs after the
-// review gate returns 0 blockers AND the deviation review passes. The
-// reviewed-at marker contract (PMR-69V8) is kept on every fail path so the
-// loop can re-inject implement.
+// flow_land — one git push + one gh pr create, the flow's GitHub PR is its
+// delivery (no local merge, no code_review). flow_phase_complete(validate)
+// runs after the review gate returns 0 blockers AND the deviation review
+// passes. The reviewed-at marker contract (PMR-69V8) is kept on every fail
+// path so the loop can re-inject implement.
 // AIDEV-NOTE: PMR-ZV9Y 1.2 step registry — the inline deviation steps in the
 // template below (D1/D2/D3, the yolo copy) bind 1:1 to flow/steps.ts exactly
 // as in buildDeviationGateSection:
@@ -420,7 +420,8 @@ D5. Route on the returned deviations_count:
      ref=${ref} and phase="validate" — it applies the "review-passed" label
      after re-checking the gates. Do NOT land here: the flow advances to
      the feedback phase automatically, and feedback lands via
-     flow_land(route=pr) — there is NO local merge into main and no human
+     flow_land — one git push + one gh pr create, the flow's GitHub PR is
+     its delivery — there is NO local merge into main and no human
      review-tool step in a yolo run.
    - more than 0: record the full deviation report as an aven note on
      ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — do not

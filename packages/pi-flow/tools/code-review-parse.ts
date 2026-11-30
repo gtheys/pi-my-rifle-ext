@@ -162,7 +162,9 @@ export function routeReviewPass(ref: string, date: string): ReviewRouting {
     avenNote: `human code review passed, ${date}`,
     message:
       `code_review: human PASS recorded for ${ref} (aven note: "${`human code review passed, ${date}`}").\n` +
-      `Next: call flow_phase_complete(phase="validate"), then flow_land (route=merge-main), then a LOCAL ff-only merge into main — never a push.`,
+      // PMR-V31Z 4.1 — route-free: PR delivery is the only landing; a local
+      // merge is interceptor-blocked while the flow is active.
+      `Next: call flow_phase_complete(phase="validate"), then flow_land — its ok authorizes the git push / gh pr create step (the flow delivers via its GitHub PR; direct merges are blocked while the flow is active).`,
   }
 }
 
