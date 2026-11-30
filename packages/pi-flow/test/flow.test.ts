@@ -20,6 +20,7 @@ import {
   reconcileStartPhase,
 } from '../flow/landing-guard.ts'
 import { nextPhase, PHASE_LABEL } from '../flow/orchestrate.ts'
+import { landingContinuationSuffix } from '../flow/phase-prompts.ts'
 import {
   mergeSeedInput,
   resumeSeedFromEvents,
@@ -1979,6 +1980,67 @@ test('flow handler: PMR-5THZ resume with review-passed + merged branch starts at
       assert.ok(
         !notifications.some((n) => n.message.includes('landing')),
         'a merged branch starts at feedback with no landing notify',
+      )
+      await drainUntil(() =>
+        journalEvents(ref).some(
+          (event) => event.kind === 'phase-start' && event.phase === 'feedback',
+        ),
+      )
+    })
+  } finally {
+    restore()
+    writeFileSync(HANDLER_LABELS, '')
+  }
+})
+
+test('flow handler: PMR-H0KK resume re-entry on an unmerged branch sends the validate prompt WITH the landing-continuation suffix on the first turn', async () => {
+  const ref = 'PMR-SUFFIXUNM'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  const restore = bindLandingWorktree(ref)
+  try {
+    await withHandlerEnv(async () => {
+      const { handler, sent } = captureFlowCommand(landingExec(1))
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(ref, flowCtx(notifications))
+      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
+      assert.match(sent[0], /^Validate phase \(PIV flow\)\. Mode: personal\./)
+      // PMR-H0KK — the suffix rides the agent's FIRST turn (prompt + suffix,
+      // the same composition the settle path uses), not only after the first
+      // settle, so the re-entered agent never sees bare re-validation
+      // instructions that could redo an already-passed review.
+      assert.ok(
+        sent[0].endsWith(landingContinuationSuffix(ref)),
+        'the unmerged re-entry validate prompt must end with landingContinuationSuffix(ref)',
+      )
+      assert.ok(journalEvents(ref).some((event) => event.kind === 'run-start'))
+      await drainUntil(() =>
+        journalEvents(ref).some(
+          (event) => event.kind === 'phase-start' && event.phase === 'validate',
+        ),
+      )
+    })
+  } finally {
+    restore()
+    writeFileSync(HANDLER_LABELS, '')
+  }
+})
+
+test('flow handler: PMR-H0KK resume on a merged branch starts at feedback WITHOUT the landing-continuation suffix', async () => {
+  const ref = 'PMR-SUFFIXMRG'
+  writeDoneLabels(ref, ['planned', 'active', 'review-passed'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  const restore = bindLandingWorktree(ref)
+  try {
+    await withHandlerEnv(async () => {
+      const { handler, sent } = captureFlowCommand(landingExec(0))
+      const notifications: Array<{ message: string; level: string }> = []
+      await handler(ref, flowCtx(notifications))
+      assert.ok(sent.length > 0, 'expected a phase prompt on the run path')
+      assert.match(sent[0], /^Feedback phase \(PIV flow\)\. Mode: personal\./)
+      assert.ok(
+        !sent.some((message) => message.includes('LANDING CONTINUATION')),
+        'a merged-branch resume must not carry the landing-continuation suffix',
       )
       await drainUntil(() =>
         journalEvents(ref).some(

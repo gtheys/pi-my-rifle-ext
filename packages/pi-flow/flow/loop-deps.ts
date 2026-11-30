@@ -219,4 +219,15 @@ export interface FlowStartInput {
    * value so the stop stays paired with the start. See resumeV2StateFromEvents.
    */
   resumePlanApprovalOpen?: boolean
+  /**
+   * AIDEV-NOTE: PMR-H0KK — optional suffix appended to the FIRST phase prompt
+   * start() sends (the same result.prompt + suffix composition the settle
+   * path uses in sendPhasePrompt). Absent → today's behavior: the bare
+   * phase prompt, byte-identical to the pre-PMR-H0KK seeding. The /flow
+   * resume reconciliation sets it to landingContinuationSuffix(ref) when the
+   * landing guard re-enters validate on an unmerged branch, so the agent's
+   * first turn carries the landing-continuation guidance instead of bare
+   * re-validation instructions that could redo an already-passed review.
+   */
+  promptSuffix?: string
 }

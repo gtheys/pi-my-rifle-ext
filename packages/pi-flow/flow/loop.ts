@@ -332,7 +332,11 @@ class FlowLoopImpl implements FlowLoop {
     this.settle.snapshot('running')
     this.deps.setActiveRef?.(input.ref)
     this.deps.resetLandingState?.()
-    await this.settle.sendPhasePrompt(input.phase)
+    // AIDEV-NOTE: PMR-H0KK — the start-path seeding appends the optional
+    // FlowStartInput.promptSuffix to the FIRST sent prompt, the exact
+    // composition sendPhasePrompt's settle path uses (result.prompt +
+    // suffix). Absent → '' → byte-identical to the pre-PMR-H0KK prompt.
+    await this.settle.sendPhasePrompt(input.phase, input.promptSuffix ?? '')
   }
 
   async onSettled(): Promise<void> {

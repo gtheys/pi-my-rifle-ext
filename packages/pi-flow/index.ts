@@ -116,6 +116,7 @@ import {
   commandPhaseInput,
   registerPhaseCommands,
 } from './flow/phase-command.ts'
+import { landingContinuationSuffix } from './flow/phase-prompts.ts'
 import {
   isPickerInvocation,
   planPickerOutcome,
@@ -2695,11 +2696,20 @@ export default function (
         return
       }
       let startPhase = next.phase
+      // AIDEV-NOTE: PMR-H0KK — the guard's only re-entry (healthy-but-
+      // unmerged branch mapping feedback → validate) also carries
+      // landingContinuationSuffix(ref) onto the FIRST prompt (via the
+      // FlowStartInput.promptSuffix seeding in flow/loop.ts start()), so the
+      // re-entered agent's first turn points at FINISHING THE LANDING —
+      // explicitly not at redoing the already-passed review — instead of
+      // receiving bare re-validation instructions until the first settle.
+      let startPromptSuffix: string | undefined
       if (
         startDecision.kind === 'phase' &&
         startDecision.phase !== next.phase
       ) {
         startPhase = startDecision.phase
+        startPromptSuffix = landingContinuationSuffix(ref)
         ctx.ui.notify(
           `/flow ${ref}: branch not yet merged into the main checkout's checked-out branch — re-entering validation/landing continuation`,
           'info',
@@ -2805,6 +2815,12 @@ export default function (
       }
       if (seed.resume !== undefined) {
         startInput.resume = seed.resume
+      }
+      // AIDEV-NOTE: PMR-H0KK — attach the landing-continuation suffix only
+      // when the guard re-entered validate; absent otherwise, so every
+      // non-re-entry start keeps the bare first prompt (back-compat).
+      if (startPromptSuffix !== undefined) {
+        startInput.promptSuffix = startPromptSuffix
       }
       // AIDEV-NOTE: PMR-ZV9Y 2.1 — v2 emission seed (guarded, derived above).
       // resumeState absent on a genuinely fresh run → the loop seeds null and
