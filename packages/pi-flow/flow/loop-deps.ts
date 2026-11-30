@@ -7,6 +7,7 @@
 import type { FlowRunEvent } from '../run-state.ts'
 import type { AncestryResult } from '../shared/flow-base.ts'
 import type { FlowEnv } from './attribution.ts'
+import type { PrEffectProbe } from './lifecycle-policy.ts'
 import type { Phase } from './orchestrate.ts'
 import type { PhasePromptInput } from './phase-prompts.ts'
 import type { FlowState } from './vocabulary.ts'
@@ -99,6 +100,22 @@ export interface FlowLoopDeps {
    * advance into feedback on an unlanded branch.
    */
   isFlowBranchLanded?(ref: string): Promise<AncestryResult>
+  /**
+   * AIDEV-NOTE: PMR-VE27 — the journaled gh-pr-create effect probe for the
+   * feedback CLOSE-OUT gate at the settle (the work + personal-yolo
+   * evidence leg; personal ordinary reads the ancestry dep above instead).
+   * Tri-state per lifecycle-policy.ts's PrEffectProbe: `missing` = a
+   * readable run journal with no declaration, `unreadable` = the journal
+   * read failed. Production: the prLandingEffect closure in index.ts
+   * (readRunEvents pre-check + createEffectJournal().find, PMR-VDVJ — the
+   * effect `flow_land route=pr` declares before authorizing). Optional for
+   * type compatibility only — ABSENT IS FAIL-CLOSED: like
+   * isFlowBranchLanded the proof is load-bearing, so a missing dep maps to
+   * a null proof and checkCloseout refuses (the settle halts
+   * closeout_check_failed) instead of advancing done without PR-landing
+   * evidence.
+   */
+  prEffectFn?(ref: string): Promise<PrEffectProbe>
   /** True when the ref is an epic with open children (implement routing guard). */
   epicHasOpenChildren(ref: string): Promise<boolean>
   /** True while this session has an in-flight subagent (mid-phase async wait). */

@@ -12,6 +12,14 @@ import { MAX_ATTEMPTS } from '../implement/retry.ts'
 import type { LoopRunStatus } from '../run-state.ts'
 import type { AncestryResult } from '../shared/flow-base.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
+import {
+  checkCloseout,
+  checkPhaseEntry,
+  closeoutHaltReason,
+  phaseEntryHaltReason,
+  probeLanded,
+  resolveCloseoutProofs,
+} from './lifecycle-policy.ts'
 import type { FlowLoopDeps, FlowLoopState } from './loop-deps.ts'
 import { PHASE_LABEL, type Phase } from './orchestrate.ts'
 import {
@@ -355,6 +363,42 @@ export class FlowSettleEngine {
         }
       }
     }
+    // AIDEV-NOTE: PMR-VE27 — the feedback CLOSE-OUT gate at the settle (the
+    // matrix's "live feedback settle (label present)" row): a settle whose
+    // feedback label ("done") is present re-verifies the mode-appropriate
+    // close-out evidence BEFORE advanceAfter — labels are claims, not proof,
+    // and external aven edits are uninterceptable, so this consumer
+    // reconciles. Mode/yolo come from the run state's promptInput (the same
+    // source the validate landing gate reads); proofs run through the shared
+    // fail-closed probes (an absent dep or a throwing probe maps to the
+    // null/failure leg — never a pass). Verified → the existing advanceAfter
+    // path byte-identical (the gate journals nothing). Unmerged or refused →
+    // halt closeout_check_failed with no terminal teardown (advanceAfter's
+    // done branch — snapshot done, onFlowDone cleanup — is unreachable).
+    // PMR-2H3R composition: isPrePromptSettle above already consumed stale
+    // pre-prompt settles, so only a genuine post-prompt settle reaches this
+    // gate. The PMR-5NZB boundary holds: the evidence legs are
+    // ancestry/PR-effect only — never review freshness.
+    if (phase === 'feedback') {
+      const state = this.runState
+      const yolo = state.promptInput.yolo === true
+      const closeout = checkCloseout({
+        mode: state.promptInput.mode,
+        yolo,
+        proofs: await resolveCloseoutProofs(state.ref, {
+          landedFn: this.deps.isFlowBranchLanded,
+          prEffectFn: this.deps.prEffectFn,
+        }),
+      })
+      if (closeout.kind !== 'verified') {
+        await this.host.halt(
+          phase,
+          closeoutHaltReason(closeout, state.ref),
+          'closeout_check_failed',
+        )
+        return
+      }
+    }
     await this.host.advanceAfter(phase, labels)
   }
 
@@ -480,6 +524,44 @@ export class FlowSettleEngine {
 
   async sendPhasePrompt(phase: Phase, suffix = ''): Promise<void> {
     if (this.runState === null) return
+    // AIDEV-NOTE: PMR-VE27 (decision 4) — the phase-ENTRY guard at the
+    // common prompt sink: EVERY injection of the feedback prompt — direct
+    // FlowLoop.start({phase:'feedback'}), advanceAfter, and any future
+    // route-back injection — reconciles the personal non-yolo mapping
+    // against the PMR-5THZ landing proof BEFORE any prompt build or journal
+    // write, reusing checkPhaseEntry → reconcileStartPhase (the ONE proven
+    // reconcile, by import — no copied conditional). Work skips the block
+    // (lands via PR) and personal yolo skips it (entry is intentionally
+    // pre-landing). Fail-closed: an absent dep (null proof) or a failed
+    // probe halts closeout_check_failed; so does unmerged — recovery
+    // composes with PMR-5THZ (a /flow re-entry maps the labels through
+    // reconcileStartPhase into the validate landing continuation). The
+    // redundant probes with the /flow reconcile and the validate settle gate
+    // are accepted (ms-scale local git; one policy keeps them consistent).
+    if (phase === 'feedback') {
+      const promptInput = this.runState.promptInput
+      const yolo = promptInput.yolo === true
+      if (promptInput.mode === 'personal' && !yolo) {
+        const proof = await probeLanded(
+          this.runState.ref,
+          this.deps.isFlowBranchLanded,
+        )
+        const entry = checkPhaseEntry({
+          phase,
+          mode: promptInput.mode,
+          yolo,
+          proof,
+        })
+        if (entry.kind !== 'phase' || entry.phase !== 'feedback') {
+          await this.host.halt(
+            phase,
+            phaseEntryHaltReason(entry, this.runState.ref),
+            'closeout_check_failed',
+          )
+          return
+        }
+      }
+    }
     const labels = await this.deps.readLabels(this.runState.ref)
     if (labels === null) {
       await this.host.halt(

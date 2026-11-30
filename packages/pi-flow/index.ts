@@ -1207,6 +1207,12 @@ export default function (
     // createFlowLoop; the /flow start/resume reconciliation calls the SAME
     // function so both call sites probe ancestry identically.
     isFlowBranchLanded,
+    // AIDEV-NOTE: PMR-VE27 — the feedback settle's close-out gate needs the
+    // journaled gh-pr-create tri-state (work + personal-yolo evidence leg).
+    // The SAME prLandingEffect closure the phase-complete tool uses (defined
+    // above createFlowLoop); absent would be fail-closed, halting every
+    // work/yolo flow at done — so it is wired explicitly here.
+    prEffectFn: prLandingEffect,
     readPlanState: (ref) => readPlanState(ref),
     hasFreshBlockers: (ref, since) => readFreshBlockers(ref, since),
     avenNote: (ref, text) => writeAvenNote(ref, text),

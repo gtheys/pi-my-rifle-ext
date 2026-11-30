@@ -42,6 +42,10 @@ interface Harness {
   pendingAsk?: boolean
   /** when true, the journalV2 seam throws on every call. */
   v2Throws?: boolean
+  // AIDEV-NOTE: PMR-VE27 — journaled-PR-effect fake for the feedback
+  // close-out gate at the settle. Default 'found' keeps the work-mode done
+  // test's v2 stream byte-identical (the verified path emits nothing extra).
+  prEffect?: 'found' | 'missing' | 'unreadable'
 }
 
 function makeHarness(labels: string[] | null = []): Harness {
@@ -84,6 +88,20 @@ function makeHarness(labels: string[] | null = []): Harness {
     },
     sendPrompt: (prompt) => {
       h.sent.push(prompt)
+    },
+    // AIDEV-NOTE: PMR-VE27 — fake journaled PR effect; default 'found' is
+    // the verified work/yolo leg so existing v2 sequences stay unchanged.
+    prEffectFn: async () => {
+      if (h.prEffect === 'unreadable') {
+        return {
+          kind: 'unreadable' as const,
+          reason: 'run journal read failed (fake)',
+        }
+      }
+      if (h.prEffect === 'missing') {
+        return { kind: 'missing' as const }
+      }
+      return { kind: 'found' as const }
     },
   }
   return h

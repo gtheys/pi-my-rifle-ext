@@ -207,3 +207,86 @@ export function eligibleLandingRoute(
   if (mode === 'personal' && !yolo) return 'merge-main'
   return 'pr'
 }
+
+// AIDEV-NOTE: PMR-VE27 (phase 3) — fail-closed probe plumbing for the loop
+// sinks (flow/loop-settle.ts), extracted here to keep the settle seam within
+// its line budget. PURE: the probes are injected closures (no git/exec
+// imports); a dep THROW maps to the probe's own failure leg exactly like the
+// handler-site catch in index.ts (the PMR-AKX1 shape), and an ABSENT dep
+// maps to null — checkCloseout/checkPhaseEntry refuse fail-closed on a null
+// proof. probePrEffect is deliberately module-private: consumers go through
+// resolveCloseoutProofs (the settle) or probeLanded (the entry guard, which
+// must not spend the journal probe the personal leg never reads).
+export async function probeLanded(
+  ref: string,
+  landedFn?: (ref: string) => Promise<LandingProof>,
+): Promise<LandingProof | null> {
+  if (landedFn === undefined) return null
+  try {
+    return await landedFn(ref)
+  } catch (error) {
+    return { ok: false, reason: errorText(error) }
+  }
+}
+
+async function probePrEffect(
+  ref: string,
+  prEffectFn?: (ref: string) => Promise<PrEffectProbe>,
+): Promise<PrEffectProbe | null> {
+  if (prEffectFn === undefined) return null
+  try {
+    return await prEffectFn(ref)
+  } catch (error) {
+    return { kind: 'unreadable', reason: errorText(error) }
+  }
+}
+
+/** Run both close-out probes fail-closed; the policy dispatches per mode. */
+export async function resolveCloseoutProofs(
+  ref: string,
+  probes: {
+    landedFn?: (ref: string) => Promise<LandingProof>
+    prEffectFn?: (ref: string) => Promise<PrEffectProbe>
+  },
+): Promise<CloseoutProofs> {
+  return {
+    landed: await probeLanded(ref, probes.landedFn),
+    prEffect: await probePrEffect(ref, probes.prEffectFn),
+  }
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return String(error)
+}
+
+// AIDEV-NOTE: PMR-VE27 (decision 9) — loop-sink halt texts, shared by
+// flow/loop-settle.ts so the settle additions stay minimal. The FlowReason
+// is always closeout_check_failed at both sinks; these build the actionable
+// free-text halt record. closeoutHaltReason maps a non-verified
+// checkCloseout decision; phaseEntryHaltReason maps the checkPhaseEntry
+// decision's two refusal legs — the reconcile's own abort reason (probe
+// failed / dep absent) plus a rerun hint, or the unmerged leg
+// (reconcileStartPhase re-routes unmerged to validate — at the prompt sink
+// that is a HALT, and recovery composes with PMR-5THZ: a /flow re-entry
+// maps the labels through the same reconcile into the validate landing
+// continuation). Only called for non-proceeding decisions.
+export function closeoutHaltReason(
+  decision: Exclude<CloseoutDecision, { kind: 'verified' }>,
+  ref: string,
+): string {
+  if (decision.kind === 'unmerged') {
+    return `close-out check failed: the flow branch for ${ref} is not merged into the branch checked out in the main checkout, so the loop refuses to complete feedback without close-out evidence; finish the landing (flow_land ${ref} with route=merge-main, or an ff-only merge into the branch the main checkout has checked out) and rerun /flow ${ref}`
+  }
+  return `close-out check failed: ${decision.reason} — rerun /flow ${ref} once the mode-appropriate close-out evidence exists (personal: the branch merged into the branch the main checkout has checked out; work and personal yolo: the gh-pr-create effect journaled by flow_land ${ref} route=pr)`
+}
+
+export function phaseEntryHaltReason(
+  entry: LandingStartDecision,
+  ref: string,
+): string {
+  if (entry.kind === 'abort') {
+    return `${entry.reason} — fix git/the bound flow worktree and rerun /flow ${ref}`
+  }
+  return `close-out entry check failed: the flow branch for ${ref} is not merged into the branch checked out in the main checkout, so the loop refuses to enter feedback; finish the landing (flow_land ${ref} with route=merge-main, or an ff-only merge into the branch the main checkout has checked out) and rerun /flow ${ref}`
+}

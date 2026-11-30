@@ -37,6 +37,14 @@ interface Harness {
   // undefined in the test itself (fail-closed matrix). Mutating h.landed
   // between settles simulates the agent landing the branch.
   landed?: boolean | 'error'
+  // AIDEV-NOTE: PMR-VE27 — journaled-PR-effect fake for the feedback
+  // close-out gate at the settle (work + personal-yolo evidence leg).
+  // Default 'found' keeps every pre-existing work-mode done test's event
+  // stream byte-identical (the verified path journals nothing extra).
+  // 'missing' = readable journal, no gh-pr-create declaration; 'unreadable'
+  // = the journal read failed. The dep-absent case is covered by setting
+  // h.deps.prEffectFn to undefined in the test itself (fail-closed matrix).
+  prEffect?: 'found' | 'missing' | 'unreadable'
 }
 
 function makeHarness(labels: string[] | null = []): Harness {
@@ -113,6 +121,21 @@ function makeHarness(labels: string[] | null = []): Harness {
         }
       }
       return { ok: true as const, value: h.landed ?? false }
+    },
+    // AIDEV-NOTE: PMR-VE27 — fake journaled PR effect for the feedback
+    // close-out gate. Default 'found' is the verified work/yolo leg, so the
+    // pre-existing work-mode done tests keep their exact event streams.
+    prEffectFn: async () => {
+      if (h.prEffect === 'unreadable') {
+        return {
+          kind: 'unreadable' as const,
+          reason: 'run journal read failed (fake)',
+        }
+      }
+      if (h.prEffect === 'missing') {
+        return { kind: 'missing' as const }
+      }
+      return { kind: 'found' as const }
     },
   }
   return h
@@ -1113,6 +1136,11 @@ test('done with a throwing onFlowDone: run still ends done, error never surfaces
 
 test('personal done: onFlowDone receives mode=personal and the captured worktree', async () => {
   const h = makeHarness(DONE_LABELS)
+  // AIDEV-NOTE: PMR-VE27 — the feedback settle is close-out gated now (NEW M
+  // in the matrix), so the verified path must present the ancestry proof;
+  // the unmerged-leg halt is pinned by the ISC-5 test below. This test's
+  // classification changed, its h.events assertions did not.
+  h.landed = true
   let seen: { ref: string; mode: string; worktree: unknown } | null = null
   h.deps.onFlowDone = async (ref, mode, worktree) => {
     seen = { ref, mode, worktree }
@@ -1377,4 +1405,407 @@ test('PMR-B033 ISC-8: fix-round suffix tells the agent to re-call flow_phase_com
   await loop.onSettled()
   assert.match(h.sent[1], /RESETS the phase-completion gate/)
   assert.match(h.sent[1], /flow_phase_complete/)
+})
+
+// --- PMR-VE27 phase 3: the loop-sink lifecycle guards ---
+// The ENTRY guard lives at sendPhasePrompt (the common prompt sink): every
+// injection of the feedback prompt — direct FlowLoop.start, advanceAfter,
+// any future route-back — reconciles the personal non-yolo mapping against
+// the PMR-5THZ landing proof BEFORE any prompt build or journal write.
+// The CLOSE-OUT guard lives at onSettled's feedback label-present branch:
+// a settle whose "done" label is present re-verifies the mode-appropriate
+// close-out evidence before advanceAfter. Both halt with the
+// closeout_check_failed v2 reason; the recovery composes with PMR-5THZ (a
+// /flow re-entry maps the labels through reconcileStartPhase into the
+// validate landing continuation).
+
+function startFeedback(mode: 'work' | 'personal', yolo?: boolean) {
+  return {
+    ref: 'TP-1',
+    phase: 'feedback' as const,
+    promptInput: { ...PROMPT_INPUT, mode, yolo },
+  }
+}
+
+// AIDEV-NOTE: PMR-VE27 ISC-4 — the direct-start bypass: FlowLoop.start used
+// to accept a caller-supplied phase verbatim, so starting directly at
+// feedback skipped the /flow reconcile entirely. The entry guard at the
+// prompt sink halts BEFORE the prompt: no feedback prompt is sent, no
+// phase-start is journaled, and the halt carries closeout_check_failed.
+// done is present here on purpose — the entry gate keys on evidence, not on
+// labels.
+test('PMR-VE27 ISC-4: direct feedback start on an unmerged personal branch halts at the entry guard — no prompt', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = false // git healthy but unmerged
+  h.deps.journalV2 = (event) => {
+    h.events.push(event)
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  assert.equal(h.sent.length, 0, 'no feedback prompt sent')
+  assert.equal(loop.isActive(), false)
+  assert.equal(
+    h.events.filter((e) => e.kind === 'phase-start').length,
+    0,
+    'no phase-start journaled — the guard runs before any journal write',
+  )
+  assert.ok(
+    h.events.some(
+      (e) =>
+        e.kind === 'state-change' &&
+        e.state === 'halted' &&
+        e.reason === 'closeout_check_failed',
+    ),
+    'the halt carries the closeout_check_failed v2 reason',
+  )
+  assert.match(h.notes[0].text, /close-out entry check failed/)
+  assert.match(h.notes[0].text, /not merged into the branch checked out/)
+  assert.match(h.notes[0].text, /rerun \/flow TP-1/)
+})
+
+test('PMR-VE27: direct feedback start on a merged personal branch enters feedback', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = true
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  assert.equal(h.sent.length, 1, 'the feedback prompt is sent')
+  assert.match(h.sent[0], /Feedback phase/)
+  assert.equal(loop.isActive(), true)
+  assert.equal(
+    h.events.filter((e) => e.kind === 'phase-start').length,
+    1,
+    'the feedback phase-start is journaled',
+  )
+})
+
+test('PMR-VE27: absent isFlowBranchLanded dep halts the feedback entry fail-closed', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.deps.isFlowBranchLanded = undefined
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  assert.equal(h.sent.length, 0, 'no feedback prompt sent')
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /isFlowBranchLanded dep is not wired/)
+  assert.match(h.notes[0].text, /rerun \/flow TP-1/)
+})
+
+test('PMR-VE27: a throwing landing probe halts the feedback entry fail-closed', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.deps.isFlowBranchLanded = async () => {
+    throw new Error('git probe exploded')
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  assert.equal(h.sent.length, 0, 'no feedback prompt sent')
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /landing check failed: git probe exploded/)
+})
+
+// AIDEV-NOTE: PMR-VE27 — the entry gate scopes to personal non-yolo only:
+// work lands via PR (no local ancestry gate) and personal yolo entry is
+// intentionally pre-landing (the matrix's n/a cell). An unmerged fake dep
+// must not block either.
+test('PMR-VE27: personal yolo feedback start is not entry-gated', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = false // would halt a non-yolo run; yolo must ignore it
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal', true))
+  assert.equal(h.sent.length, 1)
+  assert.match(h.sent[0], /Feedback phase/)
+  assert.equal(loop.isActive(), true)
+})
+
+test('PMR-VE27: work-mode feedback start is not entry-gated', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = false // would halt a personal run; work mode must ignore it
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('work'))
+  assert.equal(h.sent.length, 1)
+  assert.match(h.sent[0], /Feedback phase/)
+  assert.equal(loop.isActive(), true)
+})
+
+// AIDEV-NOTE: PMR-VE27 ISC-5 — a pre-existing (forged or pre-gate) "done"
+// during a live personal feedback settle: the label-present branch
+// re-verifies close-out evidence BEFORE advanceAfter — unmerged halts
+// closeout_check_failed with NO terminal teardown (no phase-complete, no
+// done snapshot, no "all phases complete" notify, no onFlowDone cleanup).
+test('PMR-VE27 ISC-5: pre-existing done with unverified evidence halts at the settle — no terminal teardown', async () => {
+  const h = makeHarness(DONE_LABELS)
+  // Merged at entry (the entry guard passes), then unmerged by the time the
+  // feedback phase settles: the done label is a pre-gate/forged claim the
+  // settle must re-verify, not trust.
+  h.landed = true
+  let flowDone = 0
+  h.deps.onFlowDone = async () => {
+    flowDone += 1
+  }
+  h.deps.journalV2 = (event) => {
+    h.events.push(event)
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  h.landed = false
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.equal(
+    flowDone,
+    0,
+    'onFlowDone cleanup never fires on a failed close-out',
+  )
+  assert.equal(
+    h.notifications.some((n) => n.message.includes('all phases complete')),
+    false,
+  )
+  assert.equal(
+    h.events.filter((e) => e.kind === 'phase-complete').length,
+    0,
+    'no phase-complete journaled on the halted settle',
+  )
+  const last = h.events.filter((e) => e.kind === 'loop-state').at(-1)
+  assert.equal(last?.kind, 'loop-state')
+  if (last?.kind === 'loop-state') assert.equal(last.loop.status, 'halted')
+  assert.ok(
+    h.events.some(
+      (e) =>
+        e.kind === 'state-change' &&
+        e.state === 'halted' &&
+        e.reason === 'closeout_check_failed',
+    ),
+  )
+  assert.match(h.notes[0].text, /close-out check failed/)
+  assert.match(h.notes[0].text, /not merged into the branch checked out/)
+})
+
+test('PMR-VE27: a failed ancestry probe halts the feedback settle fail-closed', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = true // entry passes; the probe FAILS by settle time
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  h.landed = 'error'
+  await loop.onSettled()
+  assert.equal(h.sent.length, 1, 'no advance, no new prompt')
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /close-out check failed/)
+  assert.match(h.notes[0].text, /git merge-base --is-ancestor failed/)
+})
+
+test('PMR-VE27: an absent landing dep halts the personal feedback settle fail-closed', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.deps.isFlowBranchLanded = undefined
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /isFlowBranchLanded dep is not wired/)
+})
+
+// AIDEV-NOTE: PMR-VE27 — the work/yolo evidence leg at the settle: the
+// journaled gh-pr-create tri-state. missing and unreadable refuse
+// fail-closed; so does an ABSENT prEffectFn dep (null proof). The recovery
+// text names flow_land route=pr (the effect is declared by that
+// authorization, PMR-VDVJ).
+test('PMR-VE27: work settle with no journaled gh-pr-create effect halts', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.prEffect = 'missing'
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('work'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /close-out check failed/)
+  assert.match(h.notes[0].text, /no journaled gh-pr-create effect/)
+  assert.match(h.notes[0].text, /flow_land TP-1 route=pr/)
+})
+
+test('PMR-VE27: work settle with an unreadable effect journal halts fail-closed', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.prEffect = 'unreadable'
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('work'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /close-out check failed/)
+  assert.match(h.notes[0].text, /journal unreadable/)
+})
+
+test('PMR-VE27: absent prEffectFn dep halts the work feedback settle fail-closed', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.deps.prEffectFn = undefined
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('work'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /prEffect dep is not wired/)
+})
+
+test('PMR-VE27: personal yolo settle keys on the journaled effect, not ancestry', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = false // the ancestry leg is ignored for yolo
+  h.prEffect = 'missing'
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal', true))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /no journaled gh-pr-create effect/)
+  // The sanctioned effect verifies even with an unmerged (irrelevant) branch.
+  h.prEffect = 'found'
+  const restarted = createFlowLoop(h.deps)
+  await restarted.start(startFeedback('personal', true))
+  await restarted.onSettled()
+  assert.equal(restarted.isActive(), false)
+  assert.equal(
+    h.notifications.some((n) => n.message.includes('all phases complete')),
+    true,
+  )
+})
+
+// AIDEV-NOTE: PMR-VE27 — the settle's mode dispatch is policy-owned: the
+// sink passes BOTH proofs and checkCloseout ignores the leg its mode
+// variant does not read (personal ordinary reads ancestry only, work reads
+// the journal effect only). These pins lock that dispatch at the settle.
+test('PMR-VE27: personal settle ignores the PR-effect leg (verified ancestry advances)', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = true
+  h.prEffect = 'missing' // must be ignored for personal ordinary
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.equal(
+    h.notifications.some((n) => n.message.includes('all phases complete')),
+    true,
+  )
+})
+
+test('PMR-VE27: work settle ignores the ancestry leg (verified effect advances)', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = false // must be ignored for work
+  h.prEffect = 'found'
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('work'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.equal(
+    h.notifications.some((n) => n.message.includes('all phases complete')),
+    true,
+  )
+})
+
+// AIDEV-NOTE: PMR-VE27 ISC-A-4 — the VERIFIED settle path is byte-identical:
+// the gate journals nothing, so the exact event kind stream of a done settle
+// is unchanged (start: loop-state, phase-start, owner-session, loop-state;
+// settle: phase-complete, note, loop-state).
+test('PMR-VE27: a verified personal settle advances with a byte-identical event stream', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = true
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.deepEqual(
+    h.events.map((e) => e.kind),
+    [
+      'loop-state',
+      'phase-start',
+      'owner-session',
+      'loop-state',
+      'phase-complete',
+      'note',
+      'loop-state',
+    ],
+  )
+})
+
+test('PMR-VE27: a verified work settle advances with a byte-identical event stream', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.prEffect = 'found'
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('work'))
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.deepEqual(
+    h.events.map((e) => e.kind),
+    [
+      'loop-state',
+      'phase-start',
+      'owner-session',
+      'loop-state',
+      'phase-complete',
+      'note',
+      'loop-state',
+    ],
+  )
+})
+
+// AIDEV-NOTE: PMR-VE27 ISC-15 — PMR-2H3R composition: a stale pre-prompt
+// settle (the already-open turn's settle after the feedback prompt was
+// injected) is consumed by isPrePromptSettle BEFORE the close-out gate, so
+// it neither halts on the unmerged branch nor advances. Only the genuine
+// post-prompt settle reaches the gate — and with the landing proven it
+// advances through the unchanged done path.
+test('PMR-VE27 ISC-15: a stale pre-prompt settle never consumes the close-out gate (PMR-2H3R composition)', async () => {
+  const h = makeHarness(DONE_LABELS)
+  h.landed = true // the entry guard needs the proof to even arm the phase
+  let turnGeneration = 1
+  h.deps.getTurnGeneration = () => turnGeneration
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startFeedback('personal'))
+  assert.equal(h.sent.length, 1)
+
+  // The already-open turn settles — stale. If the gate (or the advance) ran
+  // on it, the run would tear down done right here; the assertions below
+  // prove it neither halted nor advanced.
+  await loop.onSettled()
+  assert.equal(loop.isActive(), true)
+  assert.equal(h.notes.length, 0, 'the stale settle must not halt')
+  assert.equal(
+    h.events.filter((e) => e.kind === 'phase-complete').length,
+    0,
+    'the stale settle must not advance',
+  )
+
+  // The genuine post-prompt settle: gate passes, done, unchanged teardown.
+  turnGeneration += 1
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.equal(
+    h.notifications.some((n) => n.message.includes('all phases complete')),
+    true,
+  )
+})
+
+// AIDEV-NOTE: PMR-VE27 — advance + settle composition: a merged branch
+// advances validate → feedback (entry guard passes), but if the branch is
+// no longer merged by the time the feedback phase settles, the settle's
+// close-out re-verification halts — labels proved entry, evidence proves
+// completion.
+test('PMR-VE27: a feedback settle after a merged advance halts when the branch is unmerged again', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.landed = true // the validate landing gate needs the proof to advance
+  h.deps.journalV2 = (event) => {
+    h.events.push(event)
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled() // landing proven -> advances toward feedback
+  assert.equal(h.sent.length, 2)
+  assert.match(h.sent[1], /Feedback phase/)
+
+  // The branch is no longer merged (main was reset / the branch rewritten
+  // after the landing proof) — the feedback settle's close-out
+  // re-verification must now halt.
+  h.landed = false
+  h.labels = ['planned', 'active', 'review-passed', 'done']
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.equal(h.sent.length, 2, 'no advance past feedback')
+  assert.match(h.notes[0].text, /close-out check failed/)
+  assert.ok(
+    h.events.some(
+      (e) =>
+        e.kind === 'state-change' &&
+        e.state === 'halted' &&
+        e.reason === 'closeout_check_failed',
+    ),
+  )
 })
