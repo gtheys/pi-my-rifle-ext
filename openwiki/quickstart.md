@@ -23,6 +23,8 @@ section for the `pi install` commands.
 
 ## Local dev setup
 
+For the full one-command distro bootstrap (including pi packages and settings), run `./install.sh`.
+
 ```bash
 mise install     # pin bun via mise.toml
 mise run setup   # bun install + lefthook hooks
