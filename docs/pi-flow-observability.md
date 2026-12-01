@@ -772,7 +772,7 @@ firing during the rebuild).
 | `piflow-waiting-on-human` | `time() - pi_flow_state_start_seconds{state="waiting_human"} > 14400` | warning — summary keeps the expected-action hints (spec gate: `/flow answer <ref> approve\|reject`; code review: answer the in-session code_review ask, pass/fail) |
 | `piflow-run-halted` | `pi_flow_state{state="halted",reason!=""} == 1` | critical — the reason rides the alert labels (`{{ $labels.reason }}`) |
 | `piflow-retry-budget` | `(pi_flow_blocker_retries >= 2) or (pi_flow_retry_attempts >= 2)` | warning — **query unchanged** (kept metrics); annotations point at the rebuilt board |
-| `piflow-worktree-leak` | `increase(pi_flow_worktree_sweep_total{outcome=~"deferred\|kept-all"}[1h]) > 0` | warning — **query unchanged** (kept metric) |
+| `piflow-worktree-leak` | `increase(pi_flow_worktree_sweep_total{outcome=~"deferred"}[1h]) > 0` | warning — kept-all arm dropped (outcome retired in PMR-V31Z 3.2; swept in PMR-65HK) |
 
 **No rule change was needed for `human_ask_pending` (PMR-0NRH)** — neither v2 rule enumerates reason values:
 `piflow-waiting-on-human` filters on `state="waiting_human"` alone and `piflow-run-halted` on
