@@ -528,3 +528,58 @@ export function checkAgentsSymlink(env: DoctorEnv): CheckResult[] {
     ),
   ]
 }
+
+// AIDEV-NOTE: mirrors scripts/pi-lock.mjs checkMode's report lines —
+// `pi-lock: <subject>: <verdict>` where subject is a lock package source or
+// `pi`/`bun`, and verdict is one of "up to date", "update available
+// (… → …)", "unknown (lookup failed)" (scripts/pi-lock.mjs:523-524,721-724).
+// Deliberately a targeted regex, not a fuller parser — same approach as the
+// lock-verify FAIL-line parsing above.
+const DRIFT_LINE_RE = /^pi-lock: (.+?): (.+)$/
+const DRIFT_UP_TO_DATE = 'up to date'
+
+// AIDEV-NOTE: drift is advisory by design — this check must NEVER emit a
+// fail row or change the doctor's exitCode (hard lock breakage already
+// surfaces via checkLockVerify; warns never flip the exit code per
+// engine.ts). Skipped entirely (zero rows) when env.runDrift is false.
+// Otherwise: one aggregate row over scripts/pi-lock.mjs check's stdout —
+// every verdict other than "up to date" becomes a warn contributor named
+// "<subject>: <verdict>" in report order; a non-zero exit (malformed lock /
+// bun-pin internal inconsistency) or a spawn error is itself a warn row
+// carrying the stderr tail / error message.
+export function checkDrift(env: DoctorEnv): CheckResult[] {
+  if (env.runDrift === false) {
+    return []
+  }
+  const script = join(env.repoRoot, 'scripts', 'pi-lock.mjs')
+  const proc = env.spawn('node', [script, 'check'])
+  if (proc.error !== undefined) {
+    return [
+      warnRow(
+        'drift',
+        `pi-lock check failed to run (${proc.error}) — upstream drift unknown`,
+      ),
+    ]
+  }
+  if (proc.status !== 0) {
+    return [
+      warnRow(
+        'drift',
+        `pi-lock check exited with status ${proc.status}${stderrSuffix(proc.stderr)}`,
+      ),
+    ]
+  }
+  const stale: string[] = []
+  for (const line of proc.stdout.split('\n')) {
+    const match = line.match(DRIFT_LINE_RE)
+    if (match === null) continue
+    const subject = match[1]
+    const verdict = match[2]
+    if (verdict === DRIFT_UP_TO_DATE) continue
+    stale.push(`${subject}: ${verdict}`)
+  }
+  if (stale.length > 0) {
+    return [warnRow('drift', stale.join('; '))]
+  }
+  return [passRow('drift', 'all packages and toolchain up to date')]
+}

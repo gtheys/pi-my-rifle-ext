@@ -128,7 +128,7 @@ function expectedHealthyTable(root: string): string {
 }
 
 describe('CHECKS registry', () => {
-  it('registers the six checks in the pinned order', () => {
+  it('registers the seven checks in the pinned order', () => {
     expect(CHECKS.map((check) => check.name)).toEqual([
       'checkPi',
       'checkBun',
@@ -136,6 +136,7 @@ describe('CHECKS registry', () => {
       'checkAgentsSymlink',
       'checkLockVerify',
       'checkBinaries',
+      'checkDrift',
     ])
   })
 })
@@ -231,6 +232,76 @@ describe('runDoctor', () => {
         return { ...env, pathDirs: [] }
       },
     )
+  })
+
+  // AIDEV-NOTE: the healthy fixture itself runs runDrift: false, so these
+  // specs wrap healthyEnv with an arg-aware spawn — node 'check' (drift) is
+  // answered separately from node 'verify' (lock-verify).
+  function driftEnv(env: DoctorEnv, checkResult: SpawnResult): DoctorEnv {
+    return {
+      ...env,
+      runDrift: true,
+      spawn: (file, args) => {
+        if (file === 'node' && args[1] === 'check') {
+          return checkResult
+        }
+        return env.spawn(file, args)
+      },
+    }
+  }
+
+  it('appends the drift pass row last with exitCode 0 on an up-to-date report', async () => {
+    const driftOk = [
+      'pi-lock: npm:pi-intercom: up to date',
+      'pi-lock: pi: up to date',
+      'pi-lock: bun: up to date',
+      '',
+    ].join('\n')
+    await withHealthyEnv((env) => {
+      const report = runDoctor(driftEnv(env, okRun(driftOk)))
+      expect(report.results.map((row) => row.id)).toEqual([
+        'pi',
+        'bun',
+        'settings.json',
+        'AGENTS.md',
+        'rifle.lock.json',
+        'binaries',
+        'drift',
+      ])
+      expect(report.results.at(-1)?.status).toBe('pass')
+      expect(report.passed).toBe(7)
+      expect(report.warnings).toBe(0)
+      expect(report.failures).toBe(0)
+      expect(report.exitCode).toBe(0)
+      expect(renderTable(report)).toContain(
+        `7 checks: 7 passed, 0 warnings, 0 failures`,
+      )
+    })
+  })
+
+  it('keeps exitCode 0 when drift only warns (drift is advisory)', async () => {
+    const driftWarn = [
+      'pi-lock: npm:pi-intercom: up to date',
+      'pi-lock: npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
+      'pi-lock: pi: up to date',
+      'pi-lock: bun: up to date',
+      '',
+    ].join('\n')
+    await withHealthyEnv((env) => {
+      const report = runDoctor(driftEnv(env, okRun(driftWarn)))
+      expect(report.exitCode).toBe(0)
+      expect(report.warnings).toBe(1)
+      expect(report.failures).toBe(0)
+      const warnRows = report.results.filter((row) => row.status === 'warn')
+      expect(warnRows).toHaveLength(1)
+      expect(warnRows[0]?.id).toBe('drift')
+      expect(warnRows[0]?.detail).toContain(
+        'npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
+      )
+      expect(renderTable(report)).toContain(
+        `7 checks: 6 passed, 1 warning, 0 failures`,
+      )
+    })
   })
 })
 
