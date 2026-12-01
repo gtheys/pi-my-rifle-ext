@@ -763,7 +763,7 @@
                               "code_review_pending": {
                                 "color": "purple",
                                 "index": 1,
-                                "text": "/flow answer {ref} pass|fail"
+                                "text": "answer the code_review ask (pass/fail in this session)"
                               },
                               "escalation": {
                                 "color": "red",
@@ -1299,11 +1299,6 @@
                                 "color": "orange",
                                 "index": 7,
                                 "text": "label reset failed"
-                              },
-                              "landing_check_failed": {
-                                "color": "red",
-                                "index": 8,
-                                "text": "landing check failed"
                               },
                               "prompt_send_failed": {
                                 "color": "red",
@@ -1885,11 +1880,6 @@
                                 "color": "orange",
                                 "index": 12,
                                 "text": "label reset failed"
-                              },
-                              "landing_check_failed": {
-                                "color": "red",
-                                "index": 13,
-                                "text": "landing check failed"
                               },
                               "prompt_send_failed": {
                                 "color": "red",

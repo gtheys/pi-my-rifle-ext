@@ -12,7 +12,7 @@ Prose lives in the sibling docs. This page is the picture layer.
 | --- | --- |
 | [`piv-flow.md`](piv-flow.md) | Canonical reference: commands, loop, escalation, cost, telemetry |
 | [`piv-flow-work.md`](piv-flow-work.md) | Work-mode detail (Jira, cluster, PR) |
-| [`piv-flow-personal.md`](piv-flow-personal.md) | Personal-mode detail (aven, worktree, local merge) |
+| [`piv-flow-personal.md`](piv-flow-personal.md) | Personal-mode detail (aven, worktree, PR delivery) |
 | this page | Mode split, diagrams, "who acts" tables |
 
 Verified 2026-11-22 against `packages/pi-flow`. Every claim has a `file:line`.
@@ -29,8 +29,8 @@ flowchart TD
     B --> C{"toplevel under any<br/>workRoots prefix?"}
     C -- "yes" --> D["mode = work"]
     C -- "no" --> E["mode = personal"]
-    D --> F["MODE_PROFILE.work<br/>landingRoute pr<br/>root LLM_NOTES_ROOT<br/>Jira refs allowed"]
-    E --> G["MODE_PROFILE.personal<br/>landingRoute merge-main<br/>root PERSONAL_FEATURES<br/>Jira refs refused"]
+    D --> F["MODE_PROFILE.work<br/>root LLM_NOTES_ROOT<br/>Jira refs allowed"]
+    E --> G["MODE_PROFILE.personal<br/>root PERSONAL_FEATURES<br/>Jira refs refused"]
     F --> H["PI_FLOW_MODE stamped<br/>for workers and spans"]
     G --> H
 ```
@@ -46,18 +46,20 @@ flowchart TD
 
 ## 2. The mode table (the single source of truth)
 
-`mode-profile.ts:43-60`. Every mode-keyed **value** lives here. Prose stays in the prompt modules.
+`mode-profile.ts:41-57`. Every mode-keyed **value** lives here. Prose stays in the prompt modules.
 
 | Field | work | personal | Where it is used |
 | --- | --- | --- | --- |
-| `landingRoute` | `pr` | `merge-main` | `validate/prompt.ts:117` |
 | `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | `tools/deviation.ts:190`, `validate/prompt.ts:60`, `review/review.ts:386`, `shared/stable-range.ts` |
 | `artifactRootEnv` | `LLM_NOTES_ROOT` | `PERSONAL_FEATURES` | `brainstorm/paths.ts:26` |
 | `acceptsJiraRefs` | `true` | `false` | `index.ts:1495`, `brainstorm/refs.ts:37` |
 | `branchRule` | `jira_create_branch` | `ref-prefixed-slug` | `worktree/branch.ts:184` |
 | `phases` | plan, implement, validate, feedback | plan, implement, validate, feedback | `flow/orchestrate.ts:34` |
 
-Both modes run all four phases. Personal `feedback` is a wrap-up phase (PMR-81SX), not a skip.
+Both modes run all four phases. Personal `feedback` delivers the PR and
+then wraps up (PMR-81SX; delivery is PMR-V31Z). The `landingRoute` row left
+the table in PMR-V31Z 1.1 — both modes land through a GitHub PR; only the
+owning phase differs (work: validate; personal: feedback).
 
 Mode-keyed decisions that are **not** in the table (they are prose or branch code):
 
@@ -66,9 +68,9 @@ Mode-keyed decisions that are **not** in the table (they are prose or branch cod
 | `flow/loop.ts:246-252` | `--yolo` is refused in work mode |
 | `plan/prompt.ts:69,82-83` | work delegates the whole skill; personal adds the size check and the oneshot escape |
 | `implement/prompt.ts:45-53` | branch derivation + commit-subject ref rule |
-| `validate/prompt.ts:135,236,255,417` | landing text, review gate, personal code-review gate |
+| `validate/prompt.ts:114,220,436-518` | review gate + deviation gate appended to both modes; the work branch keeps its landing step (flow_land → push → PR), the personal branch ends at the deviation gate and names flow_land nowhere (PMR-V31Z 1.2 deleted the personal code-review gate) |
 | `validate/review-gate.ts:124` | work-mode review gate |
-| `feedback/prompt.ts:208-216` | work PR gate vs personal wrap-up |
+| `feedback/prompt.ts:43,95,174-181` | work PR gate vs personal PR-delivery + wrap-up (`personalPrDeliverySection`, ONE section for yolo and non-yolo) |
 | `index.ts:1608` | work-only read of the epic `jira-ref` metadata |
 | `worktree/index.ts:168-175` | flow ref injected into the personal branch name |
 | `flow/cost.ts:704` | `/mode/work` cost routing |
@@ -187,7 +189,7 @@ stateDiagram-v2
 | plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt · personal oneshot: exempt |
 | implement | `active` | `flow_phase_complete(phase=implement)` | all subtask work green and committed; retry budget 3 not exhausted |
 | validate | `review-passed` | `flow_phase_complete(phase=validate)` | mode gate chain (section 5 and 6) |
-| feedback | `done` | `flow_phase_complete(phase=feedback)` | every finding fixed or ticketed (work) · outcome summary exists (personal) · PLUS close-out evidence, machine-verified (PMR-VE27): work/personal-yolo — journaled `gh-pr-create` effect; personal ordinary — branch merged into the branch the main checkout has checked out |
+| feedback | `done` | `flow_phase_complete(phase=feedback)` | every finding fixed or ticketed (work) · PR delivered + outcome summary exists (personal) |
 
 Rules that hold in both modes:
 
@@ -235,7 +237,7 @@ sequenceDiagram
     Agent->>Jira: evidence comment via acli (completion rule)
     Agent->>Agent: review tool -> blockers_count, deviation gate
     Agent->>Flow: flow_phase_complete validate -> label review-passed
-    Agent->>Flow: flow_land route=pr (runs the land test suite)
+    Agent->>Flow: flow_land ref (route-free — runs the land test suite)
     Flow->>Agent: authorized: git push + gh pr create
     Agent->>GH: push branch, gh pr create
     Agent->>Jira: comment with the PR URL
@@ -261,7 +263,7 @@ sequenceDiagram
 | validate 6 | Jira evidence comment | agent via acli — the phase is not complete until it lands | `:480-486` |
 | validate 7 | review blockers `blockers_count == 0` | reviewer subagent; **you** if it fails twice | `buildReviewGateSection` (`validate/prompt.ts:100`) |
 | validate 8 | spec deviation `deviations_count == 0` | reviewer subagent; **you** accept or fix | `buildDeviationGateSection` (`validate/prompt.ts:230`) |
-| validate 9 | `flow_land(route=pr)` green suite | automatic | `tools/land.ts:866,897` |
+| validate 9 | `flow_land` green suite (route-free since PMR-V31Z) + declared push/PR effects | automatic | `tools/land.ts` (`landDecision` + `declarePushEffects`) |
 | feedback | every Sonar + GitHub finding fixed or ticketed | agent, **you** decide scope | `feedback/prompt.ts:30-68` |
 
 Scripts dir rule: `<workRoots[0]>/sh-devctl/scripts` (`validate/paths.ts:14-20`). No `workRoots` = a loud config error, never a guess.
@@ -293,7 +295,7 @@ sequenceDiagram
     participant Agent
     participant Aven
     participant WT as git worktree
-    participant Main as main checkout
+    participant GH as GitHub
 
     You->>Flow: /flow PMR-AB12
     Flow->>Agent: inject plan prompt (personal branch)
@@ -323,22 +325,19 @@ sequenceDiagram
     Agent->>You: composed human test steps (pass or fail)
     Agent->>Agent: review tool -> blockers_count (base = recorded flowbasesha, integrity-checked)
     Agent->>Agent: deviation gate (spec = plan.md, or the description for oneshot)
-    Agent->>You: code_review tool opens tuicr -> pass or fail
-    You->>Agent: pass
     Agent->>Flow: flow_phase_complete validate -> label review-passed
-    Agent->>Flow: flow_land route=merge-main (human gate + land test suite)
-    opt main advanced after the pass
-        Flow->>WT: automatic integration: declared rebase onto main
-        Flow->>Flow: suite at the integrated HEAD, lineage receipt
-    end
-    Flow->>Agent: pinned command: git -C main-repo merge --ff-only branch
-    Agent->>Main: run the pinned command, alone, never a push
-    Flow->>Agent: inject feedback prompt (wrap-up)
-    Agent->>Main: verify ancestry: merge-base --is-ancestor branch main
+    Note over Flow,WT: validate lands NOTHING — no flow_land, no push
+    Flow->>Agent: inject feedback prompt (PR delivery + wrap-up)
+    Agent->>Flow: flow_land ref (final integrity gate: label + blockers + land suite)
+    Flow->>WT: authorized: ONE git push + ONE gh pr create
+    Agent->>GH: push branch, gh pr create (TL;DR body per PERSONAL_PR_BODY_SPEC)
+    Agent->>GH: gh pr view verifies the URL
+    Agent->>Aven: prUrl note + flow_submit deliver-pr prMerged=false
     Agent->>Aven: outcome summary note, review-feedback tickets
     Agent->>Aven: status done
     Agent->>Flow: flow_phase_complete feedback -> label done
-    Flow->>WT: cleanup worktree (automatic, plus a merged-worktree sweep)
+    Flow->>WT: cleanup worktree (automatic) — branch kept while the PR is open
+    Note over GH: you merge the PR on GitHub; then the branch is removed too
 ```
 
 ### 6.1 Personal-mode gates per phase
@@ -353,11 +352,12 @@ sequenceDiagram
 | validate 1 | human runs the composed test steps | **you** | `validate/personal.ts:39-67`, `validate/prompt.ts:434-452` |
 | validate 2 | review blockers `== 0` | reviewer subagent | `buildReviewGateSection('personal')` |
 | validate 3 | deviations `== 0` | reviewer subagent; **you** accept or fix | `buildDeviationGateSection('personal')` |
-| validate 4 | human code review (tuicr) | **you** — hard gate | `buildPersonalCodeReviewGate` (`validate/prompt.ts:217`), `tools/code-review.ts` |
-| validate 5 | `flow_land(merge-main)` green suite + a human pass tied to the exact HEAD (+ automatic integration when main advanced) | automatic checks | `tools/land.ts:826` |
-| feedback | merge ancestry verified before the outcome summary | agent | `feedback/prompt.ts:74-202` |
+| validate 4 | phase completes at the gates — no landing, no `flow_land` call | automatic | `buildValidatePrompt` (`validate/prompt.ts:436`) personal branch |
+| feedback 1 | PR delivery: `flow_land` final integrity gate (review-passed + blockers + land suite), then ONE push + ONE `gh pr create` | automatic after the gate; **you** merge the PR on GitHub | `personalPrDeliverySection` (`feedback/prompt.ts:95`), `tools/land.ts` |
+| feedback 2 | outcome summary note exists before `done`; `review-feedback` tickets | agent; **you** if a section is empty | `feedback/triage.ts` (`canClose`, `outcomeSummary`) |
+| cleanup | worktree removed at done; branch kept while the PR is open, deleted once it merges | automatic | `decideAutoBranchDelete` (`worktree/remove-guards.ts:55`) over `ghPrState` (`worktree/index.ts:550`) |
 
-Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: personal never pushes, so upstream lags local main (`validate/prompt.ts:52-73`, `shared/stable-range.ts`, `MODE_PROFILE.baseResolution: recorded-sha-integrity`).
+Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: upstream can drift independently of the recorded base (`validate/prompt.ts:52-73`, `shared/stable-range.ts`, `MODE_PROFILE.baseResolution: recorded-sha-integrity`).
 
 ### 6.2 Personal mode: what you run
 
@@ -367,11 +367,15 @@ Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<bran
 | confirm the route | plan | oneshot vs plan |
 | `/flow answer <ref> approve` then `/flow <ref>` | plan pause | approve, then restart (see PMR-DMHH) |
 | the test steps, then pass/fail | validate 1 | you are the test environment |
-| review in tuicr, then pass/fail | validate 4 | final human look |
-| `/flow answer <ref> pass` | validate 4, cross-session | durable pass when the pane is not available — head-pinned at answer time while the flow worktree is bound |
 | `/flow <ref>` again | after any halt or route-back | resume at the first missing label |
+| merge the PR on GitHub | after feedback | the open PR is the end state — merging is manual |
 
-You never merge by hand. If main advanced after your review pass, `flow_land` integrates the branch onto current main automatically — a declared rebase in the flow worktree, the suite re-run at the integrated head, a lineage receipt — no manual rebase, no re-review; a conflict pause is resolved in the flow worktree (`git add`, `git rebase --continue`) and `flow_land` re-called. The agent then runs the pinned `git -C <main> merge --ff-only <branch>`. If that fails, it stops and asks you (no force, no rebase).
+You never merge locally. Feedback delivers the PR (`flow_land` → one push →
+one `gh pr create`), the run ends with the PR open and the worktree removed —
+the branch is kept until you merge it on GitHub
+(`decideAutoBranchDelete`, `worktree/remove-guards.ts:55`). If `flow_land`
+refuses (missing label, red suite), feedback stops with a `reviewed-at`
+note and the loop routes back to implement.
 
 ---
 
@@ -389,13 +393,13 @@ You never merge by hand. If main advanced after your review pass, `flow_land` in
 | Commit message | conventional, Jira link | `type(scope): [REF] subject` |
 | Validate evidence | minikube, scripts, devctl deploy, manual checks, Jira comment | human runs composed steps |
 | Diff base | recorded `flowbasesha` (`baseResolution: recorded-sha`) | recorded `flowbasesha` + merge-base integrity check, never upstream (`baseResolution: recorded-sha-integrity`) |
-| Review gate | review tool + deviation gate | review tool + deviation gate + **tuicr human gate** |
-| Land | `flow_land(route=pr)` → authorized `git push` + `gh pr create` | `flow_land(route=merge-main)` → pinned local `merge --ff-only` |
-| Push | yes, one push | **never** |
-| PR | yes, plus a Jira comment with the URL | no PR, no Jira |
-| Feedback | Sonar + PR threads → fix or new task | outcome summary, review-feedback tickets, `done` |
-| End state | open PR, you merge it | main advanced locally, worktree cleaned |
-| `--yolo` | refused | allowed; skips approval, human-test, and code-review gates |
+| Review gate | review tool + deviation gate, then `flow_land` lands | review tool + deviation gate — phase ends, lands nothing |
+| Land | validate's landing step: `flow_land` → authorized `git push` + `gh pr create` | feedback's delivery section: `flow_land` → authorized `git push` + `gh pr create` |
+| Push | yes, one push | yes, one push (PMR-V31Z; only in feedback, only after `flow_land`) |
+| PR | yes, plus a Jira comment with the URL | yes, TL;DR body per `PERSONAL_PR_BODY_SPEC` — no Jira |
+| Feedback | Sonar + PR threads → fix or new task | deliver the PR, then outcome summary, review-feedback tickets, `done` |
+| End state | open PR, you merge it | open PR, you merge it; worktree already removed, branch kept until the merge |
+| `--yolo` | refused | allowed; skips approval and human-test gates; same PR delivery in feedback |
 | Telemetry ticket link | `jiraBaseUrl` on spans | aven ref only |
 
 ---
@@ -410,18 +414,16 @@ flowchart LR
         A3["retry budget enforcement"]
         A4["land test suite inside flow_land"]
         A5["label writes via flow_phase_complete"]
-        A6["worktree cleanup at done"]
+        A6["worktree cleanup at done — branch kept while the PR is open"]
         A7["effect journal declare-before-authorize"]
     end
     subgraph Human
-        H1["/flow answer approve or reject (spec gate)"]
-        H2["/flow answer pass or fail (review gate)"]
-        H3["size-check route confirm (personal)"]
-        H4["validate manual test answers"]
-        H5["deviation accept or fix"]
-        H6["tuicr pass or fail (personal)"]
-        H7["escalation: after 3 failed attempts"]
-        H8["merge the PR (work mode)"]
+        H1["/flow answer approve or reject (spec gate — the only answer kind)"]
+        H2["size-check route confirm (personal)"]
+        H3["validate manual test answers"]
+        H4["deviation accept or fix"]
+        H5["escalation: after 3 failed attempts"]
+        H6["merge the PR on GitHub (both modes)"]
     end
 ```
 
@@ -443,16 +445,17 @@ flowchart TD
     B -- personal --> D["yolo journaled from your CLI call<br/>not agent-writable, run-state.ts:342-346"]
     D --> E["plan: no ask, verdict journaled,<br/>spec_approve without receipt, same turn"]
     E --> F["implement: normal, worktree"]
-    F --> G["validate: run_tests tool instead of you,<br/>no tuicr gate, deviations over 0 still route back"]
-    G --> H["feedback: lands FIRST via route=pr<br/>one push, one gh pr create"]
+    F --> G["validate: run_tests tool instead of you,<br/>gates run, deviations over 0 still route back,<br/>phase completes without landing"]
+    G --> H["feedback: same ONE delivery section —<br/>flow_land, one push, one gh pr create"]
     H --> I["PR is the end state.<br/>Merge stays manual."]
 ```
 
 - `isYoloRun(ref)` reads the journaled projection. Absent or unreadable = not yolo (fail-closed, `run-state.ts:1040`).
-- Yolo personal mode lands through a **PR**, not the local merge: the feedback
-  prompt owns the whole landing sequence (`feedback/prompt.ts:129-158`,
-  `yoloPersonalFeedbackSection` at `:137`, routed at `:210`). That is the one
-  place personal mode pushes. It never merges — the open PR is the end state.
+- Yolo personal mode delivers through the SAME PR section as non-yolo: PMR-V31Z converged
+  `personalSection` + `yoloPersonalFeedbackSection` into ONE `personalPrDeliverySection`
+  (`feedback/prompt.ts:95`, picked by `buildFeedbackPrompt` at `:174-181`). The yolo copy keeps
+  its autonomy prefix; the delivery steps — `flow_land`, one push, one PR, verify, journal,
+  wrap-up — are identical. The open PR is the end state.
 
 ---
 
@@ -463,8 +466,7 @@ flowchart TD
 | `/flow <ref>` | both | run the remaining phases (loop, `index.ts:1291`) |
 | `/flow` | both | open the gate picker for all open gates |
 | `/flow --yolo` | personal | same, without confirmation gates |
-| `/flow answer <ref> approve\|reject` | both | spec-gate receipt (`flow/answer.ts:19-30`) |
-| `/flow answer <ref> pass\|fail` | both | review-gate record |
+| `/flow answer <ref> approve\|reject` | both | spec-gate receipt (`flow/answer.ts:19-30`) — the only answer kind; the review pass/fail answers are gone (PMR-V31Z 7.1) |
 | `/flow dashboard` | both | pin the flow dashboard |
 | `/plan`, `/implement`, `/validate`, `/feedback` | both | one phase only; no loop armed (`flow/phase-command.ts:189-270`) |
 | `/brainstorm <topic>` | both | explore, then a confirm-gated ticket (Jira in work, aven in personal) |
@@ -486,7 +488,7 @@ Prefixes force ref kind when a name is ambiguous: `aven:PMR-AB12`, `jira:DP-71` 
 | `aven show --json` shows no metadata | aven 0.1.39 omits it — pi-flow parses the `--full` heredoc blocks instead | always use `aven show <ref> --full` |
 | deviation gate refuses with "cannot resolve the flow worktree" | the bound worktree moved, or you run it from the session checkout | re-bind by `/flow <ref>`; never retry with a hand-written diff |
 | config change has no effect | a closer layer pins the same key | whole-key replacement: check `pi-flow/config.json` in the worktree, then the main checkout, then global |
-| `git push` is blocked in a personal flow | correct: `route=merge-main` never authorizes a push | run the pinned merge command that `flow_land` returns |
+| `git push` is blocked in a personal flow | correct while the run is active: only `flow_land` authorizes the one delivery push | let feedback run: `flow_land` ok → the agent pushes and opens the PR; merging is then yours on GitHub |
 | flow will not advance after approval | the loop is paused, not dead-waiting | re-run `/flow <ref>` |
 
 ---

@@ -12,7 +12,8 @@ Everything here is read from the source of truth:
 `plan/split-gate.ts`, `implement/prompt.ts`, `implement/routing.ts`, `implement/retry.ts`,
 `validate/personal.ts`, `validate/review-gate.ts`, `validate/prompt.ts`,
 `feedback/prompt.ts`, `feedback/triage.ts`, `run-state.ts`, `gates.ts`,
-`work-mode.ts`, and the tool wiring in `index.ts`.
+`work-mode.ts`, `tools/land.ts`, `tools/code-review.ts`,
+`worktree/remove-guards.ts`, and the tool wiring in `index.ts`.
 
 For the side-by-side view of both modes (mode split, settings precedence,
 sequence diagrams, "who acts" tables), see
@@ -43,8 +44,8 @@ What personal mode changes, in one table:
 | Ticket tracker | Jira (acli) + local aven epic | aven only |
 | Plan phase | `feature-plan-aven` skill | pi-flow's own size-check + split-confirm flow |
 | Validate environment | minikube cluster gate | **you are the test environment** |
-| Landing | PR via gh | **local `merge --ff-only` into main — never a push** (standing no-PR rule, PMR-HYZA) |
-| Feedback | /sonarqube + /pr-quality triage over the PR | own wrap-up phase (PMR-81SX): outcome summary note, `review-feedback` tickets, `done` — after the merge, close-out evidence-gated (§5.5) |
+| Landing | PR via gh, delivered in validate (`flow_land` → push → PR) | **PR via gh too** (PMR-V31Z): validate ends at the gates and lands nothing — feedback delivers the PR |
+| Feedback | /sonarqube + /pr-quality triage over the existing PR | delivers the PR first, then the PMR-81SX wrap-up: outcome summary note, `review-feedback` tickets, `done` |
 
 ---
 
@@ -58,13 +59,13 @@ arbitrary.
 | --- | --- |
 | **Aven labels ARE the run state** (`flow/orchestrate.ts`) | The first phase whose completion label is missing is the phase to run. One rule gives you resume (kill the flow mid-phase → label absent → the same phase re-runs) and no-duplicate-work (label present → phase skipped). No separate state machine to corrupt. |
 | **The extension sequences phases, never the model** (`flow/loop.ts`) | An agent cannot invoke slash commands. The old "driver agent that runs /plan like a human" prompt just made the agent wander. Now extension code injects one phase prompt at a time and advances on the `agent_settled` event when the label has landed. |
-| **Lifecycle labels are tool-gated** (`flow/label-gate.ts`, `index.ts`) | `aven edit <ref> --label planned` from the agent's bash is intercepted and blocked (including behind aven global options, `aven --workspace X edit …`). Only `flow_phase_complete` can write `planned/active/review-passed/done`; it re-checks phase order first, and the `done` write additionally re-verifies mode-appropriate close-out evidence (`flow/lifecycle-policy.ts`, PMR-VE27). An out-of-order label is structurally impossible; a `done` without evidence is refused at the tool, the settle, and `/flow` re-entry (labels are claims — consumers reconcile). |
+| **Lifecycle labels are tool-gated** (`flow/label-gate.ts`, `index.ts`) | `aven edit <ref> --label planned` from the agent's bash is intercepted and blocked. Only `flow_phase_complete` can write `planned/active/review-passed/done`, and it re-checks phase order first. An out-of-order or premature label is structurally impossible. |
 | **Landing is gated** (`flow/land-gate.ts`, `index.ts`) | While a flow run is active, `git push` / `gh pr create` in bash are blocked until `flow_land` verifies the `review-passed` label (and cross-checks the review artifact's `blockers_count`). Broken code cannot auto-land. |
 | **Retry budget 3 is tool-owned** (`implement/retry.ts`, `index.ts`) | The agent reports every test attempt to `flow_run_attempt`; the tool decides retry vs escalate. Counting attempts "in its head" is how agents burn 10 retries at 3am. |
 | **Every decomposition waits for your "Confirm"** (`brainstorm/prompt.ts`, `plan/split-gate.ts`) | A pure function returns a plan object only when `confirmed === true`. Creating a ticket or splitting a ticket into an epic tree without your explicit answer is impossible by construction. |
 | **The human is the test environment** (`validate/personal.ts`) | No cluster exists for personal repos. Test steps are composed from the plan and brainstorm artifacts (found via the ticket's `research-path` metadata when present; its absence is normal) — and if those sections are all empty, the agent must STOP rather than invent generic filler steps. |
 | **Fail closed everywhere** | Aven unreadable → abort, never "start from scratch by accident". Malformed `blockers_count` → error, never treated as 0. Unknown severity in feedback → new task, never a silent fix. |
-| **Land by local merge, never a push** (`mode-profile.ts:52-59`, `tools/land.ts:169,187-190`) | Own repos, standing no-PR rule. `flow_land(route=merge-main)` returns ONE pinned command — `git -C <main checkout> merge --ff-only <branch>` — and the agent runs it verbatim. `git push` stays blocked for the whole flow; a compound command is refused (PMR-HYZA). |
+| **Landing is a GitHub PR in both modes** (`tools/land.ts`, `feedback/prompt.ts`) | PMR-V31Z removed the personal local-merge route: `flow_land` re-checks the `review-passed` label (+ the review artifact's `blockers_count`), runs the land suite, declares `git-push` + `gh-pr-create`, and authorizes exactly ONE `git push` + ONE `gh pr create`. Work mode lands in validate; personal validate lands nothing — feedback owns delivery. Merging the PR stays manual on GitHub; while the PR is open, `done` removes the worktree but keeps the branch (`worktree/remove-guards.ts:55`). |
 | **Notes are the durable evidence record** | Every gate answer, failure, halt, and outcome lands as an aven note on the ref, so any later session can reconstruct what happened. The journal (`~/.pi/agent/pi-flow/runs/`) additionally records the run projection for the Herdr viewer. |
 
 ---
@@ -73,8 +74,8 @@ arbitrary.
 
 `/flow` runs the PIV lifecycle — plan → implement → validate → feedback —
 on an existing ticket. Both modes run all four phases
-(`mode-profile.ts:36-53`); personal `feedback` is the post-merge wrap-up
-(PMR-81SX). Before the flow, the standalone `/brainstorm <topic>`
+(`mode-profile.ts:41-57`); personal `feedback` delivers the PR (PMR-V31Z)
+and then wraps up (PMR-81SX). Before the flow, the standalone `/brainstorm <topic>`
 command can turn a bare topic into a ticket: question loop (WAIT per
 question) → scouts → artifact in `notes/brainstorm/` → ticket-creation gate
 (WAIT — explicit Confirm). Its completion is the ticket itself; it lands no
@@ -111,24 +112,22 @@ flowchart TD
     rev -- "count = 0" --> dev["DEVIATION GATE<br/>deviation_review vs plan.md<br/>deviations_count"]
     dev -- "count &gt; 0" --> dva["WAIT — you accept or fix"]
     dva -- fix --> bl
-    dva -- accept --> crg
-    dev -- "count = 0" --> crg["CODE REVIEW GATE<br/>code_review opens tuicr<br/>WAIT — you pass or fail"]
-    crg -- fail --> bl2["tuicr findings note<br/>route back to /implement"]
+    dva -- accept --> lblV
+    dev -- "count = 0" --> lblV["label: review-passed<br/>(flow_phase_complete)<br/>validate lands NOTHING"]
+    lblV --> fbk["FEEDBACK phase — PR DELIVERY<br/>flow_land: final integrity gate<br/>review-passed + blockers_count<br/>+ the land suite"]
+    fbk -- refuse --> bl2["reviewed-at note<br/>route back to /implement"]
     bl2 --> impl
-    crg -- pass --> lblV["label: review-passed<br/>(flow_phase_complete)"]
-    lblV --> land["flow_land route=merge-main<br/>green suite + your head-pinned pass<br/>auto-integration when main advanced<br/>pins the exact merge command"]
-    land --> mrg["local ff-only merge<br/>git -C main-repo<br/>merge --ff-only branch<br/>NEVER a push"]
-    mrg --> summ["FEEDBACK phase wrap-up<br/>outcome summary note<br/>review-feedback tickets"]
-    summ --> done["status: done<br/>label: done<br/>(flow_phase_complete)<br/>worktree removed<br/>AUTO: flow complete"]
+    fbk -- ok --> pr1["ONE git push<br/>ONE gh pr create<br/>body per PERSONAL_PR_BODY_SPEC"]
+    pr1 --> pr2["gh pr view verifies the URL<br/>prUrl note<br/>flow_submit prMerged=false"]
+    pr2 --> summ["outcome summary note<br/>review-feedback tickets<br/>status: done"]
+    summ --> done["label: done<br/>(flow_phase_complete)<br/>worktree removed —<br/>branch kept until you merge<br/>AUTO: flow complete"]
 
     style split fill:#f9d71c
     style appr fill:#f9d71c
     style htest fill:#f9d71c
     style esc fill:#ff6b6b
     style start fill:#9ad3ff
-    style mrg fill:#c7f0bd
     style dev fill:#f9d71c
-    style crg fill:#f9d71c
     style done fill:#c7f0bd
 ```
 
@@ -167,11 +166,11 @@ Key mechanic: **blocking `ask_user_question` calls keep the run in flight**,
 so the loop never races a gate — `agent_settled` only fires after you have
 answered. Fire-and-forget scout subagents also settle the run mid-phase;
 the `hasInFlightSubagent` guard recognizes that as an async wait and keeps
-the loop armed instead of halting. Two advance exceptions (PMR-5THZ,
-PMR-VE27): personal validate→feedback additionally requires the landing
-gate's git ancestry proof (§5.5) — the `review-passed` label alone does not
-advance — and completing feedback re-verifies that evidence before the run
-can tear down (§5.5).
+the loop armed instead of halting. Advance is label-ordered in both modes:
+`review-passed` alone moves validate→feedback — PMR-V31Z removed the
+PMR-5THZ ancestry gate that used to hold this boundary, because validate no
+longer lands anything at it (the merge it guarded is gone; feedback owns
+the PR delivery now).
 
 ---
 
@@ -188,19 +187,19 @@ intercepted and blocked.
 | plan | `planned` | `flow_phase_complete(phase="plan")` — only AFTER spec approval |
 | implement | `active` | `flow_phase_complete(phase="implement")` |
 | validate | `review-passed` | `flow_phase_complete(phase="validate")` |
-| feedback | `done` | `flow_phase_complete(phase="feedback")` — close-out evidence-gated (PMR-VE27; see §5.5) |
+| feedback | `done` | `flow_phase_complete(phase="feedback")` |
 
 ```mermaid
 stateDiagram-v2
     [*] --> Plan
     Plan: plan — size check and YOUR route confirm
     Implement: implement — worktree, tests, commits
-    Validate: validate — YOUR human test, review gate, deviations, YOUR tuicr pass
-    Feedback: feedback — outcome summary, review-feedback tickets, close-out re-check
+    Validate: validate — YOUR human test, review blockers, deviations (no landing)
+    Feedback: feedback — PR delivery, then outcome summary and review-feedback tickets
     Plan --> Implement: planned lands (only after your approve receipt)
     Implement --> Validate: active lands
-    Validate --> Feedback: review-passed lands (after flow_land and the local ff-only merge)
-    Feedback --> [*]: done lands (close-out evidence re-verified)
+    Validate --> Feedback: review-passed lands (gates only — feedback delivers the PR)
+    Feedback --> [*]: done lands
     Plan --> Plan: no approve receipt — the loop pauses at plan
     Validate --> Implement: test fail, blockers or deviations — retry budget reset
 ```
@@ -358,11 +357,13 @@ oneshot: one implement→test→commit cycle.
 **Exit:** `flow_phase_complete(phase="implement")` → `active` label → AUTO
 to validate.
 
-### 5.4 Validate — you run the tests; /review decides landing
+### 5.4 Validate — you run the tests; the gates decide (nothing lands here)
 
-No cluster, no devctl, no acli in personal mode. Two stages:
+No cluster, no devctl, no acli in personal mode. Three gates, in order, and
+then the phase ends WITHOUT landing any code (PMR-V31Z): the loop advances
+to feedback, which owns the entire PR delivery (§5.5).
 
-**Stage 1 — human test.** The agent locates the plan and brainstorm
+**Gate 1 — human test.** The agent locates the plan and brainstorm
 artifacts (plan-path metadata, plus research-path metadata from the
 `/brainstorm` ticket gate when present — absence is normal and tolerated),
 composes numbered
@@ -371,24 +372,24 @@ STOP, the artifacts are missing; filler steps are never invented.
 
 **WAIT — pass/fail question.** Two options: "pass" and "fail".
 
-- pass → aven note `validated by human, <date>` → stage 2.
+- pass → aven note `validated by human, <date>` → gate 2.
 - fail → you give a short failure description → aven note → route back to
   `/implement` with the **retry budget reset** (a new fix cycle deserves a
   fresh budget).
 
-**Stage 2 — review blockers gate (both modes).** `/review` runs with a fresh-context
+**Gate 2 — review blockers (both modes).** `/review` runs with a fresh-context
 reviewer. The verdict must be written machine-readable: exactly one line
 `blockers_count: <N>` plus one `- blocker: <description>` per blocker.
 Parsing is strict and scoped to the verdict section — a missing, duplicated,
 or non-integer count is an ERROR (re-run /review), never a silent 0, because
-a silent 0 would auto-land broken code.
+the count gates the phase-completion label.
 
 - `blockers_count > 0` → each blocker becomes an aven note (with
-  `reviewed-at: <sha>`); route back to `/implement` (budget applies); do not
-  land.
+  `reviewed-at: <sha>`); route back to `/implement` (budget applies); the
+  phase does not complete.
 
-**Stage 3 — deviation gate** (`tools/deviation.ts`,
-`buildDeviationGateSection`, `validate/prompt.ts:276`). A fresh-context
+**Gate 3 — deviation gate** (`tools/deviation.ts`,
+`buildDeviationGateSection`, `validate/prompt.ts`). A fresh-context
 reviewer compares the **spec** against the diff. In personal mode the spec is
 `plan.md` from the ticket's `plan-path` metadata (read from
 `aven show <ref> --full` heredoc blocks — `--json` omits metadata on aven
@@ -398,118 +399,86 @@ resolves the diff itself through the shared stable-range resolver
 `flowbasesha`**, integrity-checked by `merge-base(HEAD, <flowbase>) ===
 flowbasesha` — main advancing alone never moves the range; an early rebase
 or base-merge, a missing or corrupt SHA all refuse fail-closed with
-recovery. Never the base's upstream ref, because personal never pushes and
-upstream lags local main (`validate/prompt.ts:52-73`,
-`tools/deviation.ts:180-190`).
+recovery. Never the base's upstream ref, which can drift independently of
+the recorded base (`validate/prompt.ts:52-73`, `tools/deviation.ts`).
 
 - A malformed artifact is a re-run, never "0 deviations".
 - `deviations_count > 0` → **WAIT**: you accept the deviation or route back
   to fix. Personal mode never auto-accepts.
-- `deviations_count == 0` (or you accepted) → stage 4.
+- `deviations_count == 0` (or you accepted) → done with the gates.
 
-**Stage 4 — human code-review gate** (`tools/code-review.ts`,
-`buildPersonalCodeReviewGate`, `validate/prompt.ts:217`). The
-`code_review` tool resolves the flow worktree and opens **tuicr** in a focused
-herdr pane on the stable range (`flowbasesha..HEAD`), then asks you
-pass/fail. This gate is personal-only: it is the
-substitute for PR review.
+**Exit:** `flow_phase_complete(phase="validate")` lands `review-passed` and
+the loop AUTO-advances to feedback — validate names `flow_land` nowhere
+(`validate/prompt.ts`). The gates are the whole phase: human test → review
+blockers → deviation gate.
 
-- **WAIT**: pass → the human-pass marker is recorded (in-session,
-  head-pinned to the exact reviewed HEAD), or the
-  durable `/flow answer <ref> pass` route when the pane is not available —
-  that answer is head-stamped at answer time while the flow worktree is
-  bound (an answer given while unbound is recorded but NOT head-pinned and
-  does not unlock landing).
-- fail → the tool records the tuicr findings as an aven note; you add a
-  `reviewed-at: <sha>` note; route back to `/implement` (budget applies).
-- If `ask_user_question` is unavailable the tool **refuses** — there is no
-  agent-attested pass. It directs you to `/flow answer <ref> pass|fail`.
+**Where the old human code-review gate went:** PMR-V31Z deleted the
+personal validate code-review gate (the `code_review`/tuicr pass that used
+to gate landing). The `code_review` tool itself survives as a **standalone
+ad-hoc human-review utility** (`tools/code-review.ts`, PMR-V31Z 7.2): it
+opens tuicr on the ref's worktree and records the verdict as an aven note —
+no receipt, no in-session marker, and no landing authority: no flow phase
+calls it and its verdict never gates a phase. `/flow answer` no longer
+records review answers either — it serves ONLY the spec gate
+(approve/reject, `flow/answer.ts`).
 
-**Landing** (after the pass): `flow_phase_complete(phase="validate")` lands
-`review-passed`, then `flow_land(ref, route=merge-main)` re-checks the label
-and requires a pass tied to the exact current HEAD — the head-checked
-in-session marker, a HEAD-pinned `code_review` receipt (tool-written or
-answer-stamped), or a suite-green integration lineage rooted at a passed
-HEAD (`resolveMergeMainHumanGate`, `tools/land.ts:826`). When main advanced
-after your pass, `flow_land` **integrates automatically**: a declared rebase
-of the flow branch in its bound worktree, the land suite re-run at the
-integrated HEAD, and a gate-blocking lineage receipt that carries your pass
-forward — no repeated full review. A conflicted rebase pauses with
-resolution steps (resolve, `git add`, `git rebase --continue`, re-call
-`flow_land`); integration is bounded at 3 cycles per call, and an exhausted
-budget refuses with the tested HEAD named and the recovery (re-call for a
-fresh budget). `flow_land` then returns the ONE pinned merge command. Run it
-alone. **Never a push** — `git push` stays blocked for the whole flow, and
-rebase start-forms are blocked too (`flow_land` owns the sanctioned
-rebase).
+### 5.5 Feedback — deliver the PR, then wrap up (its own phase, PMR-81SX; delivery reshaped by PMR-V31Z)
 
-**Exit:** `review-passed` label + the local merge → AUTO close-out (below).
+Personal feedback runs immediately after validate's gates land
+`review-passed` — the ordering is label-ordered code: PMR-V31Z removed the
+PMR-5THZ gate that used to hold this advance until a local-merge ancestry
+proof existed (the flow/loop-settle probe, its `landing_check_failed` halt,
+`flow/landing-guard.ts`, and the landing continuation are all gone — the
+settle site no longer probes git at all).
 
-**Landing evidence — what counts (PMR-5THZ):** a pre-authorization
-`flow_land` receipt — `status:"ok"`, a green land suite, `mergeAuthorized`
-— is NOT landing evidence: it authorizes the merge, it does not prove the
-merge happened. The only landing proof is `git merge-base --is-ancestor
-<branch> main` evaluated in the main checkout — exactly what the loop's
-landing gate probes before letting validate advance. Receipt contracts are
-unchanged: `flow_land` still returns the pinned merge command and the same
-receipt shape.
+**PR delivery — ONE section for yolo and non-yolo**
+(`personalPrDeliverySection`, `feedback/prompt.ts:95`). The phase owns the
+entire delivery sequence, in order:
 
-### 5.5 Feedback — the post-merge wrap-up (its own phase, PMR-81SX)
+1. **`flow_land(ref)` — the final integrity gate.** It re-checks the
+   `review-passed` label, cross-checks the review artifact's `blockers_count`
+   when supplied (`landDecision`, `flow/land-gate.ts`), runs the land test
+   suite, and declares the `git-push` + `gh-pr-create` effects
+   (`tools/land.ts` `declarePushEffects`) — on ok it authorizes exactly ONE
+   push and ONE PR for this flow. A refusal (missing label, red suite) →
+   aven note with the reason + `reviewed-at: <HEAD>` and STOP; the loop
+   routes back to `/implement`.
+2. **ONE `git push -u origin <flow branch>`** — the single push `flow_land`
+   authorized.
+3. **ONE `gh pr create` targeting main**, body per **`PERSONAL_PR_BODY_SPEC`**
+   (`feedback/prompt.ts:33`): a 2–3 line TL;DR up top (what the PR does and
+   why, plain words), then **What changed** / **Why** / **How to test**
+   sections — short sentences, bullets over paragraphs, **bold** key facts,
+   how-to-test listing the concrete commands and expected results.
+4. **Verify and journal**: `gh pr view --json url` on the branch (missing
+   URL or failure = step 3 failed — fix the cause, never open duplicate
+   PRs), the PR URL recorded as an aven note, then `flow_submit`
+   `step="deliver-pr"` carrying `prUrl=<verified URL>` and
+   **`prMerged=false`** — merging is manual on GitHub; the open PR is the
+   end state.
 
-Personal feedback runs AFTER validate merged the branch into main — and the
-ordering is CODE-enforced (PMR-5THZ), not prompt-ordered: the loop's
-landing gate at the validate settle (`flow/loop-settle.ts`) requires a
-fresh git ancestry proof of the flow branch in the main checkout's
-checked-out branch before the run may advance, and `/flow` start/resume
-reconciles the label-derived mapping against the same proof
-(`reconcileStartPhase`, `flow/landing-guard.ts`). An unmerged branch is
-re-sent the validate prompt with a landing continuation (the run stays in
-validate). A failed or absent probe fails closed at both call sites, with
-different mechanics: the settle site halts with `landing_check_failed`
-(halt journaled, `state-change{halted}` v2 event emitted); the start site
-aborts pre-run with a warning notify — the run never starts, so nothing
-is journaled and no v2 event is emitted. The same evidence is re-checked
-at feedback close-out (PMR-VE27): every `flow_phase_complete(feedback)`
-call — fresh or already-recorded — consults the shared mode-aware policy
-(`flow/lifecycle-policy.ts`) and refuses without the ancestry proof, the
-loop's settle re-verifies it before the terminal teardown (halting
-`closeout_check_failed` if the branch was somehow un-merged), and a later
-`/flow <ref>` with all labels present re-verifies it again before the
-terminal treatment (unmerged → landing continuation back into validate;
-no resolvable worktree → the journaled `flow_phase_complete(feedback)`
-receipt from this gate proves the completed flow; neither worktree nor
-receipt → blocked with a warning, nothing destroyed). The landing state is already
-consumed when
-feedback runs: `git push` stays blocked and
-`flow_land` must NOT be called again (`feedback/prompt.ts:66-70`). Steps:
+**Then the wrap-up** (the PMR-81SX close-out, `feedback/triage.ts`):
 
-- Verify the merge really happened (defense in depth — the loop already
-  gated feedback entry on the same ancestry proof and the completion tool
-  re-verifies it at close-out, PMR-VE27): `git merge-base
-  --is-ancestor <branch> main`. On failure → note + STOP; the phase never
-  merges anything itself.
 - The **outcome summary** note is written on the ref: `## Outcome summary`
   with `### What shipped`, `### Test evidence`, `### Review verdict`. Any
-  empty section → STOP and ask you, never filler.
+  empty section → STOP and ask you, never filler (`canClose` requires the
+  note before `done`).
 - Non-blocking observations each become their own backlog ticket labeled
   `review-feedback`. Purely informational notes and already-ticketed items
   are skipped.
 - Only once that note exists: status `done` AND
-  `flow_phase_complete(phase="feedback")` → `done` label. The tool is
-  close-out gated: it re-probes the ancestry (or, for work/personal-yolo
-  runs, the journaled `gh-pr-create` effect) and refuses — naming the
-  recovery — without mode-appropriate evidence, even when `done` is
-  already recorded.
-- The harness removes the flow worktree automatically; no manual
-  `git worktree remove` is needed. A merged-worktree sweep also runs over
-  journal refs (`worktree/sweep.ts`).
+  `flow_phase_complete(phase="feedback")` → `done` label.
+- **Worktree cleanup at delivery** (both modes,
+  `worktree/remove-guards.ts:55` `decideAutoBranchDelete` over
+  `ghPrState`, `worktree/index.ts:550`): at done the harness removes the
+  flow worktree — but the branch decision reads the PR state on GitHub.
+  PR **open** → worktree removed, **branch kept** until you merge on
+  GitHub; PR **merged** → both removed. No manual `git worktree remove`
+  needed, and the merged-worktree sweep still runs over journal refs
+  (`worktree/sweep.ts`).
 
-**Exit:** the personal loop ends when `done` lands — and `done` is
-evidence-gated (PMR-VE27): `review-passed` plus the ancestry proof gets
-you INTO feedback (the landing gate above; phase list is mode-keyed), the
-wrap-up above applies `done`, and the close-out gates re-verify the same
-evidence at the tool, the settle, and `/flow` re-entry before the run is
-torn down.
+**Exit:** `done` lands, the PR is the end state — you merge it on GitHub
+when ready.
 
 ---
 
@@ -519,7 +488,7 @@ torn down.
 | --- | --- | --- | --- |
 | 1 | Brainstorm interview (each question) — standalone /brainstorm, outside the flow | WAIT | Run stays in flight; nothing proceeds |
 | 2 | Ticket-creation gate (/brainstorm) | WAIT | Nothing is created if you decline |
-| 3 | Phase settled + label landed | AUTO | Next phase prompt injected immediately — except personal validate (PMR-5THZ): AUTO advance ALSO requires the ancestry proof; unmerged → landing continuation re-injected, run stays in validate |
+| 3 | Phase settled + label landed | AUTO | Next phase prompt injected immediately — both modes; the personal validate ancestry exception is gone (PMR-V31Z) |
 | 4 | Plan split confirm (oneshot vs plan) | WAIT | No epic, no subtasks, ever |
 | 5 | Plan approval (`plan-state=review`) | WAIT | Flow PAUSES (info note); re-run `/flow` after approving |
 | 6 | plan.md review in herdr pane | optional | `open_in_pane` is skippable; never blocks |
@@ -527,13 +496,13 @@ torn down.
 | 8 | Retry budget exhausted | ESCALATE | status `blocked`, evidence note, STOP — you restart |
 | 9 | Validate human test (pass/fail) | WAIT | Run stays in flight until you answer |
 | 10 | Validate fail → re-implement | AUTO (after your answer) | Back to implement, budget reset |
-| 11 | Review gate parse/decision | AUTO | 0 → land; >0 → back to implement with notes |
-| 12 | Landing (`flow_land` ok) | AUTO | A stale branch is integrated first (declared rebase + suite + lineage receipt, ≤3 cycles per call); the agent then runs the pinned local `merge --ff-only` immediately — never a push |
+| 11 | Review gate parse/decision | AUTO | 0 → deviation gate; >0 → back to implement with notes |
+| 12 | Feedback PR delivery (`flow_land` ok) | AUTO | The agent runs the ONE authorized `git push` + ONE `gh pr create` (TL;DR body), verifies the URL, journals `prUrl` + `prMerged=false` — the open PR is the end state |
 | 13 | Deviation gate (`deviations_count`) | AUTO + WAIT | 0 → next gate; \>0 → you accept or route back |
-| 14 | Human code review (tuicr) | WAIT | No pass → `review-passed` never lands; `flow_land` refuses |
-| 15 | Feedback wrap-up (outcome summary, `review-feedback` tickets, `done`) | AUTO | Runs after the merge; empty section → STOP and ask; the `done` write is close-out gated (PMR-VE27) — unmerged → refusal with landing recovery |
-| 16 | Worktree cleanup at done | AUTO (harness) | `cleanupFlowWorktree` + merged-worktree sweep |
-| 17 | All labels present | AUTO | Flow complete; `/flow` re-run re-verifies close-out first (PMR-VE27): verified → "nothing to run"; unmerged → landing continuation back into validate; no evidence and no journaled receipt → blocked with a warning, nothing destroyed |
+| 14 | Feedback refusal (`flow_land` refuse) | AUTO (loop-back) | reviewed-at note, route back to implement (budget applies) |
+| 15 | Feedback wrap-up (outcome summary, `review-feedback` tickets, `done`) | AUTO | Runs after the delivery; empty section → STOP and ask |
+| 16 | Worktree cleanup at done | AUTO (harness) | `cleanupFlowWorktree` removes the worktree; `ghPrState` + `decideAutoBranchDelete` keep the branch while the PR is open, delete it once merged; merged-worktree sweep |
+| 17 | All labels present | AUTO | Flow complete; `/flow` re-run says "nothing to run" |
 
 ---
 
@@ -548,10 +517,8 @@ torn down.
 | Validate human test "fail" | Failure note; route back to `/implement`; budget reset | Answer the fail question with a description; the flow loops |
 | Review blockers > 0 | Blocker notes; route back to `/implement` | Fix cycle, then validate re-runs the review gate |
 | Malformed `blockers_count` | Tool error, never a silent 0 | Re-run `/review` |
-| `git push` / `gh pr create` before `flow_land` | Bash interceptor blocks the command, names the active ref | Complete validate, call `flow_land` |
-| Direct lifecycle label edit via bash | Blocked: "extension-governed" (aven global-option forms included, PMR-VE27) | Use `flow_phase_complete` |
-| `flow_phase_complete(feedback)` without close-out evidence (unmerged, probe failure, unreadable mode) | Tool refusal naming the recovery (finish the landing / rerun `/flow` so mode is journaled); no receipt journaled | Finish the landing, re-run `/flow <ref>` |
-| Feedback label present but evidence unverified at the settle (e.g. external aven edit) | Halt `closeout_check_failed`; no terminal teardown, no cleanup | Finish the landing or restore the evidence, re-run `/flow <ref>` |
+| `git push` / `gh pr create` before `flow_land` | Bash interceptor blocks the command, names the active ref | Complete the phase that owns delivery (work: validate; personal: feedback), call `flow_land` |
+| Direct lifecycle label edit via bash | Blocked: "extension-governed" | Use `flow_phase_complete` |
 | New `/flow` while one is active | Info note "superseding active flow for X with Y" | Intentional — the new ref takes over |
 | Session killed mid-flow | Nothing lost — labels are durable; journal has the projection | Just re-run `/flow <ref>` |
 
@@ -563,10 +530,10 @@ torn down.
 | --- | --- |
 | `flow_phase_complete(ref, phase)` | ONLY writer of lifecycle labels; re-checks phase order (`checkPhaseCompletion`); idempotent ("already recorded") |
 | `flow_run_attempt(ref, result)` | Owns the 3-attempt budget in memory; decides retry vs escalate; escalation = tool error + aven note + blocked |
-| `flow_land(ref, route, artifact?)` | Re-checks `review-passed` (+ artifact verdict) at the landing boundary; `route=merge-main` requires a pass tied to the exact current HEAD (head-checked marker, HEAD-pinned receipt, or suite-green integration lineage), integrates a stale branch automatically (declared rebase in the flow worktree, suite at the integrated HEAD, gate-blocking lineage receipt, ≤3 cycles per call), runs the land suite, and pins the exact local merge command — it never authorizes a push |
+| `flow_land(ref, artifact?)` | The only sanctioned landing path (`tools/land.ts`): re-checks `review-passed` (+ artifact `blockers_count` cross-check) via `landDecision` (`flow/land-gate.ts`), runs the land suite, declares the `git-push` + `gh-pr-create` effects (declare-before-authorize, `declarePushEffects`), and authorizes exactly ONE push + ONE `gh pr create`. Route-free since PMR-V31Z — the route parameter and the merge-main leg are gone. It runs in work validate and personal feedback |
 | `spec_approve(ref)` | ONLY writer of `plan-state=approved`; refuses without your durable `/flow answer <ref> approve` receipt (PMR-R5VB; `oneshot` and journaled yolo are exempt); pins `plan` label, status `todo`; then `spec_publish` |
 | bash interceptor #1 | Blocks `aven edit/label` writes of lifecycle labels while any flow is registered |
-| bash interceptor #2 | Blocks `git push` / `gh pr create` while the loop has an active ref, until `flow_land` authorized it |
+| bash interceptor #2 | Blocks `git push` / `gh pr create` while the loop has an active ref, until `flow_land` authorized them; additionally `mergeIntercept` (`flow/effect-gate.ts:78`) blocks any stray `git merge` for the WHOLE active flow, unconditional — PMR-V31Z removed both the pinned-merge exception and the rebase start-form interceptor that used to ride alongside it |
 
 ---
 
@@ -578,8 +545,8 @@ torn down.
 /brainstorm --debug <symptom>  # root-cause flow, bug label
 /plan PMR-ABC1                 # size check + split confirm + spec review
 /implement PMR-ABC1            # gated: needs planned; worktree + budget
-/validate PMR-ABC1             # you test, then /review decides landing
-/feedback PMR-ABC1             # standalone escape hatch (human-attested; the /flow loop runs feedback in BOTH modes — personal runs the §5.5 wrap-up)
+/validate PMR-ABC1             # you test, then the gates decide — lands nothing
+/feedback PMR-ABC1             # delivers the PR, then wraps up (both modes)
 /spec-review                   # list + review specs at plan-state=review
 /flow-view PMR-ABC1            # render the run journal in Herdr
 aven show PMR-ABC1 --full      # the label ledger is the run state

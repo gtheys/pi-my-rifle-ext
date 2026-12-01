@@ -65,8 +65,8 @@ Consequences of mode: `/brainstorm` tickets land in Jira (work) vs aven
 (personal); plan/implement route to the `feature-plan-aven` /
 `implement-plan-aven` skills (work) vs pi-flow's own size-check flow
 (personal); validate runs the cluster gate (work) vs human-as-test-env
-(personal); landing is a pushed branch + PR (work) vs a LOCAL `ff-only`
-merge into main, never a push (personal). See
+(personal); both modes land a GitHub PR — work delivers it in validate,
+personal delivers it in feedback (PMR-V31Z). See
 [`piv-flow-modes.md`](piv-flow-modes.md) for the visual map of both.
 
 ## 2. Label lifecycle
@@ -208,9 +208,12 @@ gates validate:
 2. Write the verdict as a machine-readable artifact: exactly one line
    `blockers_count: <N>` plus one `- blocker: <description>` line per
    blocker. Parsing is strict — missing, duplicated, or non-integer counts
-   are errors; **never treat a malformed count as 0** (a silent 0 auto-lands
-   broken code). Re-run `/review` instead.
-3. `blockers_count: 0` → landing (§5).
+   are errors; **never treat a malformed count as 0** (a silent 0 waves
+   broken code through the gates). Re-run `/review` instead.
+3. `blockers_count: 0` → the deviation gate, then
+   `flow_phase_complete(phase="validate")` lands `review-passed` — work mode
+   continues straight into its landing step (§5); personal mode ends the
+   phase here, landing nothing (feedback delivers, PMR-V31Z).
 4. `blockers_count > 0` → each blocker as an aven note on the ref, route
    back to `/implement` (retry budget applies), do not land.
 
@@ -226,24 +229,29 @@ On pass the ticket carries the `review-passed` label.
   gates. Nothing is fixed silently, nothing ignored. Also address unresolved
   GitHub review comments under the same rules. Completion: every finding is
   fix-and-commit or a new task; report final counts.
-- **Personal mode**: if validate produced post-review fixes, re-run
-  `/review` and address blockers under the same rules. Then write the
-  outcome summary aven note ("## Outcome summary" with "What shipped", "Test
-  evidence", "Review verdict"). The ticket goes `done` ONLY once that note
-  exists AND the close-out evidence verifies (PMR-VE27): the flow branch
-  merged into the branch the main checkout has checked out (yolo personal:
-  the journaled `gh-pr-create` effect from `flow_land route=pr`).
+- **Personal mode** (PMR-V31Z): feedback OWNS the PR delivery — `flow_land`
+  as the final integrity gate (re-checks `review-passed` + the
+  `blockers_count` artifact, runs the land suite, authorizes exactly ONE
+  push + ONE `gh pr create`; a refusal writes a `reviewed-at` note and STOPs,
+  the loop routes back to implement), then the verified PR URL journaled via
+  `flow_submit` (`prMerged=false` — merging is manual on GitHub). After
+  delivery: outcome summary aven note ("## Outcome summary" with "What
+  shipped", "Test evidence", "Review verdict"), `review-feedback` tickets
+  for non-blocking observations. The ticket goes `done` ONLY once that note
+  exists (`feedback/prompt.ts` `personalPrDeliverySection`,
+  `feedback/triage.ts` `canClose`).
 
 ## 5. Landing
 
 | Mode | Landing |
 | --- | --- |
-| work | Push the branch, create the PR via the gh CLI, then post a Jira comment on the ref linking the PR URL. `flow_land(route=pr)` authorizes exactly one `git push` + one `gh pr create` after declaring both effects. |
-| personal | Merge the branch into main LOCALLY. `flow_land(route=merge-main)` returns ONE pinned command — `git -C <main checkout> merge --ff-only <branch>` — which the agent runs alone. **Never a push**: `git push` stays blocked for the whole flow (PMR-HYZA). No PR, no Jira link step. On ff-only failure the agent stops and asks. |
+| work | In validate: push the branch, create the PR via the gh CLI, then post a Jira comment on the ref linking the PR URL. `flow_land` (route-free since PMR-V31Z) authorizes exactly one `git push` + one `gh pr create` after declaring both effects. |
+| personal | In feedback: `flow_land` as the final integrity gate (review-passed label + `blockers_count` cross-check + land suite), then the ONE authorized push and ONE `gh pr create` — body per `PERSONAL_PR_BODY_SPEC` (`feedback/prompt.ts:33`: TL;DR 2–3 lines, **What changed** / **Why** / **How to test**, bullets, bold key facts). `gh pr view` verifies the URL; `flow_submit` journals `prUrl` with `prMerged=false`. No Jira link step. The open PR is the end state — you merge it on GitHub. |
 
-Landing happens only after the review gate reports `blockers_count: 0`, the
-deviation gate is clear, and (personal) the human code-review gate has passed.
-Routing and the diff base are data, not prose: `mode-profile.ts:36-53`.
+Landing happens only after the review gate reports `blockers_count: 0` and
+the deviation gate is clear — work mode lands right there in validate;
+personal mode lands nothing there and feedback delivers. Routing and the
+diff base are data, not prose: `mode-profile.ts:41-57`.
 
 ## 6. `/flow <ref>` — the orchestrator
 
@@ -260,12 +268,7 @@ phases, never the model.
 - **Resume = first missing label** (`flow/orchestrate.ts`): the first phase
   whose completion label is absent on the ref is the one to run. Label
   present → phase skipped; label absent → (re-)run it. Killing the flow
-  mid-phase resumes cleanly at that phase. All labels present → done —
-  with feedback close-out re-verified first (PMR-VE27,
-  `flow/lifecycle-policy.ts`): the done write, the settle, and the `/flow`
-  re-entry all require mode-appropriate evidence (personal ordinary:
-  merged into the main checkout's branch; work/yolo: journaled
-  `gh-pr-create` effect).
+  mid-phase resumes cleanly at that phase. All labels present → done.
 - After each settled phase turn, the loop re-reads the ref's labels
   (`aven show`) and only advances when the phase's completion label has
   landed. Blocking gates (`ask_user_question`) keep the run in flight, so

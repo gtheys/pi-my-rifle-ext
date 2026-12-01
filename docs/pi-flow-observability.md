@@ -86,7 +86,7 @@ single source `flow/vocabulary.ts` (zero-import, pure) and mirrored in the Grafa
 | `state` | `running \| waiting_human \| waiting_machine \| halted \| done \| stale` | `flow/vocabulary.ts FlowState` |
 | `phase` | `plan \| implement \| validate \| feedback` | unchanged `FlowPhase` (loop / `PHASE_LABEL` world) |
 | `step` | registered names only (§4): `plan.spec-approval`, `validate.code-review`, `validate.deviation`, `validate.spec-diff`, `validate.aven-notes` | `flow/steps.ts STEP_REGISTRY` |
-| `reason` (closed enum, 14) | `spec_approval_pending \| code_review_pending \| escalation \| retry_budget_exhausted \| blocker_budget_exhausted \| label_miss \| label_reset_failed \| deviation_gate_rerun \| subagent_in_flight \| subagent_ask_pending \| human_ask_pending \| prompt_send_failed \| aven_read_failed \| landing_check_failed` | `flow/vocabulary.ts FlowReason` |
+| `reason` (closed enum, 13) | `spec_approval_pending \| code_review_pending \| escalation \| retry_budget_exhausted \| blocker_budget_exhausted \| label_miss \| label_reset_failed \| deviation_gate_rerun \| subagent_in_flight \| subagent_ask_pending \| human_ask_pending \| prompt_send_failed \| aven_read_failed` | `flow/vocabulary.ts FlowReason` (PMR-V31Z removed `landing_check_failed` with the merge-main landing gate that emitted it — past tense: the value mapping in old Grafana dashboards is stale) |
 | `wait_kind` | `human \| machine` — derived from the reason | `reasonWaitKind()` (`spec_approval_pending`, `code_review_pending`, `escalation`, `subagent_ask_pending`, `human_ask_pending` → human; all others → machine) |
 | `gate` | `spec-review \| code-review \| deviation \| answer` | existing gate-answer labels, unchanged |
 
@@ -101,11 +101,15 @@ in the board, NOT — see §6 gotcha):
 | reason | expected action |
 | --- | --- |
 | `spec_approval_pending` | `/flow answer {ref} approve` |
-| `code_review_pending` | `/flow answer {ref} pass\|fail` |
+| `code_review_pending` | `answer the code_review ask (pass/fail in this session)` — the AD-HOC `code_review` tool's in-session ask (PMR-V31Z 7.2); no slash command unblocks it |
 | `escalation` | `intervene: /flow {ref} (or fix forward)` |
-| `subagent_ask_pending` | `answer the subagent (its pane or answer_subagent)` — one of the two human actions with **no** `{ref}`: no slash command unblocks it |
-| `human_ask_pending` | `answer the agent (the ask in this session)` — the second human action with **no** `{ref}`: like the subagent ask it is answered in-session, so no slash command unblocks it |
+| `subagent_ask_pending` | `answer the subagent (its pane or answer_subagent)` — one of the three human actions with **no** `{ref}`: no slash command unblocks it |
+| `human_ask_pending` | `answer the agent (the ask in this session)` — the second no-`{ref}` human action: like the subagent ask it is answered in-session, so no slash command unblocks it |
 | everything else | `—` |
+
+The `/flow answer {ref} pass\|fail` action for `code_review_pending` is gone: the review-gate
+answers died with the review gate (PMR-V31Z 7.1) and the reason now only fires from the
+standalone `code_review` tool's own ask (`EXPECTED_ACTION`, `flow/vocabulary.ts`).
 
 `human_ask_pending` is reserved for the generic ask emitter (PMR-0NRH): it journals this reason around a plain mid-turn
 `ask_user_question` in the main session, and its emission-seam-map row lands with that emitter (§4).
@@ -188,7 +192,7 @@ session has. See §8.
 | Site | Emits | Seam |
 | --- | --- | --- |
 | `flow/v2-emission.ts` guarded `emitStateChange` (snapshot choke point, subagent-in-flight branch, every halt site, done, spec-approval pause — call sites in `flow/loop-settle.ts`) | `state-change`, plus `step-start`/`step-stop` for `plan.spec-approval` | `deps.journal`/`deps.journalV2` → `index.ts` `journalSerial` → `writer.record` (wrapped) |
-| `tools/code-review.ts` open/close review gate (`openReviewSteps` idempotent pairing) | ask → `state-change{waiting_human, code_review_pending}` + `step-start{validate.code-review}`; answer (pass OR fail) → `step-stop` + `state-change{running}` | tool's mode-aware `writer.record` (wrapped) |
+| `tools/code-review.ts` open/close the ad-hoc review ask (`openReviewSteps` idempotent pairing — the tool is standalone since PMR-V31Z 7.2; no flow phase calls it) | ask → `state-change{waiting_human, code_review_pending}` + `step-start{validate.code-review}`; answer (pass OR fail) → `step-stop` + `state-change{running}` | tool's mode-aware `writer.record` (wrapped) |
 | `tools/run-attempt.ts` escalation outcome | `state-change{waiting_human, escalation}` (escalate only) | `deps.journalV2` → writer (wrapped) |
 | `tools/deviation.ts` `journalGateEvent` | pin → `step-start{validate.deviation}`, verdict → `step-stop`, rerun → `state-change{waiting_machine, deviation_gate_rerun}` | `journalGateEvent(event, writer)` → `writer.record` (wrapped) |
 | `flow/ask-emitter.ts` generic ask emitter (wired in `index.ts` on the `tool_call` / `tool_result` / `tool_execution_end` hooks) | any `ask_user_question` while a run is bound → `state-change{waiting_human, human_ask_pending}` **before** the ask blocks; `state-change{running}` (no reason) when the call finalizes | `pi.on(...)` hooks → `writer.record` (wrapped, same seam as the code-review gate) |
@@ -460,7 +464,7 @@ design; registering even one name there switches the advisory on for every other
 noise PMR-S7FQ exists to remove (see the AIDEV anchors on those two entries in `flow/steps.ts`). The boundary they would
 name is already journaled without a registry entry.
 
-**Prompt letters are bound 1:1 to registry names via AIDEV anchors** (the D1–D3/H1 + approval-wait mapping; grep
+**Prompt letters are bound 1:1 to registry names via AIDEV anchors** (the D1–D3 + approval-wait mapping; grep
 `PMR-ZV9Y 1.2 step registry` in `validate/prompt.ts` and `plan/prompt.ts`):
 
 | Anchor | Registry name | Where |
@@ -469,10 +473,10 @@ name is already journaled without a registry entry.
 | D1 | `validate.spec-diff` | `validate/prompt.ts` deviation gate |
 | D2 | `validate.aven-notes` | `validate/prompt.ts` deviation gate |
 | D3 | `validate.deviation` | `validate/prompt.ts` deviation gate (the `deviation_review` tool boundary) |
-| H1 | `validate.code-review` | `validate/prompt.ts` `buildPersonalCodeReviewGate` (the `code_review` tool boundary) |
+| H1 | `validate.code-review` | RETIRED from the prompts (PMR-V31Z 1.2 deleted the personal code-review gate; `buildPersonalCodeReviewGate` is gone). The registry name STAYS: `tools/code-review.ts` — the standalone ad-hoc human-review tool (PMR-V31Z 7.2) — still machine-emits `step-start`/`step-stop{validate.code-review}` around its ask |
 | route gate (plan step 3) | `plan.route-confirmed` | `plan/prompt.ts` — **evidence-only**, the oneshot-vs-plan confirmation (PMR-S7FQ) |
 | review verdict (step 7/8) | `validate.review-tool` | `validate/prompt.ts` `buildReviewGateSection` + the yolo copy — **evidence-only**, the reviewer's `blockers_count` verdict (PMR-S7FQ) |
-| landing (step 9) | `validate.land` | `validate/prompt.ts` step 9 / `buildPersonalCodeReviewGate` — **evidence-only**, the `flow_land` authorization + landing command (PMR-S7FQ) |
+| landing (step 9) | `validate.land` | `validate/prompt.ts` work step 9 — **evidence-only**, the `flow_land` authorization + landing command (PMR-S7FQ; route-free since PMR-V31Z — personal mode journals its PR delivery in feedback via `flow_submit phase=feedback prUrl`, so it never emits `validate.land`) |
 
 `flow_submit` (in `flow/step-output.ts`) gives an **advisory hint** on an unregistered step name (it lists the
 registered names) and **never rejects** — advisory posture throughout, a warned submission never gates a phase.

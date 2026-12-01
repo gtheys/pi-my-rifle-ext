@@ -44,8 +44,8 @@ What work mode changes, in one table:
 | Refs you can pass | aven refs only | aven refs **and Jira IDs** (`DP-71`), plus explicit `jira:`/`aven:` prefixes |
 | Plan phase | pi-flow's size-check flow | **`feature-plan-aven` skill** (interview, scout, planner, plan.md, epic tree, plan-state approval) |
 | Validate environment | you are the test environment | **ordered cluster gate**: minikube → connectivity → queues → deploy → manual tests → Jira evidence comment |
-| Landing | local `merge --ff-only` into main (never a push) | **PR via gh**: `flow_land(route=pr)` authorizes one `git push` + one `gh pr create`, then a Jira comment links the PR |
-| Feedback | re-review + outcome note | **/sonarqube + /pr-quality** triage over the PR |
+| Landing | PR via gh, delivered in feedback (`flow_land` → push → PR, PMR-V31Z) | **PR via gh**: `flow_land` authorizes one `git push` + one `gh pr create`, then a Jira comment links the PR — delivered in validate |
+| Feedback | delivers the PR, then outcome summary + `review-feedback` tickets (PMR-V31Z) | **/sonarqube + /pr-quality** triage over the PR |
 
 ### 1.1 The two-ledger design: Jira is the ticket, the epic is the run state
 
@@ -153,7 +153,7 @@ flowchart TD
     rev -- "count &gt; 0" --> bl["blocker notes<br/>route back to /implement"]
     bl --> impl
     rev -- "count = 0" --> lblV["label: review-passed<br/>(flow_phase_complete)"]
-    lblV --> land["flow_land route=pr<br/>authorizes push + PR"]
+    lblV --> land["flow_land (route-free)<br/>authorizes push + PR"]
     land --> push["git push, gh pr create<br/>Jira comment linking the PR"]
     push --> fb["FEEDBACK phase"]
     fb --> sq["/sonarqube + /pr-quality<br/>+ unresolved GitHub comments"]
@@ -234,7 +234,7 @@ intercepted and blocked.
 | plan | `planned` | `flow_phase_complete(phase="plan")` — only AFTER spec approval |
 | implement | `active` | `flow_phase_complete(phase="implement")` |
 | validate | `review-passed` | `flow_phase_complete(phase="validate")` |
-| feedback | `done` | `flow_phase_complete(phase="feedback")` — close-out gated on the journaled `gh-pr-create` effect (PMR-VE27) |
+| feedback | `done` | `flow_phase_complete(phase="feedback")` |
 
 ```mermaid
 stateDiagram-v2
@@ -416,15 +416,11 @@ a silent 0 would auto-land broken code.
 - `blockers_count > 0` → each blocker becomes an aven note; route back to
   `/implement` (budget applies); do not land.
 - `blockers_count: 0` → `flow_phase_complete(phase="validate")` lands
-  `review-passed`, then `flow_land ref route=pr` re-checks the gate and
+  `review-passed`, then `flow_land ref` (route-free) re-checks the gate and
   authorizes the landing — push the branch, create the PR via pi-flow's
   gh tooling, and post a Jira comment on the ref linking the PR URL.
 
-**Exit:** `review-passed` label → AUTO to feedback. The loop consumes only
-the label — PR existence is NOT checked here. The PR evidence is enforced
-at the close-out gates (PMR-VE27): `flow_land route=pr` journals a
-`gh-pr-create` effect before authorizing, and feedback completion refuses
-without that journaled effect.
+**Exit:** `review-passed` label + PR exists → AUTO to feedback.
 
 ### 5.5 Feedback — triage the PR, nothing silent
 
@@ -442,15 +438,10 @@ without that journaled effect.
 
 **Completion rule:** every finding is fixed-and-committed or escalated as a
 new task; the agent reports final counts, then status `done` AND
-`flow_phase_complete(phase="feedback")` → `done` label. The tool is
-close-out gated (PMR-VE27): it re-verifies the journaled `gh-pr-create`
-effect for the ref (declared by `flow_land route=pr`) before writing —
-missing or unreadable evidence refuses with recovery (re-run
-`flow_land <ref> route=pr`), and the evidence is re-verified even when
-`done` is already recorded.
+`flow_phase_complete(phase="feedback")` → `done` label.
 
-**Exit:** the loop sees all four labels AND the close-out evidence
-verified → AUTO: "all phases complete", run ends.
+**Exit:** the loop sees all four labels → AUTO: "all phases complete", run
+ends.
 
 ---
 
@@ -471,7 +462,7 @@ verified → AUTO: "all phases complete", run ends.
 | 11 | Review gate parse/decision | AUTO | 0 → land; >0 → back to implement with notes |
 | 12 | Landing (`flow_land` ok) | AUTO | Agent pushes, creates the PR, links it in Jira |
 | 13 | Feedback triage decisions | AUTO | fix-now vs new-task by the classify rules; counts reported |
-| 14 | All labels present | AUTO | Flow complete; `/flow` re-run re-verifies the journaled PR-landing evidence first (PMR-VE27) — verified → "nothing to run"; evidence missing → blocked with a warning, nothing destroyed |
+| 14 | All labels present | AUTO | Flow complete; `/flow` re-run says "nothing to run" |
 
 ---
 
@@ -491,9 +482,7 @@ verified → AUTO: "all phases complete", run ends.
 | Review blockers > 0 | Blocker notes; route back to `/implement` | Fix cycle, then validate re-runs the review gate |
 | Malformed `blockers_count` | Tool error, never a silent 0 | Re-run `/review` |
 | `git push` / `gh pr create` before `flow_land` | Bash interceptor blocks the command, names the active ref | Complete validate, call `flow_land` |
-| Direct lifecycle label edit via bash | Blocked: "extension-governed" (aven global-option forms included, PMR-VE27) | Use `flow_phase_complete` |
-| `flow_phase_complete(feedback)` without the journaled `gh-pr-create` effect | Tool refusal naming the recovery (`flow_land <ref> route=pr`); no receipt journaled | Land via `flow_land route=pr`, re-call the tool |
-| Feedback label present but PR evidence unverified at the settle (e.g. external aven edit) | Halt `closeout_check_failed`; no terminal teardown, no cleanup | Restore the evidence (re-run `flow_land route=pr`), re-run `/flow <ref>` |
+| Direct lifecycle label edit via bash | Blocked: "extension-governed" | Use `flow_phase_complete` |
 | New `/flow` while one is active | Info note "superseding active flow for X with Y" | Intentional — the new ref takes over |
 | Session killed mid-flow | Nothing lost — labels are durable; journal has the projection | Just re-run `/flow <ref>` |
 
@@ -505,9 +494,9 @@ Identical machinery in both modes (the boundary is mode-agnostic):
 
 | Guard | Mechanism |
 | --- | --- |
-| `flow_phase_complete(ref, phase)` | ONLY writer of lifecycle labels; re-checks phase order (`checkPhaseCompletion`); idempotent ("already recorded"); the feedback phase is close-out gated on the journaled `gh-pr-create` effect, fresh AND already-recorded (PMR-VE27) |
+| `flow_phase_complete(ref, phase)` | ONLY writer of lifecycle labels; re-checks phase order (`checkPhaseCompletion`); idempotent ("already recorded") |
 | `flow_run_attempt(ref, result)` | Owns the 3-attempt budget in memory; decides retry vs escalate; escalation = tool error + aven note + blocked |
-| `flow_land(ref, route, artifact?)` | Re-checks `review-passed` (+ artifact verdict) at the landing boundary; work mode authorizes `route=pr` (route eligibility itself derives from the journaled mode — work can only select `pr`, PMR-VE27) |
+| `flow_land(ref, artifact?)` | Re-checks `review-passed` (+ artifact verdict) at the landing boundary; authorizes ONE `git push` + ONE `gh pr create` — route-free since PMR-V31Z, work mode calls it in validate, personal mode in feedback |
 | `spec_approve(ref)` | ONLY writer of `plan-state=approved` (requires your explicit "approve <REF>"); pins `plan` label, status `todo`; then `/spec-publish` |
 | bash interceptor #1 | Blocks `aven edit/label` writes of lifecycle labels |
 | bash interceptor #2 | Blocks `git push` / `gh pr create` while the loop has an active ref, until `flow_land` authorized it |
