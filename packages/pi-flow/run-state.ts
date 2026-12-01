@@ -1535,6 +1535,58 @@ export async function readOneshotSnapshot(
 }
 
 /**
+ * AIDEV-NOTE: PMR-AYMZ — PURE epoch scan for a journaled human route
+ * confirmation: true only when an ok=true `plan.route-confirmed`
+ * step-output exists AFTER the latest run-start for the ref (the
+ * PMR-N0D5 epoch contract: journal lines are append-ordered, every
+ * run-start resets the flag, and events from before the latest
+ * run-start — or from other refs — never count; no run-start for the
+ * ref at all → false, fail-closed for standalone calls). Deliberately
+ * diverges from yoloRunCurrentFromEvents by having NO loop-terminality
+ * check: route-confirmed is a human-decision fact in the current epoch,
+ * not run liveness.
+ */
+export function routeConfirmedFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): boolean {
+  let runStartAt: string | null = null
+  let routeConfirmed = false
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      runStartAt = event.at
+      routeConfirmed = false
+      continue
+    }
+    if (runStartAt === null) continue
+    if (
+      event.kind === 'step-output' &&
+      event.step === 'plan.route-confirmed' &&
+      event.phase === 'plan' &&
+      event.ok === true
+    ) {
+      routeConfirmed = true
+    }
+  }
+  if (runStartAt === null) return false
+  return routeConfirmed
+}
+
+/**
+ * AIDEV-NOTE: PMR-AYMZ — journal-backed route-confirmation read (see
+ * routeConfirmedFromEvents for the contract it inherits from the
+ * PMR-N0D5 epoch rules: only events after the latest run-start count;
+ * no run-start for the ref → false). Fail-soft: an unreadable or absent
+ * journal is the same as no confirmation, mirroring isYoloRunCurrent.
+ */
+export async function readRouteConfirmedCurrent(ref: string): Promise<boolean> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return false
+  return routeConfirmedFromEvents(events, ref)
+}
+
+/**
  * AIDEV-NOTE: PMR-N0D5 — the journaled binding of a spec approve answer to
  * a plan revision. `hasJournal` is true when ANY journal evidence exists
  * for the ref (a gate-answer is journaled even for standalone answers via

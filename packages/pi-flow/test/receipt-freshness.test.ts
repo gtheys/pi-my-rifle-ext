@@ -42,6 +42,8 @@ import {
   type ReceiptJournal,
   type ReceiptQuery,
   readOneshotSnapshot,
+  readRouteConfirmedCurrent,
+  routeConfirmedFromEvents,
   specAnswerBindingFromEvents,
   specAnswerBindingRefusal,
   yoloRunCurrentFromEvents,
@@ -234,6 +236,20 @@ function specReceipt(at: string, ref: string): FlowRunEvent {
   }
 }
 
+function routeConfirmed(at: string, ref: string, ok?: boolean): FlowRunEvent {
+  const event: Extract<FlowRunEvent, { kind: 'step-output' }> = {
+    kind: 'step-output',
+    at,
+    ref,
+    phase: 'plan',
+    step: 'plan.route-confirmed',
+  }
+  if (ok !== undefined) {
+    event.ok = ok
+  }
+  return event
+}
+
 function gateAnswer(
   at: string,
   ref: string,
@@ -403,6 +419,105 @@ test('readOneshotSnapshot (production reader): journal-backed snapshot', async (
   await withFreshEnv(async () => {
     assert.equal(await readOneshotSnapshot('PMR-FONE'), true)
     assert.equal(await readOneshotSnapshot('PMR-ABSENT'), null)
+  })
+})
+
+test('routeConfirmedFromEvents: a journaled route confirmation in the current epoch is confirmed', () => {
+  const events = [runStart(T0, 'PMR-F'), routeConfirmed(T1, 'PMR-F', true)]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), true)
+})
+
+test('routeConfirmedFromEvents: a confirmation from before the latest run-start is stale', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    routeConfirmed(T1, 'PMR-F', true),
+    runStart(T2, 'PMR-F'),
+  ]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), false)
+})
+
+test('routeConfirmedFromEvents: a new run-start re-arms the flag for a fresh confirmation', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    routeConfirmed(T1, 'PMR-F', true),
+    runStart(T2, 'PMR-F'),
+    routeConfirmed(T3, 'PMR-F', true),
+  ]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), true)
+})
+
+test('routeConfirmedFromEvents: ok=false never counts', () => {
+  const events = [runStart(T0, 'PMR-F'), routeConfirmed(T1, 'PMR-F', false)]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), false)
+})
+
+test('routeConfirmedFromEvents: ok absent never counts', () => {
+  const events = [runStart(T0, 'PMR-F'), routeConfirmed(T1, 'PMR-F')]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), false)
+})
+
+test('routeConfirmedFromEvents: a wrong step name or phase never counts', () => {
+  const wrongStep: Extract<FlowRunEvent, { kind: 'step-output' }> = {
+    kind: 'step-output',
+    at: T1,
+    ref: 'PMR-F',
+    phase: 'plan',
+    step: 'plan.spec-approval',
+    ok: true,
+  }
+  const wrongPhase: Extract<FlowRunEvent, { kind: 'step-output' }> = {
+    kind: 'step-output',
+    at: T1,
+    ref: 'PMR-F',
+    phase: 'implement',
+    step: 'plan.route-confirmed',
+    ok: true,
+  }
+  assert.equal(
+    routeConfirmedFromEvents([runStart(T0, 'PMR-F'), wrongStep], 'PMR-F'),
+    false,
+  )
+  assert.equal(
+    routeConfirmedFromEvents([runStart(T0, 'PMR-F'), wrongPhase], 'PMR-F'),
+    false,
+  )
+})
+
+test('routeConfirmedFromEvents: no run-start for the ref means not confirmed (standalone fail-closed)', () => {
+  assert.equal(
+    routeConfirmedFromEvents([routeConfirmed(T1, 'PMR-F', true)], 'PMR-F'),
+    false,
+  )
+  assert.equal(routeConfirmedFromEvents([], 'PMR-F'), false)
+})
+
+test('routeConfirmedFromEvents: other refs run-starts and confirmations never count', () => {
+  assert.equal(
+    routeConfirmedFromEvents(
+      [runStart(T0, 'PMR-FO'), routeConfirmed(T1, 'PMR-FO', true)],
+      'PMR-F',
+    ),
+    false,
+  )
+  assert.equal(
+    routeConfirmedFromEvents(
+      [runStart(T0, 'PMR-F'), routeConfirmed(T1, 'PMR-FO', true)],
+      'PMR-F',
+    ),
+    false,
+  )
+})
+
+test('readRouteConfirmedCurrent (production reader): journal-backed epoch currency', async () => {
+  seedJournal('PMR-FRC', [
+    runStart(T0, 'PMR-FRC'),
+    routeConfirmed(T1, 'PMR-FRC', true),
+  ])
+  seedJournal('PMR-FRCNORS', [routeConfirmed(T1, 'PMR-FRCNORS', true)])
+  await withFreshEnv(async () => {
+    assert.equal(await readRouteConfirmedCurrent('PMR-FRC'), true)
+    assert.equal(await readRouteConfirmedCurrent('PMR-FRCNORS'), false)
+    assert.equal(await readRouteConfirmedCurrent('PMR-ABSENT'), false)
   })
 })
 
