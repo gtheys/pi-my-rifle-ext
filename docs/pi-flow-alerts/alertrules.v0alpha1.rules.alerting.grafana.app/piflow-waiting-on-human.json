@@ -19,7 +19,7 @@
   },
   "spec": {
     "annotations": {
-      "summary": "Flow run {{ $labels.ref }} has been waiting on a human gate for over 4h. Check the 'Waiting on me' row on the pi-flow runs board and answer the gate: /flow answer {{ $labels.ref }} approve|pass|fail.",
+      "summary": "Flow run {{ $labels.ref }} has been waiting on a human gate for over 4h. Check the 'Waiting on me' row on the pi-flow runs board. Spec gate: /flow answer {{ $labels.ref }} approve|reject; code review: answer the in-session code_review ask (pass/fail).",
       "dashboard": "/grafana/d/piflow-runs"
     },
     "execErrState": "Error",
