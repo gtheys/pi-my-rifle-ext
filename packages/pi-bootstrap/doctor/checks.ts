@@ -197,8 +197,29 @@ function stderrSuffix(stderr: string): string {
 // without touching this file. The user config location mirrors the extension
 // convention <agentDir>/<packageDirName>/config.json (dir name = package dir
 // name, no npm scope) — verified at pi-flow/config.ts:303 and
-// pi-desktop-notify/config.ts:169-177. A missing packages/ dir yields zero
-// discoveries (repo-level breakage surfaces via the other checks).
+// pi-desktop-notify/config.ts:169-177 — EXCEPT where CONFIG_DIR_OVERRIDES
+// below maps a package to its real config dir. A missing packages/ dir yields
+// zero discoveries (repo-level breakage surfaces via the other checks).
+// AIDEV-NOTE: real-machine sweep (PMR-RTFY 4.3) caught two schema packages
+// whose config dir deliberately differs from the package dir name — the
+// default-dir convention missed the user's actual configs entirely. Each
+// entry cites the extension's own loader; add an entry (with its source
+// seam) whenever a new package picks an odd config dir name.
+const CONFIG_DIR_OVERRIDES: Record<string, string> = {
+  // packages/pi-interactive-subagents/pi-extension/subagents/config.ts:11,93
+  // (SUBAGENTS_CONFIG_DIR = 'pi-subagents'; join(agentDir, dir, 'config.json'))
+  'pi-interactive-subagents': 'pi-subagents',
+  // packages/pi-test-runner/index.ts:85
+  // (path.join(getAgentDir(), 'test-runner', 'config.json'))
+  'pi-test-runner': 'test-runner',
+}
+
+function configDirName(packageDir: string): string {
+  const override = CONFIG_DIR_OVERRIDES[packageDir]
+  if (override !== undefined) return override
+  return packageDir
+}
+
 function discoverSchemaPackages(packagesDir: string): string[] {
   let entries: string[]
   try {
@@ -292,23 +313,29 @@ export function checkConfigs(env: DoctorEnv): CheckResult[] {
       rows.push(failRow('ext configs', schemaRead.error))
       continue
     }
-    const configPath = join(env.agentDir, dir, 'config.json')
+    const configDir = configDirName(dir)
+    // Row prefix names the package dir first (stable identity users know);
+    // when the config lives under an overridden dir, surface it in parens so
+    // the surprising location is visible in the table.
+    let prefix = dir
+    if (configDir !== dir) prefix = `${dir} (${configDir})`
+    const configPath = join(env.agentDir, configDir, 'config.json')
     if (!existsSync(configPath)) continue
     const configRead = readConfig(configPath)
     if (!configRead.ok) {
-      rows.push(failRow('ext configs', `${dir}: ${configRead.error}`))
+      rows.push(failRow('ext configs', `${prefix}: ${configRead.error}`))
       continue
     }
     if (!Value.Check(schemaRead.schema, configRead.value)) {
       rows.push(
         failRow(
           'ext configs',
-          `${dir}: invalid config: ${firstErrorText(schemaRead.schema, configRead.value)}`,
+          `${prefix}: invalid config: ${firstErrorText(schemaRead.schema, configRead.value)}`,
         ),
       )
       continue
     }
-    rows.push(passRow('ext configs', `${dir}: valid`))
+    rows.push(passRow('ext configs', `${prefix}: valid`))
   }
   if (rows.length === 0) {
     return [
