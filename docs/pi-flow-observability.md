@@ -454,7 +454,8 @@ liveness detail.
 
 `validate.spec-diff`, `validate.aven-notes`, `plan.route-confirmed`, `validate.review-tool` and `validate.land` are
 **documented names without machine-emitted start/stop** — no tool boundary exists for them (they are prose steps in
-`plan/prompt.ts` / `validate/prompt.ts`), so `flow_submit` evidence is all they get. PMR-S7FQ added the last three for
+`plan/prompt.ts` / `validate/prompt.ts`), so `flow_submit` evidence is all they get (since PMR-AYMZ that evidence is
+also gate input for `plan.route-confirmed` — see the route-gate row below). PMR-S7FQ added the last three for
 exactly that reason: the prompt-mandated route, review-verdict and landing boundaries had no registered name, so every
 honest submission drew the advisory — and noise on every submission is what trains an agent to ignore it.
 
@@ -474,7 +475,7 @@ name is already journaled without a registry entry.
 | D2 | `validate.aven-notes` | `validate/prompt.ts` deviation gate |
 | D3 | `validate.deviation` | `validate/prompt.ts` deviation gate (the `deviation_review` tool boundary) |
 | H1 | `validate.code-review` | RETIRED from the prompts (PMR-V31Z 1.2 deleted the personal code-review gate; `buildPersonalCodeReviewGate` is gone). The registry name STAYS: `tools/code-review.ts` — the standalone ad-hoc human-review tool (PMR-V31Z 7.2) — still machine-emits `step-start`/`step-stop{validate.code-review}` around its ask |
-| route gate (plan step 3) | `plan.route-confirmed` | `plan/prompt.ts` — **evidence-only**, the oneshot-vs-plan confirmation (PMR-S7FQ) |
+| route gate (plan step 3) | `plan.route-confirmed` | `plan/prompt.ts` — **evidence-only**, the oneshot-vs-plan confirmation (PMR-S7FQ); since PMR-AYMZ the submitted row is also the evidence half of the mid-run plan-gate exemption: in the journal look for an `ok=true` `plan.route-confirmed` step-output AFTER the latest run-start (epoch currency, `run-state.ts::routeConfirmedFromEvents`) ANDed with the live `oneshot` label — together they exempt `flow_phase_complete(plan)` from the approve receipt (`tools/phase-complete.ts` plan gate, reader `readRouteConfirmedCurrent`); a mid-run label alone still refuses |
 | review verdict (step 7/8) | `validate.review-tool` | `validate/prompt.ts` `buildReviewGateSection` + the yolo copy — **evidence-only**, the reviewer's `blockers_count` verdict (PMR-S7FQ) |
 | landing (step 9) | `validate.land` | `validate/prompt.ts` work step 9 — **evidence-only**, the `flow_land` authorization + landing command (PMR-S7FQ; route-free since PMR-V31Z — personal mode journals its PR delivery in feedback via `flow_submit phase=feedback prUrl`, so it never emits `validate.land`) |
 
