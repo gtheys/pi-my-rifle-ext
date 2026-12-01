@@ -1,4 +1,5 @@
 [tools]
+# Pin mirrored in rifle.lock.json (toolchain.bun); divergence fails `bun run pi-lock:check`.
 bun = "1.3.14"
 node = "24"
 

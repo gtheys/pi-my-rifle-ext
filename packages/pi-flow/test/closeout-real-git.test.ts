@@ -917,7 +917,24 @@ test('real git: a sanctioned-rebase lineage (HEAD rewritten, receipt recorded) c
     // flow_land's rebase-flow rewrites the flow branch's HEAD onto main.
     const reviewedHead = git(mainRepo, 'rev-parse', flowBranch)
     commit(mainRepo, 'm.txt', 'main moves during review')
-    runInSandbox('git', ['-C', flowWorktree, 'rebase', 'main'], flowWorktree)
+    // Identity on the rebase itself: it replays the reviewed commit and
+    // needs a committer to rewrite HEAD. Same -c convention as commit()
+    // above — CI runners have no global git identity (local ~/.gitconfig
+    // masked this until the identity-less CI run failed; PMR-6SB7).
+    runInSandbox(
+      'git',
+      [
+        '-C',
+        flowWorktree,
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@t',
+        'rebase',
+        'main',
+      ],
+      flowWorktree,
+    )
     const rebasedHead = git(mainRepo, 'rev-parse', flowBranch)
     assert.notEqual(
       rebasedHead,

@@ -18,6 +18,8 @@
     "test": "bun run --workspaces --if-present test",
     "check": "bun run lint && bun run typecheck && bun run check:mermaid && bun run test",
     "audit:pack": "node scripts/package-audit.mjs",
+    "pi-lock:check": "node scripts/pi-lock.mjs check",
+    "pi-lock:verify": "node scripts/pi-lock.mjs verify",
     "release": "npm publish --workspaces --access public",
     "release:dry-run": "npm publish --workspaces --access public --dry-run"
   },

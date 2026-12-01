@@ -9,6 +9,7 @@
 //  - HERDR_ENV is saved/restored around each herdr-gating case because the
 //    herdr channel is gated on the environment, not only on config.
 import { describe, expect, it, mock } from 'bun:test'
+import * as actualChildProcess from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +23,16 @@ interface ExecCall {
 const execCalls: ExecCall[] = []
 let failingCommands = new Set<string>()
 
+// Spread the real module under the execFile override: the mock is
+// process-global, and when it wins the module-registry race against
+// index.test.ts (cold orderings — CI, fresh worktrees), config.ts's
+// @earendil-works/pi-coding-agent graph links `spawn` against this mock
+// and dies with "Export named 'spawn' not found". Providing the real
+// exports keeps every other consumer working while execFile stays faked
+// (PMR-6SB7 CI triage; notify.test.ts alone failed even on a warm
+// machine before this).
 mock.module('node:child_process', () => ({
+  ...actualChildProcess,
   execFile: (
     cmd: string,
     args: string[],
