@@ -2,6 +2,7 @@ import {
   checkAgentsSymlink,
   checkBinaries,
   checkBun,
+  checkConfigs,
   checkDrift,
   checkLockVerify,
   checkPi,
@@ -19,6 +20,7 @@ export const CHECKS: Check[] = [
   checkAgentsSymlink,
   checkLockVerify,
   checkBinaries,
+  checkConfigs,
   checkDrift,
 ]
 

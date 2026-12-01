@@ -164,8 +164,9 @@ function expectedHealthyTable(root: string): string {
     `✔  AGENTS.md        ${root}/AGENTS.md → ${root}/agents/AGENTS.md\n` +
     `✔  rifle.lock.json  ${VERIFY_OK}\n` +
     `✔  binaries         all present: herdr, aven, gh, ocr, acli, tuicr, sem\n` +
+    `✔  ext configs      no extension configs present (defaults in use)\n` +
     `\n` +
-    `6 checks: 6 passed, 0 warnings, 0 failures`
+    `7 checks: 7 passed, 0 warnings, 0 failures`
   )
 }
 
@@ -223,7 +224,7 @@ describe('registerDoctorCommand', () => {
         `✖  pi               pi 1.6.9 does not satisfy constraint "^1.7.0"`,
       )
       expect(notifications[0]?.message).toContain(
-        `6 checks: 5 passed, 0 warnings, 1 failure`,
+        `7 checks: 6 passed, 0 warnings, 1 failure`,
       )
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -248,7 +249,7 @@ describe('registerDoctorCommand', () => {
         `⚠  binaries         missing binaries: herdr, aven, gh, ocr, acli, tuicr, sem (feature-degrading only)`,
       )
       expect(notifications[0]?.message).toContain(
-        `6 checks: 5 passed, 1 warning, 0 failures`,
+        `7 checks: 6 passed, 1 warning, 0 failures`,
       )
     } finally {
       await rm(root, { recursive: true, force: true })

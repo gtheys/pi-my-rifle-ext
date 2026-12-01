@@ -122,13 +122,14 @@ function expectedHealthyTable(root: string): string {
     `✔  AGENTS.md        ${root}/AGENTS.md → ${root}/agents/AGENTS.md\n` +
     `✔  rifle.lock.json  ${VERIFY_OK}\n` +
     `✔  binaries         all present: herdr, aven, gh, ocr, acli, tuicr, sem\n` +
+    `✔  ext configs      no extension configs present (defaults in use)\n` +
     `\n` +
-    `6 checks: 6 passed, 0 warnings, 0 failures`
+    `7 checks: 7 passed, 0 warnings, 0 failures`
   )
 }
 
 describe('CHECKS registry', () => {
-  it('registers the seven checks in the pinned order', () => {
+  it('registers the eight checks in the pinned order', () => {
     expect(CHECKS.map((check) => check.name)).toEqual([
       'checkPi',
       'checkBun',
@@ -136,6 +137,7 @@ describe('CHECKS registry', () => {
       'checkAgentsSymlink',
       'checkLockVerify',
       'checkBinaries',
+      'checkConfigs',
       'checkDrift',
     ])
   })
@@ -153,6 +155,7 @@ describe('runDoctor', () => {
         'AGENTS.md',
         'rifle.lock.json',
         'binaries',
+        'ext configs',
       ])
       expect(report.results.map((row) => row.status)).toEqual([
         'pass',
@@ -161,8 +164,9 @@ describe('runDoctor', () => {
         'pass',
         'pass',
         'pass',
+        'pass',
       ])
-      expect(report.passed).toBe(6)
+      expect(report.passed).toBe(7)
       expect(report.warnings).toBe(0)
       expect(report.failures).toBe(0)
       expect(report.exitCode).toBe(0)
@@ -184,7 +188,7 @@ describe('runDoctor', () => {
       (env) => {
         const report = runDoctor(env)
         expect(report.exitCode).toBe(1)
-        expect(report.passed).toBe(5)
+        expect(report.passed).toBe(6)
         expect(report.warnings).toBe(0)
         expect(report.failures).toBe(1)
         const failRows = report.results.filter((row) => row.status === 'fail')
@@ -194,7 +198,7 @@ describe('runDoctor', () => {
         expect(rendered).toContain(
           `✖  pi               pi 1.6.9 does not satisfy constraint "^1.7.0"`,
         )
-        expect(rendered).toContain(`6 checks: 5 passed, 0 warnings, 1 failure`)
+        expect(rendered).toContain(`7 checks: 6 passed, 0 warnings, 1 failure`)
       },
       (env) => {
         // pi 1.6.9 is below the ^1.7.0 caret floor → checkPi fails
@@ -215,7 +219,7 @@ describe('runDoctor', () => {
       (env) => {
         const report = runDoctor(env)
         expect(report.exitCode).toBe(0)
-        expect(report.passed).toBe(5)
+        expect(report.passed).toBe(6)
         expect(report.warnings).toBe(1)
         expect(report.failures).toBe(0)
         const warnRows = report.results.filter((row) => row.status === 'warn')
@@ -225,7 +229,7 @@ describe('runDoctor', () => {
         expect(rendered).toContain(
           `⚠  binaries         missing binaries: herdr, aven, gh, ocr, acli, tuicr, sem (feature-degrading only)`,
         )
-        expect(rendered).toContain(`6 checks: 5 passed, 1 warning, 0 failures`)
+        expect(rendered).toContain(`7 checks: 6 passed, 1 warning, 0 failures`)
       },
       (env) => {
         // empty PATH → every optional binary missing → warn row, never fail
@@ -266,15 +270,16 @@ describe('runDoctor', () => {
         'AGENTS.md',
         'rifle.lock.json',
         'binaries',
+        'ext configs',
         'drift',
       ])
       expect(report.results.at(-1)?.status).toBe('pass')
-      expect(report.passed).toBe(7)
+      expect(report.passed).toBe(8)
       expect(report.warnings).toBe(0)
       expect(report.failures).toBe(0)
       expect(report.exitCode).toBe(0)
       expect(renderTable(report)).toContain(
-        `7 checks: 7 passed, 0 warnings, 0 failures`,
+        `8 checks: 8 passed, 0 warnings, 0 failures`,
       )
     })
   })
@@ -299,7 +304,7 @@ describe('runDoctor', () => {
         'npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
       )
       expect(renderTable(report)).toContain(
-        `7 checks: 6 passed, 1 warning, 0 failures`,
+        `8 checks: 7 passed, 1 warning, 0 failures`,
       )
     })
   })
@@ -342,7 +347,7 @@ describe('renderTable', () => {
     try {
       const rendered = renderTable(runDoctor(warnEnv))
       expect(rendered.split('\n').at(-1)).toBe(
-        `6 checks: 5 passed, 1 warning, 0 failures`,
+        `7 checks: 6 passed, 1 warning, 0 failures`,
       )
       expect(rendered).toContain(
         `⚠  binaries         missing binaries: sem (feature-degrading only)`,
@@ -357,7 +362,7 @@ describe('renderTable', () => {
         // zero warnings → plural "0 warnings"; exactly one failure → singular "1 failure"
         const rendered = renderTable(runDoctor(env))
         expect(rendered.split('\n').at(-1)).toBe(
-          `6 checks: 5 passed, 0 warnings, 1 failure`,
+          `7 checks: 6 passed, 0 warnings, 1 failure`,
         )
       },
       (env) => {
