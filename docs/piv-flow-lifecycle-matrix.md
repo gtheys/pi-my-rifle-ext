@@ -7,14 +7,23 @@ da9ab84 (policy foundation + vocabulary), 857d8f6 (completion-tool close-out +
 write reread), 1b53cc6 (loop sinks: entry guard + settle close-out), b604457
 (terminal re-entry + landing-route eligibility), e29cd16 (global-option
 matcher forms). The pure policy module implementing the close-out rows is
-packages/pi-flow/flow/lifecycle-policy.ts. -->
+packages/pi-flow/flow/lifecycle-policy.ts. PMR-27NF (2026-12-01): post-PMR-V31Z
+rebase sweep — close-out/landing rows re-verified against
+flow/lifecycle-policy.ts as-built (prEffect-only checkCloseout, terminal|abort
+reconcileTerminalEntry); machinery PMR-V31Z deleted (ancestry legs, route
+dispatch, receipt fallback, landing-continuation recovery) survives only in
+clearly-marked supersede annotations. -->
 
 # PIV flow lifecycle: the transition/entrypoint matrix
 
-**Status: as-built** (2026-11-30). Every classification below was
-re-verified against the shipped code at the cited sinks; the "Sink map"
-section names the exact function behind each mechanism. Rows describe
-shipped behavior, not intent.
+**Status: as-built** (2026-11-30; re-swept 2026-12-01, PMR-27NF, against the
+post-PMR-V31Z tree). Every classification below was re-verified against the
+shipped code at the cited sinks; the "Sink map" section names the exact
+function behind each mechanism. Rows describe shipped behavior, not intent.
+Where PMR-V31Z's rebase deleted machinery this matrix once documented as
+current (the close-out ancestry leg, the landing-route dispatch,
+`hasCloseoutReceipt`'s journal fallback, the landing-continuation recovery),
+the history survives only in clearly-marked supersede annotations.
 
 **Provenance:** epic PMR-VE27 — "Audit and unify lifecycle advancement
 guards" (plan dated 2026-11-30, verified against working tree @ `6c5a957`;
@@ -63,28 +72,28 @@ receipt, `yolo` only personal mode (work-yolo refused at start, existing).
 
 | Entrypoint | Classification | Guard |
 | --- | --- | --- |
-| `flow_phase_complete` fresh/already | A | label order only — PMR-5THZ deliberately keeps ancestry OUT of the tool (review-passed must be writable before flow_land) |
-| live settle, label present | M (personal non-yolo) / A-ordered (work, yolo) | PMR-5THZ landing gate (ancestry) + hoisted in-flight/blocker guards, all modes (existing) |
-| `/flow` resume → validate/feedback | M | PMR-5THZ `reconcileStartPhase` (existing, reused verbatim) |
+| `flow_phase_complete` fresh/already | A | label order only — no evidence gate at the tool (review-passed must be writable before flow_land); PMR-V31Z deleted the ancestry landing the old PMR-5THZ rationale referenced |
+| live settle, label present | M | label presence + hoisted in-flight/blocker guards, all modes (existing); the PMR-5THZ personal landing gate (ancestry) is deleted — PMR-V31Z 2.1: the label mapping is the whole decision (`flow/loop-settle.ts`) |
+| `/flow` resume → validate/feedback | M | label-derived mapping via `nextPhase` (`flow/orchestrate.ts` — labels are the run state); PMR-V31Z superseded the PMR-5THZ `reconcileStartPhase` adapter |
 | standalone `/validate` | U | escape hatch (documented; no new machine guards — explicit interview decision) |
 
 ### feedback ENTRY (phase entry, no label write)
 
 | Entrypoint | work | personal ordinary (incl. oneshot) | personal yolo |
 | --- | --- | --- | --- |
-| `/flow` start/resume (manual + answer-wake + daemon parked-run — all inject `/flow <ref>`) | A (PR gate runs inside feedback) | M — PMR-5THZ reconcile (existing) | n/a — pre-landing entry is intentional |
-| `FlowLoop.start` direct + every `sendPhasePrompt` injection (advance, route-back) | A | M — entry guard at the common prompt sink reusing `checkPhaseEntry` → `reconcileStartPhase`; non-proceeding decision halts `closeout_check_failed` before any prompt build | n/a |
+| `/flow` start/resume (manual + answer-wake + daemon parked-run — all inject `/flow <ref>`) | M — label-derived mapping (`nextPhase`); the close-out gate runs at the settle inside feedback, not at entry | same | n/a — pre-landing entry is intentional |
+| `FlowLoop.start` direct + every `sendPhasePrompt` injection (advance, route-back) | M — same label-derived entry as every phase (`nextPhase`, `flow/orchestrate.ts`); PMR-V31Z superseded the `checkPhaseEntry` entry guard — no close-out gate, no halt at entry | same | n/a |
 | standalone `/feedback` | U | U | U — escape hatch (documented; no new machine guards — explicit interview decision) |
 
 ### feedback COMPLETION / done (close-out)
 
 | Entrypoint | work | personal ordinary (incl. oneshot) | personal yolo |
 | --- | --- | --- | --- |
-| `flow_phase_complete` fresh | M — journaled `gh-pr-create` effect (`checkCloseout`) | M — fresh ancestry (`checkCloseout`) | M — journaled `gh-pr-create` effect (`checkCloseout`) |
+| `flow_phase_complete` fresh | M — journaled `gh-pr-create` effect (`checkCloseout`; PMR-V31Z: prEffect-only, every mode) | same | same |
 | `flow_phase_complete` already | M — re-verify (the deliberate ISC-2 change: close-out is the one phase whose idempotent fast path re-verifies) | same | same |
-| live feedback settle (label present) | M — `checkCloseout` before `advanceAfter` | M (unmerged → halt `closeout_check_failed`) | M |
+| live feedback settle (label present) | M — `checkCloseout` before `advanceAfter`; refused → halt `closeout_check_failed` (`closeoutHaltReason`), no terminal teardown | same | same |
 | terminal teardown (`advanceAfter` done branch) | M by composition — reachable only through the guarded settle | same | same |
-| `/flow` all-labels re-entry | M — effect journal (`reconcileTerminalEntry`) | M — binding probe first; probe cannot run (no resolvable worktree) → journal fallback (feedback command-receipt); unmerged → landing continuation into validate; else blocked (warning, no cleanup, no run) | M — effect journal |
+| `/flow` all-labels re-entry | M — effect journal (`reconcileTerminalEntry`): verified → terminal cleanup, refused → abort (warning + return — nothing destroyed, no cleanup, no run) | same | same |
 | standalone `/feedback` | U | U | U |
 | external aven edit (outside process) | U → reconciled by the M consumers above (labels are claims, not proof) | same | same |
 | oneshot skill route (implement-plan-aven) | n/a — never writes lifecycle labels (status-only close-out) | same | same |
@@ -95,18 +104,18 @@ receipt, `yolo` only personal mode (work-yolo refused at start, existing).
 | --- | --- |
 | live settle route-back | M — `hasFreshBlockers` + PMR-HG75 budget + two-label reset (existing, unchanged) |
 
-### Landing route selection
+### Landing route selection (SUPERSEDED by PMR-V31Z)
 
-| Entrypoint | work | personal ordinary | personal yolo |
-| --- | --- | --- | --- |
-| `flow_land` `route` param | M — pr only (`eligibleLandingRoute`) | M — merge-main only | M — pr only |
-| mode unverifiable (no journaled run) | merge-main only (fail-safe default; `route=pr` refused — human-gated, never pushes; a never-flowed ref cannot reach `route=pr`) | same | same |
-
-As-built placement: the route-eligibility gate is the FIRST check in
-`flow_land`'s execute — it runs before the ref-mismatch gate, so an
-ineligible route refuses without spending heal or suite work. The refusal
-names the eligible route and its provenance (journaled mode / yolo bit /
-fail-safe default).
+The `flow_land` `route` parameter and the merge-main landing leg are GONE —
+PMR-V31Z 4.1: PR delivery is the only story (`tools/land.ts` header).
+As-built `flow_land` takes only `ref` + an optional review `artifact`
+(`tools/land.ts` parameters), and every authorized landing is a PR. What
+this section used to document as current — the `eligibleLandingRoute`
+dispatch (work → pr, personal ordinary → merge-main) consulted at the top
+of `flow_land`'s execute, with a merge-main fail-safe default for an
+unverifiable mode and a `route=pr` refusal — has no live consumer anymore
+(`tools/land.ts` no longer consults it); the dead `eligibleLandingRoute`
+export lingers in `flow/lifecycle-policy.ts` pending PMR-V31Z 4.1 deletion.
 
 ### Receipt gates (plan approval) & advisory tools
 
@@ -117,12 +126,12 @@ fail-safe default).
 | `flow_submit` | advisory only — never authorizes a transition (unchanged) |
 | work-yolo run start | M — refused at `FlowLoop.start` (existing) |
 
-### Close-out evidence table (the policy's mode dispatch)
+### Close-out evidence table (PMR-V31Z: every mode reads the same prEffect leg)
 
 | Mode/variant | done-write evidence (tool, fresh & already) | terminal `/flow` re-entry evidence |
 | --- | --- | --- |
-| personal ordinary (incl. oneshot label) | fresh ancestry probe (`isFlowBranchLanded`): merged required; unmerged → refusal with landing recovery; probe failure/absent dep → fail-closed refusal | binding probe first (binding-first/note-second worktree resolution); binding unresolvable → journal fallback (`hasCloseoutReceipt` — the `flow_phase_complete(feedback)` command-receipt minted only after the gate passed; pre-gate writes are grandfathered as sanctioned-tool provenance); unreadable receipt journal → fail-closed abort; unmerged → validate landing-continuation |
-| personal yolo (incl. yolo oneshot) | journaled `gh-pr-create` effect for ref (missing/unreadable → distinct fail-closed refusals; recovery names `flow_land <ref> route=pr`) | same journal evidence |
+| personal ordinary (incl. oneshot label) | journaled `gh-pr-create` effect for ref (`PrEffectProbe` tri-state: `found` verifies; `missing`/`unreadable` → distinct fail-closed refusals; absent dep → fail-closed refusal). PMR-V31Z superseded the fresh ancestry probe (`isFlowBranchLanded`) — personal delivers via PR and is unmerged BY DESIGN at close-out | same journal evidence (`reconcileTerminalEntry`: verified → terminal cleanup, refused → abort — warning + return); the journal fallback (`hasCloseoutReceipt`) and the validate landing-continuation legs are superseded (PMR-V31Z) |
+| personal yolo (incl. yolo oneshot) | journaled `gh-pr-create` effect for ref (missing/unreadable → distinct fail-closed refusals; recovery names rerunning `/flow <ref>` once the close-out evidence exists — `closeoutHaltReason`) | same journal evidence |
 | work | journaled `gh-pr-create` effect for ref | same journal evidence |
 | work yolo | n/a — start refused | n/a |
 
@@ -151,53 +160,55 @@ exports every new decision, and these sinks consult it:
 
 | Policy export | Consulted at | On non-proceeding decision |
 | --- | --- | --- |
-| `checkCloseout` | `tools/phase-complete.ts` (feedback, fresh AND already-present, before the PMR-4S6V receipt) — mode via `readModeFn` (`readRunMode`, fail-closed null), yolo via `isYoloRunFn`, probes via injected `isFlowBranchLandedFn` / `prEffectFn` | isError tool result with mode-appropriate recovery text; NO receipt journaled (ISC-A-6) |
+| `checkCloseout` | `tools/phase-complete.ts` (feedback, fresh AND already-present, before the PMR-4S6V receipt) — mode via `readModeFn` (`readRunMode`, fail-closed null), yolo via `isYoloRunFn`, proofs via injected `prEffectFn` (the only probe — PMR-V31Z deleted the `isFlowBranchLandedFn` ancestry param) | isError tool result with mode-appropriate recovery text; NO receipt journaled (ISC-A-6) |
 | `checkCloseout` | `flow/loop-settle.ts` `onSettled` feedback label-present branch (before `advanceAfter`; PMR-2H3R pre-prompt settles already consumed above it) — mode/yolo from `runState.promptInput`, proofs via `resolveCloseoutProofs` | halt `closeout_check_failed`; no terminal teardown (advanceAfter's done branch unreachable) |
-| `checkPhaseEntry` (delegates to the untouched PMR-5THZ `reconcileStartPhase`) | `flow/loop-settle.ts` `sendPhasePrompt` for `phase === 'feedback'` + personal non-yolo, BEFORE prompt build/journal write — covers direct `FlowLoop.start`, advance, and any future route-back injection | halt `closeout_check_failed` (`phaseEntryHaltReason`; unmerged recovery composes with the PMR-5THZ landing continuation) |
-| `reconcileTerminalEntry` | `index.ts` `/flow` all-labels done branch, before the terminal treatment — yolo via `isYoloRun`, landed probe resolves the worktree binding-first/note-second (`resolveDoneWorktree`, null when unresolvable), prEffect via `prLandingEffect`, receipt via `hasCloseoutReceipt` | terminal → existing cleanup byte-identical; landing-continuation → fall through to the normal start path at validate with `landingContinuationSuffix(ref)`; abort → warning notify + return (nothing destroyed, no cleanup, no run) |
-| `eligibleLandingRoute` | `tools/land.ts` execute top (before the ref-mismatch gate) — mode via `readModeFn`, yolo via `isYoloRunFn` | refusal naming the eligible route + provenance |
-| `probeLanded` / `resolveCloseoutProofs` / `closeoutHaltReason` / `phaseEntryHaltReason` | shared fail-closed probe plumbing + halt texts for the loop sinks (extracted from the policy module to keep `loop-settle.ts` within its line budget) | a thrown probe maps to the failure leg, never a pass; an absent dep maps to null → refuse |
+| `reconcileTerminalEntry` | `index.ts` `/flow` all-labels done branch, before the terminal treatment — yolo via `isYoloRun`, proofs via `resolveCloseoutProofs` (`prEffectFn` = the `prLandingEffect` closure); PMR-V31Z: prEffect is the only input | terminal → existing cleanup (`resolveDoneWorktree` runs inside the terminal leg); abort → warning notify + return (nothing destroyed, no cleanup, no run) |
+| `resolveCloseoutProofs` / `closeoutHaltReason` | shared fail-closed probe plumbing + the settle halt text (extracted from the policy module to keep `loop-settle.ts` within its line budget); PMR-V31Z superseded the `probeLanded` / `phaseEntryHaltReason` companions with the landing they served | a thrown probe maps to `{kind:'unreadable'}`, never a pass; an absent dep maps to null → refuse |
 | `yoloRunCurrentFromEvents` / `isYoloRunCurrent` (PMR-N0D5) | the RECEIPT gates only: `spec_approve`'s exemption (default reader) and the plan receipt gate (`planYoloFn` wired to `isYoloRunCurrent` in index.ts; the module fallback keeps `isYoloRunFn` so existing injections and the close-out dispatch are untouched) | bit stale (pre-run-start) or terminal loop → no exemption → the full human gate applies |
 | `readOneshotSnapshot` / `oneshotSnapshotFromEvents` (PMR-N0D5) | both plan-receipt gates (`spec_approve`, `flow_phase_complete` plan): journal-first oneshot provenance; null (no journaled run-start) → live-label fallback | snapshot false/absent with a journal → no exemption → the full human gate applies |
 | `specAnswerBindingFromEvents` / `readSpecAnswerBinding` / `specAnswerBindingRefusal` (PMR-N0D5) | both plan-receipt gates after the answer reads `approve`: compares the journaled binding to the current plan hash (`readPlanRevision`, aven/client.ts) | no journal → skip (PMR-FA3D); unresolvable/unbound/mismatch → isError refusal naming `/flow answer <ref> approve` |
 
-Production closures live in `index.ts` near the existing ancestry probe:
-`prLandingEffect` (the `PrEffectProbe` tri-state: `readRunEvents` pre-check
-distinguishes unreadable from missing, then `EffectJournal.find` for the
-`gh-pr-create` declaration), `hasCloseoutReceipt` (tri-state scan for the
-exact feedback command-receipt), and `probeBranchLanded` (the parameterized
-ancestry probe behind `isFlowBranchLanded` — same failure texts, worktree
-taken explicitly so the terminal re-entry can probe across sessions).
-`readRunMode` is the new small reader in `run-state.ts`.
+Production closures live in `index.ts`: `prLandingEffect` (the
+`PrEffectProbe` tri-state: `readRunEvents` pre-check distinguishes
+unreadable from missing, then `EffectJournal.find` for the `gh-pr-create`
+declaration) is the sole evidence probe — wired to the phase-complete tool,
+the feedback settle (`prEffectFn` dep), and the `/flow` terminal re-entry
+alike. `readRunMode` is the small run-journal reader in `run-state.ts`.
+PMR-V31Z superseded the PMR-VE27-era companions: the parameterized ancestry
+probe (`probeBranchLanded` behind `isFlowBranchLanded`) and the receipt
+scanner (`hasCloseoutReceipt`) are deleted with the local-merge landing and
+its journal fallback.
 
 ## As-built notes (drift corrections vs the as-designed draft)
 
 These are the points where the shipped code refined the plan sketch; the
 cells above reflect them.
 
-- **Probe signature widening.** The plan sketched `LandingProof` as the
-  landed proof type everywhere; as-built the probe seam is widened to
-  `Promise<LandingProof | null>` (`probeLanded`,
-  `resolveCloseoutProofs.probes.landedFn`): a `null` returned by a WIRED
-  probe means "the binding cannot resolve" (the terminal re-entry's
-  `resolveDoneWorktree` leg), which `reconcileTerminalEntry` treats as the
-  documented journal-fallback trigger — while an absent dep is also `null`
-  and refuses fail-closed at the tool/settle sinks. A THROWN probe maps to
-  the probe's own failure leg in the loop-sink plumbing; at the completion
-  tool the probes are raw calls, so a throw surfaces as a tool-level error
-  (still fail-closed: no label, no receipt).
+- **Probe signature widening (SUPERSEDED by PMR-V31Z).** The PMR-VE27-era
+  seam widened the landed proof to `Promise<LandingProof | null>`
+  (`probeLanded`, `resolveCloseoutProofs.probes.landedFn`), where a `null`
+  from a WIRED probe meant "the binding cannot resolve" and triggered the
+  terminal re-entry's journal fallback. PMR-V31Z deleted the landed-proof
+  seam with the local-merge landing: `resolveCloseoutProofs` now probes only
+  `prEffectFn` — a thrown journal read maps to `{kind:'unreadable'}` (never
+  a pass), an absent dep maps to `null` and refuses fail-closed at the
+  tool/settle sinks, and at the completion tool a probe throw surfaces as a
+  tool-level error (still fail-closed: no label, no receipt).
 - **The tool-level unreadable-effect leg is pinned at the settle seam.**
   The `PrEffectProbe` tri-state (`found`/`missing`/`unreadable`) is produced
   by `index.ts`'s `prLandingEffect` closure (the `readRunEvents` pre-check);
   the settle consumes it through `resolveCloseoutProofs` (a thrown journal
   read maps to `unreadable` → distinct refusal), and the tests pin the
   distinct unreadable-vs-missing refusals through the settle/policy seams.
-- **`hasCloseoutReceipt` is tri-state.** `true` = the exact
-  `flow_phase_complete(feedback)` command-receipt exists (minted only after
-  the gate passed, post-rollout); `false` = readable journal without it;
-  `null` = the journal read failed. The receipt fallback applies ONLY on
-  the personal-ordinary null-landed leg; `null` aborts fail-closed and
-  `false` aborts with recovery (finish the landing or rerun feedback).
+- **`hasCloseoutReceipt` is tri-state (SUPERSEDED by PMR-V31Z).** The
+  tri-state receipt scan (`true` = the exact `flow_phase_complete(feedback)`
+  command-receipt exists; `false` = readable journal without it; `null` =
+  the journal read failed) fed the personal-ordinary journal-fallback leg —
+  `null` aborted fail-closed, `false` aborted with landing recovery.
+  PMR-V31Z deleted the fallback with the ancestry probe: the terminal
+  re-entry reads only the PR-effect journal (`reconcileTerminalEntry` —
+  verified → terminal, refused → abort), so there is no receipt fallback
+  left to describe as-built.
 - **Write verification by reread.** `writeAvenLabel` and the loop's
   error-label path (`applyAvenErrorLabel`) both reread the labels after a
   non-throwing exec — aven exiting 0 is not proof the label landed. A
@@ -242,16 +253,15 @@ cells above reflect them.
   epoch binding, yolo terminal staleness, oneshot label provenance) is
   IMPLEMENTED as of PMR-N0D5; the plan and `spec_approve` rows above
   describe the as-built behavior.
-- **Sink pins encoding the terminal behavior change.** The two rewritten
-  done-branch pins in `packages/pi-flow/test/flow.test.ts` are the
-  behavioral record of the terminal re-entry change: *done + unmerged →
-  re-enters validate with the landing-continuation suffix, no cleanup*
-  (ISC-6) and *done + no worktree + no close-out receipt → blocked,
-  nothing destroyed* (decision 7). The clean no-op for a genuinely
-  completed post-cleanup flow moved to the receipt-carrying pin (ISC-14
-  journal fallback). The old pure `reconcileStartPhase` done pass-through
-  pin stays green untouched — the deliberate change target was the sink,
-  not PMR-5THZ's function.
+- **Sink pins encoding the terminal behavior change (re-pinned by
+  PMR-V31Z).** The done-branch pins in `packages/pi-flow/test/flow.test.ts`
+  are the behavioral record of the terminal re-entry change: *done +
+  unverified close-out evidence refuses the terminal treatment — nothing
+  destroyed* (PMR-V31Z supersedes ISC-6), *done + no worktree + no journaled
+  gh-pr-create effect is blocked, nothing destroyed* (decision 7), and
+  *done + no worktree + journaled effect keeps the clean no-op* (ISC-14).
+  The landing-continuation suffix and the receipt fallback the earlier pins
+  encoded are superseded — the evidence is the PR-effect journal only.
 - **New vocabulary.** FlowReason `closeout_check_failed` (wait-kind
   `machine`, `flow/vocabulary.ts`), following the `landing_check_failed`
   precedent; halts journal the halt and emit the `state-change{halted}` v2
