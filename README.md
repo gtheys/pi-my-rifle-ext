@@ -25,9 +25,46 @@ Amen.
 
 # pi-my-rifle-ext
 
-Personal pi extensions, skills, commands, and themes.
+A batteries-included distribution for the [pi coding agent](https://github.com/badlogic/pi-mono): flow-gated delivery, subagent orchestration, semantic code tools, and herdr integration — packaged as extensions, skills, prompts, and themes in one bun workspace.
 
-## Structure
+<!-- AIDEV-NOTE: Landing-page layout contract (PMR-25HC): Creed → title/one-liner → Quickstart → Features → Documentation → Reference. Landing sections stay short and user-facing; exhaustive tables and internals live in Reference below. -->
+
+## Quickstart
+
+```bash
+git clone https://github.com/gtheys/pi-my-rifle-ext.git
+cd pi-my-rifle-ext
+./install.sh
+```
+
+`./install.sh` installs the pinned bun toolchain, repo npm deps, and the external pi packages pinned in `rifle.lock.json` into global `~/.pi/agent`, registers this repo, and links `AGENTS.md`. It is idempotent — re-run after editing the lock (the installer reads it via `scripts/pi-lock.mjs specs`).
+
+## Features
+
+1. **`/flow` gated delivery** — the PIV flow (`/brainstorm /plan /implement /validate /feedback`) with lifecycle labels owned by gate tools, a landing gate before push/PR, and a 3-attempt retry budget. See [`pi-flow`](packages/pi-flow/README.md).
+2. **Subagent orchestration** — scout/worker/planner sub-agents in herdr/cmux/tmux panes with a live status widget and a programmatic spawn API. See [`pi-interactive-subagents`](packages/pi-interactive-subagents/README.md).
+3. **Deviation & review gates** — spec-deviation review against the plan, `/review` code review, SonarCloud coverage, and PR-quality triage gating the flow's validate phase.
+4. **Semantic code tools** — entity-level diff, impact analysis, focused context, and blame via [`pi-sem`](packages/pi-sem/README.md).
+5. **Work integrations** — aven as the task store with session-start context injection, Jira branch helpers, Teams meeting transcripts, and a GitHub PR digest.
+6. **Skills & themes** — engineering and tools skill libraries, prompt snippets, and themes loaded as first-class pi data.
+
+## Documentation
+
+| Document | Covers |
+|---|---|
+| [OpenWiki quickstart](openwiki/quickstart.md) | Repository overview, architecture, workflows, domain concepts, operations, testing — start here |
+| [PIV flow guide](docs/piv-flow.md) | The flow itself: phases, gates, lifecycle labels, run journal |
+| [Flow mode map](docs/piv-flow-modes.md) | Work mode vs personal mode — what decides it, what changes |
+| [Personal flow](docs/piv-flow-personal.md) · [Work flow](docs/piv-flow-work.md) | Mode-specific phase guides |
+| [Lifecycle matrix](docs/piv-flow-lifecycle-matrix.md) | Label/phase/gate matrix for every transition |
+| [Herdr integration](docs/herdr-flow-integration.md) | Flow runs, subagent panes, and viewers in herdr |
+| [Flow observability](docs/pi-flow-observability.md) | Telemetry, alerts, dashboards, troubleshooting |
+| [Agent frontmatter](docs/agent-frontmatter.md) | Fields read by the pi-subagents agent loader |
+| Package READMEs | [`packages/<name>/README.md`](packages/) — every package documents its own config, commands, and tools |
+
+## Reference
+
+### Structure
 
 This is a [bun](https://bun.sh) workspace monorepo. Each extension group lives under `packages/*` as its own package declaring `pi.extensions` and `peerDependencies`. Shared helpers are co-located with their only consumer.
 
@@ -61,9 +98,9 @@ pi-my-rifle-ext/
 └── package.json      # workspace manifest + pi package manifest
 ```
 
-## Usage
+### Manual install
 
-Load locally by adding the repo to `settings.json`:
+Alternatively, load the repo locally by adding it to `settings.json`:
 
 ```json
 {
@@ -73,19 +110,7 @@ Load locally by adding the repo to `settings.json`:
 }
 ```
 
-### Bootstrap on a fresh machine
-
-Installs the pinned bun toolchain, repo npm deps, and the external pi packages
-(ponytail, pi-vcc, pi-intercom, …) into global `~/.pi/agent`, registers this
-repo, and links `AGENTS.md`. Idempotent — re-run after editing `rifle.lock.json`,
-the single source of truth for the external package pins (the installer reads
-it via `scripts/pi-lock.mjs specs`).
-
-```bash
-./install.sh
-```
-
-## Development
+### Development
 
 Requirements: [mise](https://mise.jdx.dev/) and bun (pinned via `mise.toml`).
 
@@ -110,7 +135,7 @@ Git hooks (installed by `lefthook`):
 
 Third-party pi packages (token reducers, compactors, etc.) are **not** bundled here — they load from user settings (`~/.pi/agent`) instead of this repo's `node_modules`. Don't `pi install` them by hand: they are pinned in `rifle.lock.json`, and `./install.sh` (step 4, `mise run pi-install`) installs exactly those pins. To change the set, edit the lock and re-run the bootstrap; `pi update` never moves a pinned entry.
 
-### Tested version baseline
+#### Tested version baseline
 
 <!-- AIDEV-NOTE: PMR-0SWR. Update after integration runs against newer versions. -->
 
@@ -121,11 +146,9 @@ Third-party pi packages (token reducers, compactors, etc.) are **not** bundled h
 
 Before publishing, run `bun run audit:pack` (`scripts/package-audit.mjs`): it checks every workspace's `npm pack --dry-run` output against its `files` allowlist and scans packed contents for secrets and absolute home paths, failing on any violation.
 
----
+### Extensions
 
-## Extensions
-
-### Local Extensions
+#### Local Extensions
 
 | Package | Description | Category |
 |---------|-------------|----------|
@@ -144,7 +167,7 @@ Before publishing, run `bun run audit:pack` (`scripts/package-audit.mjs`): it ch
 | [`pi-sudo`](packages/pi-sudo/) | `sudo_run` tool — root command execution behind an Allow/Deny confirmation + masked password prompt (password piped to `sudo -S`, never persisted) | System |
 | [`pi-herdr-title`](packages/pi-herdr-title/) | Renames the current herdr pane to `Pi - <cwd>` on session start; no-op outside herdr | UI Enhancement |
 
-### Companion Packages (installed separately)
+#### Companion Packages (installed separately)
 
 These complementary pi packages are **not** part of this repo; they load from your user settings. All but `@gtheys/pi-per-commit-spend` are pinned in `rifle.lock.json` and installed by `./install.sh`; install that one separately with `pi install`:
 
@@ -156,11 +179,9 @@ These complementary pi packages are **not** part of this repo; they load from yo
 | [ponytail](https://github.com/DietrichGebert/ponytail) | Forces the laziest working solution — YAGNI, stdlib/native first, shortest diff, deletion over addition; channels a senior dev who has seen every over-engineered codebase | Coding Behavior |
 | [@gtheys/pi-per-commit-spend](https://www.npmjs.com/package/@gtheys/pi-per-commit-spend) | Tracks AI spend per git commit across sessions — calculates cost from token counts for subscription providers | Cost Tracking |
 
----
+### Skills
 
-## Skills
-
-### Engineering
+#### Engineering
 
 | Skill | Description |
 |-------|-------------|
@@ -179,7 +200,7 @@ These complementary pi packages are **not** part of this repo; they load from yo
 | `ts-js-architecture-review` | Architecture and module-boundary review for mixed TS/JS codebases — dependency direction, circular imports, JS/TS seam type-safety |
 | `ts-js-refactoring-advisor` | Plan and carry out safe refactors in mixed TS/JS codebases — small behavior-preserving steps, impact analysis first |
 
-### Tools
+#### Tools
 
 | Skill | Description |
 |-------|-------------|
@@ -192,9 +213,7 @@ These complementary pi packages are **not** part of this repo; they load from yo
 | `sem` | Entity-aware code change analysis via pi-sem tools — diff, impact, context, blame, history |
 | `worktrunk` | `wt` CLI for git worktree workflows — switching, creating, merging, hooks, LLM commit generation |
 
----
-
-## How Extensions and Skills Fit Together
+### How Extensions and Skills Fit Together
 
 The planning stack spans two packages and five skills. Extensions own the
 **tools and commands** (TypeScript, registered via `pi.extensions`); skills own
@@ -202,7 +221,7 @@ the **workflows** (markdown, loaded from `skills/`). Skills have no code — eve
 tool they name must be registered by a loaded extension, and every command
 they depend on must be registered by exactly one package.
 
-### Dependency map
+#### Dependency map
 
 ```
 /plan command (pi-interactive-subagents)
@@ -250,7 +269,7 @@ Runtime absence of the **mux** (herdr) is softer: each call site falls back
 (in-session review, manual publish recipe) — see the pi-flow README's
 Dependencies section.
 
-### Rules of the road
+#### Rules of the road
 
 | Rule | Detail |
 |------|--------|
@@ -261,7 +280,7 @@ Dependencies section.
 | Dispatch has a fallback | `/plan` in a standalone install (no `skills/` dir) falls back to the bundled generic planner workflow — feature-planning without aven. |
 | Package imports fail loud | `pi-flow` and `pi-test-runner` statically import `@gtheys/pi-interactive-subagents`; if it is not installed, those extensions do not load at all (startup error), rather than silently degrading. |
 
-### Data contracts
+#### Data contracts
 
 - **Aven state**: the [aven](https://aven.raine.dev) CLI is the task store for both
   work and personal planning — tickets, epic/dep trees, labels, and `plan-state`
@@ -284,25 +303,19 @@ Dependencies section.
   `/review` (the contract is shared inside the package: `validate/review-gate.ts`
   owns the wording, `review/verdict.ts` emits from it).
 
----
-
-## Prompts
+### Prompts
 
 | Prompt | Description |
 |--------|-------------|
 | `git.md` | Git workflow helpers and commit message templates |
 
----
-
-## Themes
+### Themes
 
 | Theme | Description |
 |-------|-------------|
 | `tokyo-night.json` | Tokyo Night color theme |
 
----
-
-## Repository Layout
+### Repository Layout
 
 This repo is a bun workspace. The workspace packages live under `packages/*` and
 are all listed in the root `package.json` under `pi.extensions`. Add a new
