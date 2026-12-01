@@ -6,6 +6,7 @@ import {
   checkAgentsSymlink,
   checkBinaries,
   checkBun,
+  checkDrift,
   checkLockVerify,
   checkPi,
   checkRepoRegistration,
@@ -54,6 +55,7 @@ async function withEnv(
     files?: Record<string, string>
     spawn?: Spawn
     pathDirs?: string[]
+    runDrift?: boolean
   },
   run: (env: DoctorEnv) => void,
 ): Promise<void> {
@@ -68,7 +70,7 @@ async function withEnv(
     agentDir: root,
     spawn: options.spawn ?? spawnReturning({}),
     pathDirs: options.pathDirs ?? [],
-    runDrift: false,
+    runDrift: options.runDrift ?? false,
   }
   try {
     run(env)
@@ -902,5 +904,226 @@ describe('checkBinaries', () => {
         expect(row.detail).toContain(name)
       }
     })
+  })
+})
+
+describe('checkDrift', () => {
+  // AIDEV-NOTE: byte-for-byte mirrors scripts/pi-lock.mjs checkMode's report
+  // lines (`pi-lock: <subject>: <verdict>` — 10 packages in lock order, then
+  // pi, then bun) so the regex parsing is exercised against realistic output.
+  const DRIFT_ALL_OK = [
+    'pi-lock: git:github.com/dietrichgebert/ponytail: up to date',
+    'pi-lock: npm:pi-intercom: up to date',
+    'pi-lock: pi: up to date',
+    'pi-lock: bun: up to date',
+    '',
+  ].join('\n')
+
+  const DRIFT_ONE_UPDATE = [
+    'pi-lock: git:github.com/dietrichgebert/ponytail: up to date',
+    'pi-lock: npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
+    'pi-lock: pi: up to date',
+    'pi-lock: bun: up to date',
+    '',
+  ].join('\n')
+
+  const DRIFT_LOOKUP_FAILED = [
+    'pi-lock: npm:pi-intercom: up to date',
+    'pi-lock: npm:pi-inspect: unknown (lookup failed)',
+    'pi-lock: pi: up to date',
+    'pi-lock: bun: up to date',
+    '',
+  ].join('\n')
+
+  const DRIFT_MIXED = [
+    'pi-lock: npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
+    'pi-lock: npm:pi-inspect: unknown (lookup failed)',
+    'pi-lock: pi: update available (^1.7.0 → 1.8.0)',
+    'pi-lock: bun: up to date',
+    '',
+  ].join('\n')
+
+  it('returns zero rows and never spawns when runDrift is false', async () => {
+    let spawnCalls = 0
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: false,
+        spawn: () => {
+          spawnCalls += 1
+          return okRun(DRIFT_ALL_OK)
+        },
+      },
+      (env) => {
+        expect(checkDrift(env)).toEqual([])
+        expect(spawnCalls).toBe(0)
+      },
+    )
+  })
+
+  it('passes with one aggregate row when every verdict is up to date', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({ node: okRun(DRIFT_ALL_OK) }),
+      },
+      (env) => {
+        expect(checkDrift(env)).toEqual([
+          {
+            id: 'drift',
+            label: 'drift',
+            status: 'pass',
+            detail: 'all packages and toolchain up to date',
+          },
+        ])
+      },
+    )
+  })
+
+  it('spawns node with the absolute self-anchored script path in check mode', async () => {
+    let seenFile = ''
+    let seenArgs: string[] = []
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: (file, args) => {
+          seenFile = file
+          seenArgs = args
+          return okRun(DRIFT_ALL_OK)
+        },
+      },
+      (env) => {
+        checkDrift(env)
+        expect(seenFile).toBe('node')
+        expect(seenArgs).toEqual([
+          path.join(env.repoRoot, 'scripts', 'pi-lock.mjs'),
+          'check',
+        ])
+      },
+    )
+  })
+
+  it('warns listing exactly the non-up-to-date verdict when one update is available', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({ node: okRun(DRIFT_ONE_UPDATE) }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkDrift(env))
+        expect(row.id).toBe('drift')
+        expect(row.status).toBe('warn')
+        expect(row.detail).toBe(
+          'npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
+        )
+        expect(row.detail).not.toContain('ponytail')
+      },
+    )
+  })
+
+  it('warns on an unknown (lookup failed) verdict', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({ node: okRun(DRIFT_LOOKUP_FAILED) }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkDrift(env))
+        expect(row.status).toBe('warn')
+        expect(row.detail).toBe('npm:pi-inspect: unknown (lookup failed)')
+      },
+    )
+  })
+
+  it('aggregates mixed verdicts into a single warn row in report order', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({ node: okRun(DRIFT_MIXED) }),
+      },
+      (env) => {
+        const rows = checkDrift(env)
+        expect(rows).toHaveLength(1)
+        const row = rows[0] as { id: string; status: string; detail: string }
+        expect(row.id).toBe('drift')
+        expect(row.status).toBe('warn')
+        expect(row.detail).toBe(
+          [
+            'npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
+            'npm:pi-inspect: unknown (lookup failed)',
+            'pi: update available (^1.7.0 → 1.8.0)',
+          ].join('; '),
+        )
+        expect(row.detail).not.toContain('bun')
+      },
+    )
+  })
+
+  it('warns with the stderr tail when pi-lock check exits non-zero', async () => {
+    const stderr = [
+      'pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+      '',
+    ].join('\n')
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({ node: { status: 1, stdout: '', stderr } }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkDrift(env))
+        expect(row.id).toBe('drift')
+        expect(row.status).toBe('warn')
+        expect(row.detail).toMatch(/exited with status 1/)
+        expect(row.detail).toContain(
+          'FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+        )
+      },
+    )
+  })
+
+  it('warns on spawn error (ENOENT)', async () => {
+    await withEnv(
+      { files: baseFiles(), runDrift: true, spawn: spawnReturning({}) },
+      (env) => {
+        const row = expectSingleRow(checkDrift(env))
+        expect(row.status).toBe('warn')
+        expect(row.detail).toMatch(/failed to run/)
+        expect(row.detail).toContain('ENOENT')
+      },
+    )
+  })
+
+  // AIDEV-NOTE: acceptance criterion — drift is advisory by design, so every
+  // stubbed outcome must map to pass/warn; a fail row here would break the
+  // doctor's warn-never-fails exit-code contract for this check.
+  it('never emits a fail row in any stubbed scenario', async () => {
+    const scenarios: SpawnResult[] = [
+      okRun(DRIFT_ALL_OK),
+      okRun(DRIFT_ONE_UPDATE),
+      okRun(DRIFT_LOOKUP_FAILED),
+      okRun(DRIFT_MIXED),
+      okRun(''),
+      { status: 1, stdout: '', stderr: 'pi-lock: malformed lock\n' },
+      { status: 2, stdout: DRIFT_MIXED, stderr: 'boom\n' },
+      { status: null, stdout: '', stderr: '', error: 'spawn node ENOENT' },
+    ]
+    for (const result of scenarios) {
+      await withEnv(
+        { files: baseFiles(), runDrift: true, spawn: () => result },
+        (env) => {
+          const rows = checkDrift(env)
+          for (const row of rows) {
+            expect(row.status).not.toBe('fail')
+          }
+        },
+      )
+    }
   })
 })

@@ -2,6 +2,7 @@ import {
   checkAgentsSymlink,
   checkBinaries,
   checkBun,
+  checkDrift,
   checkLockVerify,
   checkPi,
   checkRepoRegistration,
@@ -18,6 +19,7 @@ export const CHECKS: Check[] = [
   checkAgentsSymlink,
   checkLockVerify,
   checkBinaries,
+  checkDrift,
 ]
 
 // AIDEV-NOTE: flat-maps every registered check's rows in registry order, so
