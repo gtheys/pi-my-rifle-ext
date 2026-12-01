@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   checkAgentsSymlink,
+  checkBinaries,
   checkBun,
+  checkLockVerify,
   checkPi,
   checkRepoRegistration,
   readRifleLock,
@@ -51,6 +53,7 @@ async function withEnv(
   options: {
     files?: Record<string, string>
     spawn?: (file: string) => SpawnResult
+    pathDirs?: string[]
   },
   run: (env: DoctorEnv) => void,
 ): Promise<void> {
@@ -64,7 +67,7 @@ async function withEnv(
     repoRoot: root,
     agentDir: root,
     spawn: options.spawn ?? spawnReturning({}),
-    pathDirs: [],
+    pathDirs: options.pathDirs ?? [],
     runDrift: false,
   }
   try {
@@ -712,6 +715,192 @@ describe('checkAgentsSymlink', () => {
       expect(row.detail).toContain(
         path.join(env.repoRoot, 'agents', 'AGENTS.md'),
       )
+    })
+  })
+})
+
+describe('checkLockVerify', () => {
+  const okStdout =
+    'pi-lock: verify OK — 9 packages, pi 1.7.0 (^1.7.0), bun 1.3.14 all match rifle.lock.json\n'
+
+  it('passes with the trimmed stdout OK line as detail', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        spawn: spawnReturning({ node: okRun(okStdout) }),
+      },
+      (env) => {
+        expect(checkLockVerify(env)).toEqual([
+          {
+            id: 'rifle.lock.json',
+            label: 'rifle.lock.json',
+            status: 'pass',
+            detail: okStdout.trim(),
+          },
+        ])
+      },
+    )
+  })
+
+  it('spawns node with the absolute self-anchored script path', async () => {
+    let seenFile = ''
+    let seenArgs: string[] = []
+    await withEnv(
+      {
+        files: baseFiles(),
+        spawn: (file, args) => {
+          seenFile = file
+          seenArgs = args
+          return okRun(okStdout)
+        },
+      },
+      (env) => {
+        checkLockVerify(env)
+        expect(seenFile).toBe('node')
+        expect(seenArgs).toEqual([
+          path.join(env.repoRoot, 'scripts', 'pi-lock.mjs'),
+          'verify',
+        ])
+      },
+    )
+  })
+
+  it('expands two FAIL stderr lines into two fail rows', async () => {
+    const stderr = [
+      'pi-lock: verify failed with 2 violation(s):',
+      '  FAIL settings.json: entry "npm:pi-sem@1.0.0" missing from packages',
+      '  FAIL git checkout pi-flow at abc but lock pins def',
+      '',
+    ].join('\n')
+    await withEnv(
+      {
+        files: baseFiles(),
+        spawn: spawnReturning({ node: { status: 1, stdout: '', stderr } }),
+      },
+      (env) => {
+        expect(checkLockVerify(env)).toEqual([
+          {
+            id: 'rifle.lock.json',
+            label: 'rifle.lock.json',
+            status: 'fail',
+            detail:
+              'settings.json: entry "npm:pi-sem@1.0.0" missing from packages',
+          },
+          {
+            id: 'rifle.lock.json',
+            label: 'rifle.lock.json',
+            status: 'fail',
+            detail: 'git checkout pi-flow at abc but lock pins def',
+          },
+        ])
+      },
+    )
+  })
+
+  it('falls back to a single fail row with the stderr tail when a crash has no FAIL lines', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        spawn: spawnReturning({
+          node: { status: 1, stdout: '', stderr: 'TypeError: boom\n' },
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkLockVerify(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/exited with status 1/)
+        expect(row.detail).toContain('TypeError: boom')
+      },
+    )
+  })
+
+  it('falls back to a single fail row on spawn error (ENOENT)', async () => {
+    await withEnv({ files: baseFiles(), spawn: spawnReturning({}) }, (env) => {
+      const row = expectSingleRow(checkLockVerify(env))
+      expect(row.status).toBe('fail')
+      expect(row.detail).toMatch(/failed to run/)
+    })
+  })
+})
+
+describe('checkBinaries', () => {
+  const ALL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'acli', 'tuicr', 'sem']
+
+  // AIDEV-NOTE: pathDirs fixture — a real tmp dir with real chmod +x files, so
+  // the existsSync + accessSync X_OK logic is exercised against the actual
+  // filesystem (not stubbed), per the plan's binaries acceptance criteria.
+  async function makeBinDir(names: string[]): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-bins-'))
+    for (const name of names) {
+      const abs = path.join(dir, name)
+      await writeFile(abs, '#!/bin/sh\n', 'utf8')
+      await chmod(abs, 0o755)
+    }
+    return dir
+  }
+
+  it('warns naming the missing binaries as feature-degrading only', async () => {
+    const binDir = await makeBinDir(['herdr', 'aven'])
+    try {
+      await withEnv({ pathDirs: [binDir] }, (env) => {
+        const row = expectSingleRow(checkBinaries(env))
+        expect(row.id).toBe('binaries')
+        expect(row.status).toBe('warn')
+        expect(row.detail).toContain('feature-degrading only')
+        for (const missing of ['gh', 'ocr', 'acli', 'tuicr', 'sem']) {
+          expect(row.detail).toContain(missing)
+        }
+        expect(row.detail).not.toContain('herdr')
+        expect(row.detail).not.toContain('aven')
+      })
+    } finally {
+      await rm(binDir, { recursive: true, force: true })
+    }
+  })
+
+  it('passes listing every binary when all seven are present and executable', async () => {
+    const binDir = await makeBinDir(ALL_BINARIES)
+    try {
+      await withEnv({ pathDirs: [binDir] }, (env) => {
+        const row = expectSingleRow(checkBinaries(env))
+        expect(row.id).toBe('binaries')
+        expect(row.status).toBe('pass')
+        for (const name of ALL_BINARIES) {
+          expect(row.detail).toContain(name)
+        }
+      })
+    } finally {
+      await rm(binDir, { recursive: true, force: true })
+    }
+  })
+
+  it('treats a non-executable file as missing but finds the executable copy in a later pathDir', async () => {
+    const dirA = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-bins-a-'))
+    // Default writeFile mode 0o644: exists but NOT X_OK.
+    await writeFile(path.join(dirA, 'gh'), 'not executable', 'utf8')
+    const dirB = await makeBinDir(['gh'])
+    try {
+      await withEnv({ pathDirs: [dirA, dirB] }, (env) => {
+        const row = expectSingleRow(checkBinaries(env))
+        // gh was found (executable in dirB) — everything else still missing.
+        expect(row.status).toBe('warn')
+        expect(row.detail).toContain('herdr')
+        expect(row.detail).not.toContain('gh')
+      })
+    } finally {
+      await rm(dirA, { recursive: true, force: true })
+      await rm(dirB, { recursive: true, force: true })
+    }
+  })
+
+  it('warns naming all seven binaries when pathDirs is empty', async () => {
+    await withEnv({}, (env) => {
+      const row = expectSingleRow(checkBinaries(env))
+      expect(row.status).toBe('warn')
+      expect(row.detail).toContain('feature-degrading only')
+      for (const name of ALL_BINARIES) {
+        expect(row.detail).toContain(name)
+      }
     })
   })
 })
