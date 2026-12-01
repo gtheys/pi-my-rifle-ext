@@ -42,8 +42,8 @@ cd pi-my-rifle-ext
 ## Features
 
 1. **`/flow` gated delivery** — the PIV flow (`/brainstorm /plan /implement /validate /feedback`) with lifecycle labels owned by gate tools, a landing gate before push/PR, and a 3-attempt retry budget. See [`pi-flow`](packages/pi-flow/README.md).
-2. **Subagent orchestration** — scout/worker/planner sub-agents in herdr/cmux/tmux panes with a live status widget and a programmatic spawn API. See [`pi-interactive-subagents`](packages/pi-interactive-subagents/README.md).
-3. **Deviation & review gates** — spec-deviation review against the plan, `/review` code review, SonarCloud coverage, and PR-quality triage gating the flow's validate phase.
+2. **Subagent orchestration** — scout/worker/planner sub-agents in herdr panes with a live status widget and a programmatic spawn API. See [`pi-interactive-subagents`](packages/pi-interactive-subagents/README.md).
+3. **Deviation & review gates** — spec-deviation review against the plan, `/review` code review, SonarCloud coverage, and PR-quality triage gating the flow's validate and feedback phases.
 4. **Semantic code tools** — entity-level diff, impact analysis, focused context, and blame via [`pi-sem`](packages/pi-sem/README.md).
 5. **Work integrations** — aven as the task store with session-start context injection, Jira branch helpers, Teams meeting transcripts, and a GitHub PR digest.
 6. **Skills & themes** — engineering and tools skill libraries, prompt snippets, and themes loaded as first-class pi data.
@@ -159,7 +159,7 @@ Before publishing, run `bun run audit:pack` (`scripts/package-audit.mjs`): it ch
 | [`pi-sem`](packages/pi-sem/) | Semantic code analysis tools — entity-level diff, impact analysis, context lookup, and blame via `pi-sem` | Code Analysis |
 | [`pi-desktop-notify`](packages/pi-desktop-notify/) | `/notify` command — desktop notifications (notify-send) when pi finishes work after an idle period | Notifications |
 | [`pi-test-runner`](packages/pi-test-runner/) | `run_tests` tool + `/test-runner` command — runs JS/TS tests from `package.json` in an isolated pi-interactive-subagents worker; visible in the orchestrator's subagents widget; results injected back when done ⚠️ *experimental/WIP* | Testing |
-| [`pi-interactive-subagents`](packages/pi-interactive-subagents/) | `subagent` tool + `/plan` dispatch command — spawn scout/worker/planner sub-agents in cmux/tmux/zellij/wezterm/herdr panes, with a live status widget and programmatic `launchSubagent`/`watchSubagent` API; `/plan` routes aven-first to the feature-plan-aven skill (bundled generic workflow as fallback) | Orchestration |
+| [`pi-interactive-subagents`](packages/pi-interactive-subagents/) | `subagent` tool + `/plan` dispatch command — spawn scout/worker/planner sub-agents in herdr panes, with a live status widget and programmatic `launchSubagent`/`watchSubagent` API; `/plan` routes aven-first to the feature-plan-aven skill (bundled generic workflow as fallback) | Orchestration |
 | [`pi-aven-context`](packages/pi-aven-context/) | Session-start injection of live aven workspace state (`aven prime` tail: open issues, active/ready/blocked) as hidden custom-message context; non-fatal, idempotent | Context |
 | [`pi-teams-transcript`](packages/pi-teams-transcript/) | `teams_transcript` tool — list/download Microsoft Teams meeting transcripts via Microsoft Graph (app-only auth) ⚠️ *work in progress* | Integrations |
 | [`pi-pr-digest`](packages/pi-pr-digest/) | `pr_digest` tool + `/pr-digest` command — outstanding GitHub PRs in an org with human comment/review status (bots filtered) and reviewer-request table | Integrations |
