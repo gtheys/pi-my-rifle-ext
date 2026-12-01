@@ -1243,7 +1243,10 @@ test('PMR-VE27: work settle with no journaled gh-pr-create effect halts', async 
   assert.equal(loop.isActive(), false)
   assert.match(h.notes[0].text, /close-out check failed/)
   assert.match(h.notes[0].text, /no journaled gh-pr-create effect/)
-  assert.match(h.notes[0].text, /flow_land TP-1 during the feedback PR delivery/)
+  assert.match(
+    h.notes[0].text,
+    /flow_land TP-1 during the feedback PR delivery/,
+  )
 })
 
 test('PMR-VE27: work settle with an unreadable effect journal halts fail-closed', async () => {

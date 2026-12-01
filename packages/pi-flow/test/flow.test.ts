@@ -1563,7 +1563,9 @@ test('flow handler: done + no worktree + no journaled effect is blocked, nothing
     await handler(ref, flowCtx(notifications))
     assert.equal(sent.length, 0, 'no phase prompt may be sent on the block')
     const block = notifications.find(
-      (n) => n.level === 'warning' && n.message.includes('no journaled gh-pr-create effect'),
+      (n) =>
+        n.level === 'warning' &&
+        n.message.includes('no journaled gh-pr-create effect'),
     )
     assert.ok(block, 'expected a terminal-reentry block warning')
     assert.match(block.message, /no journaled gh-pr-create effect/)
@@ -1865,7 +1867,9 @@ test('flow handler: the answer-wake injected run reaches the guarded done branch
     })
     await Promise.all(injectedRuns)
     const block = notifications.find(
-      (n) => n.level === 'warning' && n.message.includes('no journaled gh-pr-create effect'),
+      (n) =>
+        n.level === 'warning' &&
+        n.message.includes('no journaled gh-pr-create effect'),
     )
     assert.ok(
       block,
@@ -1943,7 +1947,9 @@ test('flow handler: the parked-run resume injected run reaches the guarded done 
     })
     await Promise.all(injectedRuns)
     const block = notifications.find(
-      (n) => n.level === 'warning' && n.message.includes('no journaled gh-pr-create effect'),
+      (n) =>
+        n.level === 'warning' &&
+        n.message.includes('no journaled gh-pr-create effect'),
     )
     assert.ok(
       block,

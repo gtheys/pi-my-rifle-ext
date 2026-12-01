@@ -147,14 +147,14 @@ export function registerPhaseCompleteTool(
     name: 'flow_phase_complete',
     label: 'flow phase complete',
     description:
-      "Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for tickets carrying the oneshot label, which complete plan receipt-free. The feedback phase additionally requires close-out evidence before done — every run needs a gh-pr-create effect journaled by flow_land route=pr (personal delivers via PR, PMR-V31Z) — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.",
+      'Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for tickets carrying the oneshot label, which complete plan receipt-free. The feedback phase additionally requires close-out evidence before done — every run needs a gh-pr-create effect journaled by flow_land route=pr (personal delivers via PR, PMR-V31Z) — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.',
     promptSnippet:
       'Gated lifecycle-label completion for PIV flow phases (plan/implement/validate/feedback).',
     promptGuidelines: [
       'Call flow_phase_complete to close a flow phase — never run `aven edit <ref> --label <lifecycle>` yourself; that mutation is blocked.',
       'A refusal carries the gate reason (missing prior phase); run the missing phase, do not retry the call.',
       'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt) — call flow_phase_complete right away for oneshots.',
-      "flow_phase_complete(feedback) is close-out gated: every mode needs the gh-pr-create effect declared via `flow_land <ref> route=pr` first (personal delivers via PR, PMR-V31Z), then re-call. The gate re-verifies even when done is already recorded — never bypass it with raw aven commands.",
+      'flow_phase_complete(feedback) is close-out gated: every mode needs the gh-pr-create effect declared via `flow_land <ref> route=pr` first (personal delivers via PR, PMR-V31Z), then re-call. The gate re-verifies even when done is already recorded — never bypass it with raw aven commands.',
     ],
     parameters: Type.Object({
       ref: Type.String({ description: 'Aven ticket ref, e.g. PMR-ABC1' }),

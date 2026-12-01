@@ -19,8 +19,8 @@
 // flow/loop-settle.ts, index.ts /flow) map these decisions to
 // site-appropriate actions.
 
-import type { NextPhase } from './orchestrate.ts'
 import type { WorkMode } from '../work-mode.ts'
+import type { NextPhase } from './orchestrate.ts'
 
 /**
  * Journal evidence for a sanctioned PR landing: the tri-state result of

@@ -27,7 +27,6 @@
 //           receipt recorded) still closes out on the journaled effect with
 //           no new review.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   mkdirSync,
@@ -382,14 +381,6 @@ function personalWorkspace(prefix: string): HandlerWorkspace {
   }
 }
 
-async function drainUntil(check: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt++) {
-    if (check()) return
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  assert.ok(check(), 'drainUntil: condition never became true')
-}
-
 /** PATH + PI_CODING_AGENT_DIR + aven session cwd for the handler legs. */
 function withCloseoutEnv(
   agentDir: string,
@@ -493,10 +484,7 @@ test('real git + real journal: ordinary-personal close-out blocked before the ef
       // gh-pr-create declaration).
       const refused = await tool('t1', { ref: REF, phase: 'feedback' })
       assert.equal(refused.isError, true)
-      assert.match(
-        refused.content[0].text,
-        /no journaled gh-pr-create effect/,
-      )
+      assert.match(refused.content[0].text, /no journaled gh-pr-create effect/)
       // No receipt, no done label, nothing destroyed.
       const eventsAfterRefusal = journalEvents(agentDir, REF)
       assert.equal(
@@ -654,7 +642,7 @@ test('real git + real journal: ordinary-personal close-out blocked before the ef
 // ---------------------------------------------------------------------------
 
 test('real git + real journal: work close-out verifies on the journaled gh-pr-create effect (ISC-13/ISC-A-7)', async () => {
-  const { mainRepo, flowHead } = setupCloseoutSandbox('closeout-work-')
+  const { flowHead } = setupCloseoutSandbox('closeout-work-')
   const agentDir = mkdtempSync(path.join(tmpdir(), 'closeout-work-agent-'))
 
   const tool = realPhaseCompleteTool(agentDir, {
