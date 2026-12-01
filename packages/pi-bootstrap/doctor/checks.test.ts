@@ -6,6 +6,7 @@ import {
   checkAgentsSymlink,
   checkBinaries,
   checkBun,
+  checkConfigs,
   checkDrift,
   checkLockVerify,
   checkPi,
@@ -903,6 +904,256 @@ describe('checkBinaries', () => {
       for (const name of ALL_BINARIES) {
         expect(row.detail).toContain(name)
       }
+    })
+  })
+})
+
+describe('checkConfigs', () => {
+  // AIDEV-NOTE: matches what the checked-in schemas actually look like (e.g.
+  // packages/pi-desktop-notify/config.schema.json — a plain JSON Schema object,
+  // no TypeBox ~kind markers), so Value.Check is exercised against realistic
+  // schema files, not hand-waved shapes.
+  const enabledSchema = JSON.stringify({
+    type: 'object',
+    properties: { enabled: { type: 'boolean' } },
+  })
+
+  it('emits a pass row "<dir>: valid" when the config matches the schema', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': enabledSchema,
+          'pi-x/config.json': '{"enabled":true}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.id).toBe('ext configs')
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe('pi-x: valid')
+      },
+    )
+  })
+
+  it('fails naming the first Value.Errors message when a property has the wrong type', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': enabledSchema,
+          'pi-x/config.json': '{"enabled":"yes"}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.id).toBe('ext configs')
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('pi-x:')
+        expect(row.detail).toContain('/enabled')
+        expect(row.detail).toContain('must be boolean')
+      },
+    )
+  })
+
+  it('fails carrying the parse error when the config is malformed JSON', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': enabledSchema,
+          'pi-x/config.json': '{"enabled":',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('pi-x:')
+        expect(row.detail).toContain('not valid JSON')
+      },
+    )
+  })
+
+  it('skips a package whose config is absent (schema alone emits no row)', async () => {
+    await withEnv(
+      { files: { 'packages/pi-x/config.schema.json': enabledSchema } },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe(
+          'no extension configs present (defaults in use)',
+        )
+      },
+    )
+  })
+
+  it('emits the single zero-configs pass row when several schemas exist but no config does', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': enabledSchema,
+          'packages/pi-y/config.schema.json': enabledSchema,
+        },
+      },
+      (env) => {
+        const rows = checkConfigs(env)
+        expect(rows).toHaveLength(1)
+        expect(rows[0]?.id).toBe('ext configs')
+        expect(rows[0]?.status).toBe('pass')
+        expect(rows[0]?.detail).toBe(
+          'no extension configs present (defaults in use)',
+        )
+      },
+    )
+  })
+
+  it('discovers every schema-carrying package and ignores dirs without a schema', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': enabledSchema,
+          'packages/pi-y/config.schema.json': enabledSchema,
+          'pi-x/config.json': '{"enabled":true}',
+          'pi-y/config.json': '{"enabled":true}',
+          // no schema → never a row, even with a config present
+          'packages/pi-z/other.json': '{}',
+          'pi-z/config.json': '{"anything":1}',
+        },
+      },
+      (env) => {
+        const rows = checkConfigs(env)
+        expect(rows.map((row) => row.detail)).toEqual([
+          'pi-x: valid',
+          'pi-y: valid',
+        ])
+      },
+    )
+  })
+
+  it('emits per-package rows in discovery order when config states differ', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': enabledSchema,
+          'packages/pi-y/config.schema.json': enabledSchema,
+          'pi-x/config.json': '{"enabled":true}',
+          'pi-y/config.json': '{"enabled":"no"}',
+        },
+      },
+      (env) => {
+        const rows = checkConfigs(env)
+        expect(rows).toHaveLength(2)
+        expect(rows[0]?.detail).toBe('pi-x: valid')
+        expect(rows[0]?.status).toBe('pass')
+        expect(rows[1]?.status).toBe('fail')
+        expect(rows[1]?.detail).toContain('pi-y:')
+      },
+    )
+  })
+
+  it('mixes a valid row with an absent config skipped (absent counts only in the zero-summary)', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': enabledSchema,
+          'packages/pi-y/config.schema.json': enabledSchema,
+          'pi-x/config.json': '{"enabled":true}',
+        },
+      },
+      (env) => {
+        const rows = checkConfigs(env)
+        expect(rows).toHaveLength(1)
+        expect(rows[0]?.detail).toBe('pi-x: valid')
+      },
+    )
+  })
+
+  it('validates the agentDir config, not a same-named file under repoRoot', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({
+          'packages/pi-x/config.schema.json': enabledSchema,
+          // decoy under repoRoot — must never be read
+          'pi-x/config.json': '{"enabled":true}',
+        }),
+        agentFiles: () => ({
+          'pi-x/config.json': '{"enabled":"no"}',
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('pi-x:')
+        expect(row.detail).toContain('must be boolean')
+      },
+    )
+  })
+
+  it('fails with "repo broken: <path>" when a schema file is unparseable', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': '{broken',
+          'pi-x/config.json': '{"enabled":true}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain(
+          `repo broken: ${path.join(env.repoRoot, 'packages', 'pi-x', 'config.schema.json')}`,
+        )
+        // the parse error reason is carried after the path (parenthesized)
+        expect(row.detail).toMatch(/\(.+\)$/)
+      },
+    )
+  })
+
+  it('fails with "repo broken: <path>" when a schema parses to a non-object', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-x/config.schema.json': '[]',
+          'pi-x/config.json': '{"enabled":true}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain(
+          `repo broken: ${path.join(env.repoRoot, 'packages', 'pi-x', 'config.schema.json')}`,
+        )
+      },
+    )
+  })
+
+  it('fails with "repo broken: <path>" when the schema path is unreadable (EISDIR)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-configs-'))
+    try {
+      // a directory named config.schema.json: existsSync true, readFileSync EISDIR.
+      // No config file needed — the broken schema short-circuits before the config.
+      await mkdir(path.join(root, 'packages', 'pi-x', 'config.schema.json'), {
+        recursive: true,
+      })
+      const env: DoctorEnv = {
+        repoRoot: root,
+        agentDir: root,
+        spawn: spawnReturning({}),
+        pathDirs: [],
+        runDrift: false,
+      }
+      const row = expectSingleRow(checkConfigs(env))
+      expect(row.status).toBe('fail')
+      expect(row.detail).toContain(
+        `repo broken: ${path.join(root, 'packages', 'pi-x', 'config.schema.json')}`,
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('treats a missing packages directory as zero schema packages (never throws)', async () => {
+    await withEnv({}, (env) => {
+      const row = expectSingleRow(checkConfigs(env))
+      expect(row.status).toBe('pass')
+      expect(row.detail).toBe('no extension configs present (defaults in use)')
     })
   })
 })

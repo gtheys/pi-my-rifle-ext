@@ -3,10 +3,13 @@ import {
   constants,
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { IsSchema, type TSchema } from 'typebox'
+import { Value } from 'typebox/value'
 import type { CheckResult, DoctorEnv } from './types.ts'
 
 // AIDEV-NOTE: mirrors scripts/pi-lock.mjs line 56 exactly (Key Decision 3) —
@@ -184,6 +187,135 @@ function stderrSuffix(stderr: string): string {
   const trimmed = stderr.trim()
   if (trimmed === '') return ''
   return ` (stderr: ${trimmed})`
+}
+
+// AIDEV-NOTE: checkConfigs validates with the SAME mechanism the extensions
+// themselves use — TypeBox Value.Check at the config boundary (repo AGENTS.md
+// rule), mirroring packages/pi-flow/config.ts:325-343. Schemas are discovered
+// dynamically (every packages/<dir>/config.schema.json — sorted for a
+// deterministic row order), so new schema-carrying packages are covered
+// without touching this file. The user config location mirrors the extension
+// convention <agentDir>/<packageDirName>/config.json (dir name = package dir
+// name, no npm scope) — verified at pi-flow/config.ts:303 and
+// pi-desktop-notify/config.ts:169-177. A missing packages/ dir yields zero
+// discoveries (repo-level breakage surfaces via the other checks).
+function discoverSchemaPackages(packagesDir: string): string[] {
+  let entries: string[]
+  try {
+    entries = readdirSync(packagesDir)
+  } catch {
+    return []
+  }
+  const dirs: string[] = []
+  for (const entry of entries.sort()) {
+    if (existsSync(join(packagesDir, entry, 'config.schema.json'))) {
+      dirs.push(entry)
+    }
+  }
+  return dirs
+}
+
+type SchemaRead = { ok: true; schema: TSchema } | { ok: false; error: string }
+
+// shared "repo broken: <path> (<reason>)" shape for every schema defect
+function brokenSchema(schemaPath: string, reason: string): SchemaRead {
+  return { ok: false, error: `repo broken: ${schemaPath} (${reason})` }
+}
+
+// AIDEV-NOTE: schema files are repo-owned, so any read/parse/shape failure is
+// a repository defect — hence the "repo broken: <path>" prefix, distinct from
+// user-side config failures which name the package dir. The parsed JSON is
+// narrowed to TSchema with typebox's own IsSchema guard (never cast); an
+// array parses fine but is not a usable schema object, so it is rejected.
+function readSchema(schemaPath: string): SchemaRead {
+  let raw: string
+  try {
+    raw = readFileSync(schemaPath, 'utf8')
+  } catch (err) {
+    return brokenSchema(schemaPath, errorMessage(err))
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    return brokenSchema(schemaPath, errorMessage(err))
+  }
+  if (Array.isArray(parsed) || !IsSchema(parsed)) {
+    return brokenSchema(schemaPath, 'not a JSON schema object')
+  }
+  return { ok: true, schema: parsed }
+}
+
+type ConfigRead = { ok: true; value: unknown } | { ok: false; error: string }
+
+// AIDEV-NOTE: the config VALUE is parsed to unknown and never cast — the
+// schema decides validity, not a type assertion (same boundary rule as
+// readRifleLock/readSettingsPackages above).
+function readConfig(configPath: string): ConfigRead {
+  let raw: string
+  try {
+    raw = readFileSync(configPath, 'utf8')
+  } catch (err) {
+    return {
+      ok: false,
+      error: `config.json cannot be read: ${errorMessage(err)}`,
+    }
+  }
+  try {
+    return { ok: true, value: JSON.parse(raw) }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `config.json is not valid JSON: ${errorMessage(err)}`,
+    }
+  }
+}
+
+// AIDEV-NOTE: mirrors pi-flow/config.ts's error formatting (property path
+// prefix so the message names the offending key, e.g. "/enabled: must be
+// boolean"); the doctor surfaces only the FIRST error per row where pi-flow
+// joins them all — one line per row is the doctor's contract.
+function firstErrorText(schema: TSchema, value: unknown): string {
+  const first = Value.Errors(schema, value)[0]
+  if (first === undefined) return 'unknown validation error'
+  let text = first.message
+  if (first.instancePath !== '/') text = `${first.instancePath}: ${text}`
+  return text
+}
+
+export function checkConfigs(env: DoctorEnv): CheckResult[] {
+  const packagesDir = join(env.repoRoot, 'packages')
+  const rows: CheckResult[] = []
+  for (const dir of discoverSchemaPackages(packagesDir)) {
+    const schemaRead = readSchema(join(packagesDir, dir, 'config.schema.json'))
+    if (!schemaRead.ok) {
+      rows.push(failRow('ext configs', schemaRead.error))
+      continue
+    }
+    const configPath = join(env.agentDir, dir, 'config.json')
+    if (!existsSync(configPath)) continue
+    const configRead = readConfig(configPath)
+    if (!configRead.ok) {
+      rows.push(failRow('ext configs', `${dir}: ${configRead.error}`))
+      continue
+    }
+    if (!Value.Check(schemaRead.schema, configRead.value)) {
+      rows.push(
+        failRow(
+          'ext configs',
+          `${dir}: invalid config: ${firstErrorText(schemaRead.schema, configRead.value)}`,
+        ),
+      )
+      continue
+    }
+    rows.push(passRow('ext configs', `${dir}: valid`))
+  }
+  if (rows.length === 0) {
+    return [
+      passRow('ext configs', 'no extension configs present (defaults in use)'),
+    ]
+  }
+  return rows
 }
 
 // AIDEV-NOTE: semantics mirror scripts/pi-lock.mjs (verifyToolchain +
