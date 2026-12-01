@@ -122,19 +122,20 @@ How it holds:
 
 ## Lifecycle close-out policy
 
-Completing the feedback phase (the `done` transition) is gated on
-mode-appropriate close-out evidence, decided by one pure policy module
-(`flow/lifecycle-policy.ts`, PMR-VE27) consulted at every authoritative
-sink — the `flow_phase_complete` tool (fresh AND already-recorded), the
-loop's feedback settle, the `/flow` all-labels re-entry, and `flow_land`'s
-route check:
+Completing the feedback phase (the `done` transition) is gated on one
+close-out evidence contract for EVERY mode, decided by one pure policy
+module (`flow/lifecycle-policy.ts`, PMR-VE27) consulted at every
+authoritative sink — the `flow_phase_complete` tool (fresh AND
+already-recorded), the loop's feedback settle, and the `/flow` all-labels
+re-entry:
 
-- **Personal ordinary runs**: the flow branch must be an ancestor of the
-  branch the main checkout has checked out (fresh git probe). Unmerged →
-  refusal with landing recovery; probe failure → fail-closed refusal.
-- **Work and personal-yolo runs**: a `gh-pr-create` effect journaled by
-  `flow_land <ref>` (missing vs unreadable journal are distinct,
-  fail-closed refusals).
+- **Every mode (work, personal ordinary, personal yolo)**: a
+  `gh-pr-create` effect journaled by `flow_land <ref>` — `checkCloseout`
+  reads only `proofs.prEffect` (`flow/lifecycle-policy.ts`; the
+  `CloseoutProofs` shape has no other field). Missing vs unreadable
+  journal are distinct, fail-closed refusals. Personal delivers via PR
+  and is unmerged BY DESIGN at close-out (PMR-V31Z superseded the fresh
+  ancestry probe: there is no merge-main landing to recover to).
 - **Mode provenance** is per-seam (PMR-Y8AD) and describes only what each
   seam READS — `checkCloseout`'s mode/yolo inputs no longer dispatch.
   The `flow_phase_complete` tool reads the run journal (`readRunMode` +
@@ -144,14 +145,13 @@ route check:
   `flow_land` reads no mode at all — the route parameter and the
   `merge-main` leg are gone (PMR-V31Z: PR delivery is the only story).
 - **Terminal re-entry**: `/flow <ref>` with all labels present re-verifies
-  the same evidence before the terminal treatment. Ordinary-personal
-  unmerged → the run re-enters validate as a landing continuation; a
-  completed flow with no resolvable worktree is proven by the journaled
-  `flow_phase_complete(feedback)` receipt (minted only after the gate
-  passed); no evidence at all → blocked with a warning — nothing is
-  destroyed. Unverified evidence at the live settle halts with the
-  `closeout_check_failed` reason (machine wait; recovery composes with the
-  landing continuation).
+  the same prEffect evidence before the terminal treatment: verified →
+  terminal cleanup; refused → abort with a warning + return — nothing is
+  destroyed (the landing-continuation re-mapping and its journal-receipt
+  fallback leg are superseded, PMR-V31Z). Unverified evidence at the live
+  settle halts with the `closeout_check_failed` reason (machine wait;
+  recovery is gathering the missing evidence — the gh-pr-create effect
+  declared by `flow_land <ref>` — and rerunning `/flow <ref>`).
 - **Deliberate boundaries**: the standalone `/plan` `/implement`
   `/validate` `/feedback` commands stay human-attested escape hatches;
   plan/implement/validate completion stays agent-attested; the bash label
