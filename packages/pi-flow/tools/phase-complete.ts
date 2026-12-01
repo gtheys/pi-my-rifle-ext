@@ -426,7 +426,7 @@ export function registerPhaseCompleteTool(
         // text).
         if (labels.includes('oneshot')) {
           return planGateRefusalResult(
-            `flow_phase_complete refused: the oneshot route is not exempt on ${params.ref} — the run-start oneshot snapshot is absent/false and no current plan.route-confirmed step-output is journaled for this run. The live oneshot label alone cannot mint the exemption mid-run (PMR-N0D5 journal-first provenance; PMR-AYMZ adds the confirmed-route leg). Recovery: the human re-runs /flow ${params.ref} — the fresh run-start snapshots the now-present oneshot label and the exemption fires in the new epoch. Do NOT run /flow answer ${params.ref} approve: an oneshot has no plan file, so the approve receipt cannot bind.`,
+            `flow_phase_complete refused: the oneshot route is not exempt on ${params.ref} — the run-start oneshot snapshot is absent/false and no current plan.route-confirmed step-output is journaled for this run. The live oneshot label alone cannot mint the exemption mid-run (PMR-N0D5 journal-first provenance; PMR-AYMZ adds the confirmed-route leg). A plan.route-confirmed row journaled without ok=true (or stale, before the latest run-start) does not count: the in-run recovery (PMR-4ANM) is re-journaling it via flow_submit with step="plan.route-confirmed", output.phase="plan", ok=true in this run; otherwise Recovery: the human re-runs /flow ${params.ref} — the fresh run-start snapshots the now-present oneshot label and the exemption fires in the new epoch. Do NOT run /flow answer ${params.ref} approve: an oneshot has no plan file, so the approve receipt cannot bind.`,
           )
         }
         const answer = await readGateAnswer(params.ref, 'spec')
