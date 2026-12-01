@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "styleRules": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One question-style rule in plain English, appended verbatim as an ask_user_question prompt guideline"
+      },
+      "description": "Question-style rules shown to the model whenever it composes an ask_user_question question"
+    }
+  }
+}

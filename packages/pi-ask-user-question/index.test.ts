@@ -1,17 +1,59 @@
-import { describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import type {
   ExtensionAPI,
   ExtensionToolContext,
   ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
+import { loadConfig, readConfigFile } from './config.ts'
 import askUserQuestion, {
   type AskAnswer,
+  BASE_PROMPT_GUIDELINES,
   formatAnswerForModel,
   getOtherLabel,
   isSubagentSession,
   normalizeOptions,
   sortAnswers,
 } from './index.ts'
+
+// AIDEV-NOTE (PMR-0MGS): file-scoped hermetic agent dir. askUserQuestion now
+// reads pi-ask-user-question/config.json under getAgentDir() at registration,
+// so every test in this file (including the pre-existing guard suites) must
+// resolve getAgentDir() into a throwaway dir — bun runs test files in
+// separate worker processes, so a file-scoped env override cannot leak into
+// sibling suites, and it is restored in afterAll for safety.
+const agentDir = mkdtempSync(path.join(tmpdir(), 'pi-auq-agent-'))
+const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+
+beforeAll(() => {
+  process.env.PI_CODING_AGENT_DIR = agentDir
+})
+
+afterAll(() => {
+  if (previousAgentDir === undefined) {
+    delete process.env.PI_CODING_AGENT_DIR
+  } else {
+    process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
+  rmSync(agentDir, { recursive: true, force: true })
+})
+
+function writeAgentConfig(content: string): string {
+  const dir = path.join(agentDir, 'pi-ask-user-question')
+  mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'config.json')
+  writeFileSync(file, content)
+  return file
+}
+
+function removeAgentConfig(): void {
+  rmSync(path.join(agentDir, 'pi-ask-user-question'), {
+    recursive: true,
+    force: true,
+  })
+}
 
 describe('normalizeOptions', () => {
   it('trims labels, defaults value to label, drops empty labels', () => {
@@ -278,5 +320,201 @@ describe('ask_user_question subagent guard', () => {
         process.env.PI_SUBAGENT_ID = savedId
       }
     }
+  })
+})
+
+// AIDEV-NOTE (PMR-0MGS): sibling-parity unit tests for the config boundary —
+// same contract as pi-desktop-notify's readConfigFile suite: missing file is
+// empty, malformed JSON and validation failures throw a descriptive error
+// naming the file (never silent defaults).
+describe('readConfigFile (PMR-0MGS)', () => {
+  it('returns {} for a missing file', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pi-auq-cfg-'))
+    try {
+      expect(readConfigFile(path.join(dir, 'nope.json'))).toEqual({})
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('parses a valid config with styleRules', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pi-auq-cfg-'))
+    try {
+      const file = path.join(dir, 'config.json')
+      writeFileSync(
+        file,
+        JSON.stringify({
+          $schema: './config.schema.json',
+          styleRules: ['Keep questions short.', 'One decision per question.'],
+        }),
+      )
+      expect(readConfigFile(file).styleRules).toEqual([
+        'Keep questions short.',
+        'One decision per question.',
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('throws a clear error on an invalid config (never silent defaults)', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pi-auq-cfg-'))
+    try {
+      const file = path.join(dir, 'config.json')
+      writeFileSync(file, JSON.stringify({ styleRules: 'not-an-array' }))
+      expect(() => readConfigFile(file)).toThrow(/invalid/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('throws on malformed JSON, naming the file', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pi-auq-cfg-'))
+    try {
+      const file = path.join(dir, 'config.json')
+      writeFileSync(file, '{ not json')
+      expect(() => readConfigFile(file)).toThrow(/not valid JSON/)
+      expect(() => readConfigFile(file)).toThrow(file)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('loadConfig (PMR-0MGS)', () => {
+  it('defaults to an empty styleRules list when no files exist', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pi-auq-proj-'))
+    try {
+      expect(loadConfig(dir)).toEqual({ styleRules: [] })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('a project styleRules list replaces the global one, even as []', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-ag-'))
+    const project = mkdtempSync(path.join(tmpdir(), 'pi-auq-proj-'))
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_DIR = agentRoot
+    try {
+      mkdirSync(path.join(agentRoot, 'pi-ask-user-question'), {
+        recursive: true,
+      })
+      writeFileSync(
+        path.join(agentRoot, 'pi-ask-user-question', 'config.json'),
+        JSON.stringify({ styleRules: ['global rule'] }),
+      )
+      mkdirSync(path.join(project, '.pi', 'pi-ask-user-question'), {
+        recursive: true,
+      })
+      writeFileSync(
+        path.join(project, '.pi', 'pi-ask-user-question', 'config.json'),
+        JSON.stringify({ styleRules: ['project rule'] }),
+      )
+      expect(loadConfig(project)).toEqual({ styleRules: ['project rule'] })
+      writeFileSync(
+        path.join(project, '.pi', 'pi-ask-user-question', 'config.json'),
+        JSON.stringify({ styleRules: [] }),
+      )
+      expect(loadConfig(project)).toEqual({ styleRules: [] })
+    } finally {
+      if (previousAgentDir === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previousAgentDir
+      }
+      rmSync(agentRoot, { recursive: true, force: true })
+      rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to the global styleRules when the project omits them', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-ag-'))
+    const project = mkdtempSync(path.join(tmpdir(), 'pi-auq-proj-'))
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_DIR = agentRoot
+    try {
+      mkdirSync(path.join(agentRoot, 'pi-ask-user-question'), {
+        recursive: true,
+      })
+      writeFileSync(
+        path.join(agentRoot, 'pi-ask-user-question', 'config.json'),
+        JSON.stringify({ styleRules: ['global rule'] }),
+      )
+      expect(loadConfig(project)).toEqual({ styleRules: ['global rule'] })
+    } finally {
+      if (previousAgentDir === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previousAgentDir
+      }
+      rmSync(agentRoot, { recursive: true, force: true })
+      rmSync(project, { recursive: true, force: true })
+    }
+  })
+})
+
+// AIDEV-NOTE (PMR-0MGS): end-to-end registration behavior — the factory
+// loads the config ONCE before pi.registerTool, appends styleRules verbatim
+// after the 7 base guidelines, and fails loudly on a malformed file. The
+// global agent dir is the file-scoped temp dir from the top of this file.
+describe('config-driven prompt guidelines (PMR-0MGS)', () => {
+  it('appends global styleRules entries verbatim after the base guidelines', () => {
+    writeAgentConfig(
+      JSON.stringify({
+        styleRules: ['Keep questions short.', 'Use plain English.'],
+      }),
+    )
+    try {
+      const tool = captureAskTool()
+      expect(tool.promptGuidelines).toEqual([
+        ...BASE_PROMPT_GUIDELINES,
+        'Keep questions short.',
+        'Use plain English.',
+      ])
+    } finally {
+      removeAgentConfig()
+    }
+  })
+
+  it('a project override replaces the global styleRules', () => {
+    writeAgentConfig(JSON.stringify({ styleRules: ['global rule'] }))
+    const project = mkdtempSync(path.join(tmpdir(), 'pi-auq-proj-'))
+    const previousCwd = process.cwd()
+    try {
+      mkdirSync(path.join(project, '.pi', 'pi-ask-user-question'), {
+        recursive: true,
+      })
+      writeFileSync(
+        path.join(project, '.pi', 'pi-ask-user-question', 'config.json'),
+        JSON.stringify({ styleRules: ['project rule'] }),
+      )
+      process.chdir(project)
+      const tool = captureAskTool()
+      expect(tool.promptGuidelines).toEqual([
+        ...BASE_PROMPT_GUIDELINES,
+        'project rule',
+      ])
+    } finally {
+      process.chdir(previousCwd)
+      removeAgentConfig()
+      rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it('malformed global config throws an error naming the file', () => {
+    const file = writeAgentConfig('{ not json')
+    try {
+      expect(() => captureAskTool()).toThrow(/not valid JSON/)
+      expect(() => captureAskTool()).toThrow(file)
+    } finally {
+      removeAgentConfig()
+    }
+  })
+
+  it('no config anywhere keeps exactly the 7 base guidelines', () => {
+    const tool = captureAskTool()
+    expect(BASE_PROMPT_GUIDELINES).toHaveLength(7)
+    expect(tool.promptGuidelines).toEqual([...BASE_PROMPT_GUIDELINES])
   })
 })

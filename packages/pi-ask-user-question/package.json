@@ -20,6 +20,8 @@
   },
   "files": [
     "index.ts",
+    "config.ts",
+    "config.schema.json",
     "README.md"
   ],
   "pi": {
