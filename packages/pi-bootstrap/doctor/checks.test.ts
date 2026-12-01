@@ -1,14 +1,22 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { checkBun, checkPi, readRifleLock } from './checks.ts'
+import {
+  checkAgentsSymlink,
+  checkBun,
+  checkPi,
+  checkRepoRegistration,
+  readRifleLock,
+} from './checks.ts'
 import type { DoctorEnv, SpawnResult } from './types.ts'
 
 const lockJson = (pi: string, bun: string) =>
   `{"toolchain":{"pi":"${pi}","bun":"${bun}"}}`
 
 const miseToml = (bun: string) => `[tools]\nbun = "${bun}"\n`
+
+const settingsJson = (packages: unknown): string => JSON.stringify({ packages })
 
 const baseFiles = (): Record<string, string> => ({
   'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
@@ -63,6 +71,65 @@ async function withEnv(
     run(env)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+}
+
+async function writeFiles(
+  dir: string,
+  files: Record<string, string>,
+): Promise<void> {
+  for (const [relPath, content] of Object.entries(files)) {
+    const abs = path.join(dir, relPath)
+    await mkdir(path.dirname(abs), { recursive: true })
+    await writeFile(abs, content, 'utf8')
+  }
+}
+
+// AIDEV-NOTE: state-check fixture — separate repoRoot and agentDir tmp dirs,
+// since checkRepoRegistration reads agentDir and checkAgentsSymlink spans
+// both. The files/symlinks options are callbacks so specs can reference the
+// generated absolute paths (e.g. the AGENTS.md source under repoRoot).
+type DirSpec = (paths: {
+  repoRoot: string
+  agentDir: string
+}) => Record<string, string>
+
+async function withDirs(
+  options: {
+    repoFiles?: DirSpec
+    agentFiles?: DirSpec
+    symlinks?: DirSpec
+  },
+  run: (env: DoctorEnv) => void,
+): Promise<void> {
+  const repoRoot = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-repo-'))
+  const agentDir = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-agent-'))
+  const paths = { repoRoot, agentDir }
+  if (options.repoFiles !== undefined) {
+    await writeFiles(repoRoot, options.repoFiles(paths))
+  }
+  if (options.agentFiles !== undefined) {
+    await writeFiles(agentDir, options.agentFiles(paths))
+  }
+  if (options.symlinks !== undefined) {
+    for (const [relPath, linkTarget] of Object.entries(
+      options.symlinks(paths),
+    )) {
+      await symlink(linkTarget, path.join(agentDir, relPath))
+    }
+  }
+  const env: DoctorEnv = {
+    repoRoot,
+    agentDir,
+    spawn: spawnReturning({}),
+    pathDirs: [],
+    runDrift: false,
+  }
+  try {
+    run(env)
+  } finally {
+    await rm(repoRoot, { recursive: true, force: true })
+    await rm(agentDir, { recursive: true, force: true })
   }
 }
 
@@ -449,6 +516,202 @@ describe('checkBun', () => {
       const row = expectSingleRow(checkBun(env))
       expect(row.status).toBe('fail')
       expect(row.detail).toMatch(/rifle\.lock\.json/)
+    })
+  })
+})
+
+describe('checkRepoRegistration', () => {
+  it('passes when settings.json packages contains the repo root', async () => {
+    await withDirs(
+      {
+        agentFiles: ({ repoRoot }) => ({
+          'settings.json': settingsJson([repoRoot]),
+        }),
+      },
+      (env) => {
+        expect(checkRepoRegistration(env)).toEqual([
+          {
+            id: 'settings.json',
+            label: 'settings.json',
+            status: 'pass',
+            detail: `repo registered: ${env.repoRoot}`,
+          },
+        ])
+      },
+    )
+  })
+
+  it('filters non-string entries and still finds the repo', async () => {
+    await withDirs(
+      {
+        agentFiles: ({ repoRoot }) => ({
+          'settings.json': settingsJson([42, null, repoRoot, '/elsewhere']),
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkRepoRegistration(env))
+        expect(row.status).toBe('pass')
+      },
+    )
+  })
+
+  it('fails when settings.json is missing', async () => {
+    await withDirs({}, (env) => {
+      const row = expectSingleRow(checkRepoRegistration(env))
+      expect(row.status).toBe('fail')
+      expect(row.detail).toMatch(/settings\.json/)
+    })
+  })
+
+  it('fails on malformed settings.json', async () => {
+    await withDirs(
+      { agentFiles: () => ({ 'settings.json': '{not json' }) },
+      (env) => {
+        const row = expectSingleRow(checkRepoRegistration(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/not valid JSON/)
+      },
+    )
+  })
+
+  it('fails when the settings root is not an object', async () => {
+    await withDirs({ agentFiles: () => ({ 'settings.json': '[]' }) }, (env) => {
+      const row = expectSingleRow(checkRepoRegistration(env))
+      expect(row.status).toBe('fail')
+      expect(row.detail).toMatch(/JSON object/)
+    })
+  })
+
+  it('fails when packages is present but not an array', async () => {
+    await withDirs(
+      { agentFiles: () => ({ 'settings.json': '{"packages":"nope"}' }) },
+      (env) => {
+        const row = expectSingleRow(checkRepoRegistration(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/packages/)
+      },
+    )
+  })
+
+  it('fails with an ./install.sh hint when the repo path is absent', async () => {
+    await withDirs(
+      {
+        agentFiles: () => ({
+          'settings.json': settingsJson(['/some/other/repo']),
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkRepoRegistration(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('./install.sh')
+      },
+    )
+  })
+
+  it('treats an absent packages entry as empty (install.sh leniency)', async () => {
+    await withDirs(
+      { agentFiles: () => ({ 'settings.json': '{"theme":"dark"}' }) },
+      (env) => {
+        const row = expectSingleRow(checkRepoRegistration(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('./install.sh')
+      },
+    )
+  })
+})
+
+describe('checkAgentsSymlink', () => {
+  it('passes when the target symlinks to the repo source', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({ 'agents/AGENTS.md': '# agents\n' }),
+        symlinks: ({ repoRoot }) => ({
+          'AGENTS.md': path.join(repoRoot, 'agents', 'AGENTS.md'),
+        }),
+      },
+      (env) => {
+        expect(checkAgentsSymlink(env)).toEqual([
+          {
+            id: 'AGENTS.md',
+            label: 'AGENTS.md',
+            status: 'pass',
+            detail: `${path.join(env.agentDir, 'AGENTS.md')} → ${path.join(env.repoRoot, 'agents', 'AGENTS.md')}`,
+          },
+        ])
+      },
+    )
+  })
+
+  it('fails when the target is absent', async () => {
+    await withDirs(
+      { repoFiles: () => ({ 'agents/AGENTS.md': '# agents\n' }) },
+      (env) => {
+        const row = expectSingleRow(checkAgentsSymlink(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain(path.join(env.agentDir, 'AGENTS.md'))
+        expect(row.detail).toContain('./install.sh')
+      },
+    )
+  })
+
+  it('warns when a valid symlink points elsewhere', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({ 'agents/AGENTS.md': '# agents\n' }),
+        agentFiles: () => ({ 'elsewhere-AGENTS.md': 'user file\n' }),
+        symlinks: ({ agentDir }) => ({
+          'AGENTS.md': path.join(agentDir, 'elsewhere-AGENTS.md'),
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkAgentsSymlink(env))
+        expect(row.status).toBe('warn')
+        expect(row.detail).toMatch(/points to/)
+      },
+    )
+  })
+
+  it('fails on a dangling symlink', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({ 'agents/AGENTS.md': '# agents\n' }),
+        symlinks: () => ({
+          'AGENTS.md': path.join(
+            tmpdir(),
+            'rifle-doctor-no-such-dangling-target',
+          ),
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkAgentsSymlink(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/dangling/)
+      },
+    )
+  })
+
+  it('warns when a real file occupies the target', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({ 'agents/AGENTS.md': '# agents\n' }),
+        agentFiles: () => ({ 'AGENTS.md': 'a real file, not a symlink\n' }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkAgentsSymlink(env))
+        expect(row.status).toBe('warn')
+        expect(row.detail).toMatch(/real file/)
+      },
+    )
+  })
+
+  it('fails when the source file is missing', async () => {
+    await withDirs({}, (env) => {
+      const row = expectSingleRow(checkAgentsSymlink(env))
+      expect(row.status).toBe('fail')
+      expect(row.detail).toMatch(/missing AGENTS source/)
+      expect(row.detail).toContain(
+        path.join(env.repoRoot, 'agents', 'AGENTS.md'),
+      )
     })
   })
 })
