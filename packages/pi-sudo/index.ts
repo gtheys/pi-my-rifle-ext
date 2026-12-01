@@ -85,6 +85,25 @@ export function buildSudoShellCommand(command: string): string {
   return `exec </dev/null; ${command}`
 }
 
+// AIDEV-NOTE: PMR-XQZM — pure subagent-child check, OR-pair convention
+// (pi-interactive-subagents index.ts:1155-1157): !!PI_SUBAGENT_SESSION ||
+// !!PI_SUBAGENT_ID, stamped exec-time on fresh spawns AND subagent_resume.
+// Gate on the OR-pair ONLY — resumed children lack PI_SUBAGENT_AGENT /
+// PI_DENY_TOOLS / PI_SUBAGENT_WORKTREE, and unstamped panes (manual open /
+// intercom handover) keep today's behavior. Set-but-empty counts as absent
+// (matches the !! semantics). Replicated per package on purpose: AGENTS.md
+// forbids cross-package runtime deps.
+export function isSubagentSession(
+  env: Record<string, string | undefined>,
+): boolean {
+  const session = env.PI_SUBAGENT_SESSION
+  if (typeof session === 'string' && session !== '') {
+    return true
+  }
+  const id = env.PI_SUBAGENT_ID
+  return typeof id === 'string' && id !== ''
+}
+
 // ── sudo runner ───────────────────────────────────────────────────────────────
 
 interface SudoResult {
@@ -408,6 +427,30 @@ export default function (pi: ExtensionAPI): void {
             {
               type: 'text',
               text: 'sudo_run requires an interactive terminal session.',
+            },
+          ],
+          details: makeDetails(command, reason, {
+            outcome: 'error',
+            errorKind: 'no-ui',
+          }),
+          isError: true,
+        }
+      }
+
+      // AIDEV-NOTE: PMR-XQZM — subagent children never render the sudo
+      // password overlay; the owner session must run sudo_run itself. Gate
+      // key is the canonical OR-pair (PI_SUBAGENT_SESSION || PI_SUBAGENT_ID —
+      // see isSubagentSession); never the AGENT/DENY_TOOLS/WORKTREE stamps.
+      // Same isError shape as the no-UI branch (errorKind 'no-ui') so clients
+      // handle one shape. Must stay BEFORE onUpdate/notifyAttention/
+      // withUILock so a stamped child never enters the UI mutex or touches
+      // ctx.ui.
+      if (isSubagentSession(process.env)) {
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: 'sudo_run is unavailable in subagent sessions — run it from the owner session.',
             },
           ],
           details: makeDetails(command, reason, {
