@@ -40,6 +40,7 @@ import {
   readAvenSnapshot,
   readFreshBlockers,
   readJiraRef,
+  readPlanRevision,
   readPlanState,
   removeAvenLabel,
   setAvenSessionCwd,
@@ -188,6 +189,7 @@ import {
   createEffectJournal,
   type FlowRunEvent,
   isYoloRun,
+  isYoloRunCurrent,
   projectRunState,
   readRunEvents,
   readRunMode,
@@ -977,6 +979,15 @@ export default function (
       writeGateAnswer: (ref, gate, choice) =>
         writeGateAnswer(ref, gate, choice),
       writeAvenNote: (ref, text) => writeAvenNote(ref, text),
+      // AIDEV-NOTE: PMR-N0D5 — bind a spec approve answer to the CURRENT
+      // plan revision (sha256 of the plan file content at the ticket's
+      // plan-path). Journaled WITH the gate-answer event; spec_approve and
+      // the plan receipt gate refuse a stale answer when the plan later
+      // changed. readPlanRevision is fail-soft (null on aven failure,
+      // absent plan-path metadata, unreadable plan file) and the answer
+      // path treats null/throw as fail-soft too (unbound answer + warning;
+      // the gates then refuse fail-closed until a bound re-answer).
+      bindPlanRevision: (ref) => readPlanRevision(ref),
       appendJournal: async (event) => {
         // AIDEV-NOTE: PMR-V31Z 7.1 — void-context: the aven metadata is the
         // authoritative receipt; the journal append is a best-effort
@@ -1575,6 +1586,11 @@ export default function (
     isYoloRun,
     readRunMode,
     prLandingEffect,
+    // AIDEV-NOTE: PMR-N0D5 — the plan receipt exemption gets the
+    // EPOCH-AWARE yolo reader (bit after the latest run-start, non-terminal
+    // loop, else no exemption). The close-out dispatch above keeps isYoloRun
+    // (terminal-run close-out semantics are pinned, ISC-A-4).
+    isYoloRunCurrent,
   )
   // AIDEV-NOTE: the durable answer-side landing routes are both gone: the
   // head-unpinned route (PMR-R5VB readReviewAnswer) was removed earlier, and
@@ -2696,6 +2712,16 @@ export default function (
       // so old journals and title-less runs stay byte-identical.
       if (titleResult.title !== undefined) {
         runStartEvent.title = titleResult.title
+      }
+      // AIDEV-NOTE: PMR-N0D5 — snapshot the ticket's oneshot-ness AT
+      // run-start (the labels read above is the same read that derived the
+      // start phase — no extra aven call). Journal-first oneshot provenance:
+      // the plan receipt gates consult this snapshot (readOneshotSnapshot),
+      // so a label added mid-run cannot mint the exemption. The key is
+      // OMITTED when false so non-oneshot run-start lines stay
+      // byte-identical to the pre-N0D5 shape.
+      if (labels.includes('oneshot')) {
+        runStartEvent.oneshot = true
       }
       await journal(runStartEvent)
       // AIDEV-NOTE: PMR-T9ZQ 1.2 — owner identity stamp. PROJECTED event (not

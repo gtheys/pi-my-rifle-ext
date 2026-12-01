@@ -186,7 +186,7 @@ stateDiagram-v2
 
 | Phase | Completion label | Who writes it | Gate that must pass first |
 | --- | --- | --- | --- |
-| plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt · personal oneshot: exempt |
+| plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt (PMR-N0D5: bound to the current plan revision; stale answer refuses with a re-answer recovery) · personal oneshot: exempt (run-start snapshot when a journal exists, live label standalone) |
 | implement | `active` | `flow_phase_complete(phase=implement)` | all subtask work green and committed; retry budget 3 not exhausted |
 | validate | `review-passed` | `flow_phase_complete(phase=validate)` | mode gate chain (section 5 and 6) |
 | feedback | `done` | `flow_phase_complete(phase=feedback)` | every finding fixed or ticketed (work) · PR delivered + outcome summary exists (personal) |

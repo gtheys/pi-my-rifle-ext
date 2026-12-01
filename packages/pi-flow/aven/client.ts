@@ -6,6 +6,7 @@
 // that take an AvenRunner param keep doing so (tests inject fakes); index.ts
 // wires avenExec.
 import { execFile } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { loadConfig } from '../config.ts'
 import { resolveAvenRef } from '../flow/aven-resolve-exec.ts'
@@ -14,6 +15,7 @@ import { ALL_LABELS } from '../phase-state.ts'
 import { approveSpec } from '../spec-review/approve.ts'
 import { avenErrorText, parseMetadataBlock } from '../spec-review/aven-spec.ts'
 import { escapeRegExp } from '../spec-review/escape-regexp.ts'
+import { sha256Hex } from '../validate/gate-target.ts'
 
 const execFileAsync = promisify(execFile)
 const AVEN_TIMEOUT_MS = 5_000
@@ -466,6 +468,31 @@ export async function readGateAnswer(
     return value
   }
   return null
+}
+
+// AIDEV-NOTE: PMR-N0D5 — the plan-revision token for the spec-answer
+// binding: sha256 of the plan file's CONTENT at the ticket's plan-path
+// (content hash over mtime — mtime is not stable across checkouts and
+// restores). Best-effort like every read here:
+// null on aven failure, absent plan-path metadata, or an unreadable plan
+// file, and the consumer (specAnswerBindingRefusal) fails closed on null.
+// The workspace threads through showFullGuarded exactly like
+// readGateAnswer, so the binding and the gate answer always resolve the
+// SAME ticket.
+export async function readPlanRevision(
+  ref: string,
+  workspace?: string,
+): Promise<string | null> {
+  const guarded = await showFullGuarded(ref, workspace)
+  if (!guarded.ok) return null
+  const planPath = parseMetadataBlock(guarded.stdout, 'plan-path')
+  if (planPath === null) return null
+  try {
+    const content = await readFile(planPath, 'utf8')
+    return sha256Hex(content)
+  } catch {
+    return null
+  }
 }
 
 /**

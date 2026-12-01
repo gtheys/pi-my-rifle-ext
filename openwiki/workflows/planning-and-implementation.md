@@ -18,8 +18,17 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   out-of-order completion. For the **plan** phase it is also receipt-gated
   (PMR-3MTZ): the fresh write of `planned` refuses unless the human's
   `/flow answer <ref> approve` receipt exists (fail-closed like
-  `spec_approve`); the already-complete fast path stays receipt-free and
-  implement/validate/feedback remain label-order-only.
+  `spec_approve`); the receipt is freshness-checked (PMR-N0D5): the answer
+  must be bound to the current plan revision and the oneshot/yolo
+  exemptions are journal-first/epoch-currency (see the matrix doc); the
+  already-complete fast path stays receipt-free and
+  implement/validate remain label-order-only. The **feedback** phase is
+  close-out gated (PMR-VE27, `flow/lifecycle-policy.ts`): the `done` write
+  — fresh AND already-recorded — re-verifies mode-appropriate close-out
+  evidence and refuses with recovery text otherwise; since PMR-V31Z every
+  mode delivers via PR, so the evidence is the `gh-pr-create` effect
+  journaled by `flow_land`, and mode/yolo provenance comes from the run
+  journal, fail-closed.
 - `flow_land` — the final integrity gate (`tools/land.ts`): verifies
   `review-passed` (+ the `blockers_count` artifact when given) and runs the
   land suite itself before authorizing exactly ONE `git push` + ONE
@@ -31,7 +40,11 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
 - `spec_approve` — the only path from plan-state `review` → `approved`,
   receipt-gated: the HUMAN runs `/flow answer <ref> approve` first (human-only
   slash command; writes the durable approval receipt), then the agent's
-  `spec_approve` accepts — it refuses without the receipt. A `/flow` run
+  `spec_approve` accepts — it refuses without the receipt, and the receipt
+  machinery is freshness-bound (PMR-N0D5): dedup adopts only receipts minted
+  after the latest run-start for the ref, and the approve answer is bound to
+  the plan revision (a plan edit after the answer refuses with a re-answer
+  recovery). A `/flow` run
   pauses gracefully while a spec awaits approval instead of halting, and
   recording the answer auto-resumes the paused run in the same owner session
   (PMR-DMHH): approve re-arms the loop, reject wakes with the refusal signal

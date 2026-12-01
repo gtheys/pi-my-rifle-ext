@@ -72,6 +72,18 @@ export interface AnswerDeps {
     gate: AnswerGate,
     choice: AnswerChoice,
   ): Promise<void> | void
+  // AIDEV-NOTE: PMR-N0D5 — optional plan-revision binding hook for spec
+  // approve answers. Invoked ONLY for choice 'approve' after
+  // the metadata write succeeded; the returned hash (sha256 of the plan
+  // file content at the ticket's plan-path, aven/client.ts
+  // readPlanRevision) is journaled WITH the gate-answer event so
+  // spec_approve / the plan receipt gate can refuse a stale answer after
+  // the plan changed. null or a throw is FAIL-SOFT for the answer (the
+  // human decision stands): the journal event carries no binding and a
+  // warning tells the human the approval is unbindable until a re-answer
+  // — the gates refuse fail-closed on an unbound journal answer.
+  // Dispatcher-owned (index.ts makeAnswerDeps); this module stays pi-free.
+  bindPlanRevision?(ref: string): Promise<string | null>
 }
 
 // AIDEV-NOTE: structural subset of run-state.ts's FlowRunEvent 'gate-answer'
@@ -85,6 +97,7 @@ type FlowRunEventSubset = {
   ref: string
   gate: 'spec-review'
   choice: AnswerChoice
+  planRevision?: string
 }
 
 export async function executeFlowAnswer(
@@ -119,14 +132,36 @@ export async function executeFlowAnswer(
   // 3. Local journal projection — best effort. Spec-gate answers journal as
   // 'spec-review'; the 'code-review' journal kind belongs to the deleted
   // review gate (PMR-V31Z 7.1) and is never written from here anymore.
+  // AIDEV-NOTE: PMR-N0D5 — a spec approve answer binds to the CURRENT plan
+  // revision (content hash at the ticket's plan-path) journaled WITH the
+  // answer; the key is omitted (never undefined) when unresolvable so the
+  // journal line stays byte-identical to the pre-N0D5 shape. A null or
+  // throwing binding hook is SILENT here (notify counts are pinned by
+  // flow.test.ts): the answer still stands and journals unbound, and the
+  // gates (spec_approve / flow_phase_complete plan) refuse fail-closed on
+  // an unbound journaled answer with the exact re-answer recovery.
+  const journalEvent: FlowRunEventSubset = {
+    kind: 'gate-answer',
+    at: deps.now(),
+    ref,
+    gate: 'spec-review',
+    choice,
+  }
+  if (choice === 'approve') {
+    if (deps.bindPlanRevision !== undefined) {
+      let bound: string | null = null
+      try {
+        bound = await deps.bindPlanRevision(ref)
+      } catch {
+        bound = null
+      }
+      if (bound !== null) {
+        journalEvent.planRevision = bound
+      }
+    }
+  }
   try {
-    await deps.appendJournal({
-      kind: 'gate-answer',
-      at: deps.now(),
-      ref,
-      gate: 'spec-review',
-      choice,
-    })
+    await deps.appendJournal(journalEvent)
   } catch {
     // Swallowed: journal is a projection, the aven metadata is authoritative.
   }

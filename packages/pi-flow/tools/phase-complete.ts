@@ -36,6 +36,7 @@ import { Type } from 'typebox'
 import {
   readAvenLabels,
   readGateAnswer,
+  readPlanRevision,
   writeAvenLabel,
 } from '../aven/client.ts'
 import { checkPhaseCompletion } from '../flow/label-gate.ts'
@@ -49,7 +50,10 @@ import {
   createReceiptJournal,
   isYoloRun,
   type ReceiptJournal,
+  readOneshotSnapshot,
   readRunMode,
+  readSpecAnswerBinding,
+  specAnswerBindingRefusal,
 } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
 import type { WorkMode } from '../work-mode.ts'
@@ -106,6 +110,19 @@ function closeoutRefusalResult(
   )
 }
 
+// AIDEV-NOTE: PMR-N0D5 — isError shaping shared by the plan receipt gate's
+// refusal legs (missing receipt, stale plan-revision binding); same
+// refused=true policy-refusal details as closeoutRefusalResult.
+function planGateRefusalResult(
+  text: string,
+): AgentToolResult<PhaseCompleteDetails> {
+  return toolResult(
+    text,
+    { ok: false, refused: true, already: false, reason: text, label: '' },
+    { isError: true },
+  )
+}
+
 // AIDEV-NOTE: PMR-4S6V — receipts defaults to the real run-journal-backed
 // journal so index.ts stays untouched. record is best-effort: a journal
 // failure must never turn a successful gate transition into a tool error
@@ -134,6 +151,16 @@ export function registerPhaseCompleteTool(
   // ancestry param PMR-VE27 added here is DELETED with the local-merge
   // landing it proved; prEffectFn is the only proof probe left.
   prEffectFn?: (ref: string) => Promise<PrEffectProbe>,
+  // AIDEV-NOTE: PMR-N0D5 — epoch-aware yolo read for the PLAN receipt
+  // exemption ONLY. No module default: absent falls back to isYoloRunFn
+  // (the pre-N0D5 projection reader) so every existing injection and the
+  // feedback close-out dispatch keep their exact semantics (ISC-A-4); the
+  // PRODUCTION wiring passes isYoloRunCurrent at the index.ts registration
+  // seam, giving the exemption journal currency (bit after the latest
+  // run-start, non-terminal loop, else no exemption). The close-out yolo
+  // read below stays on isYoloRunFn — a terminal run's close-out dispatch
+  // is pinned behavior, not an exemption.
+  planYoloFn?: (ref: string) => Promise<boolean>,
 ): void {
   let effectiveReceipts = receipts
   if (writer !== undefined) {
@@ -153,7 +180,7 @@ export function registerPhaseCompleteTool(
     promptGuidelines: [
       'Call flow_phase_complete to close a flow phase — never run `aven edit <ref> --label <lifecycle>` yourself; that mutation is blocked.',
       'A refusal carries the gate reason (missing prior phase); run the missing phase, do not retry the call.',
-      'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt) — call flow_phase_complete right away for oneshots.',
+      'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. The receipt is also FRESHNESS-checked (PMR-N0D5): a refusal naming a stale plan-revision binding or a missing binding means the plan changed after the approval was recorded — the human re-runs `/flow answer <ref> approve` once the plan is final, then the gate re-checks. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt) — call flow_phase_complete right away for oneshots.',
       'flow_phase_complete(feedback) is close-out gated: every mode needs the gh-pr-create effect declared via `flow_land <ref> route=pr` first (personal delivers via PR, PMR-V31Z), then re-call. The gate re-verifies even when done is already recorded — never bypass it with raw aven commands.',
     ],
     parameters: Type.Object({
@@ -270,11 +297,36 @@ export function registerPhaseCompleteTool(
       // not yolo → full gate). The receiptMetadataMutation bash interceptor
       // in index.ts stays untouched: the exemption is this explicit branch
       // in the gate check, never a forged receipt.
-      if (
-        params.phase === 'plan' &&
-        !labels.includes('oneshot') &&
-        !(await isYoloRunFn(params.ref))
-      ) {
+      // AIDEV-NOTE: PMR-N0D5 — provenance/currency tightening of BOTH
+      // exemption paths (the exemption SHAPE is unchanged):
+      //   • Oneshot is JOURNAL-FIRST: a journaled run-start for the ref
+      //     switches the exemption to the run-start oneshot snapshot (the
+      //     ticket's label state at start time), so a mid-run label add
+      //     cannot mint it; null snapshot (no journaled run-start) keeps the
+      //     live-label fallback for truly standalone calls (sanctioned
+      //     policy decision, aven note H4NADAF97Y6HD1QF).
+      //   • Yolo rides planYoloFn (production: isYoloRunCurrent — bit
+      //     journaled after the latest run-start, non-terminal loop, else
+      //     no exemption).
+      //   • The approve answer is BOUND to the plan revision: a plan edit
+      //     after the answer, an unbound journaled answer, or an
+      //     unresolvable plan revision refuse with the re-answer recovery
+      //     (specAnswerBindingRefusal). No journal → standalone
+      //     metadata-only gate, unchanged (PMR-FA3D).
+      const oneshotSnapshot = await readOneshotSnapshot(params.ref)
+      let planOneshot: boolean
+      if (oneshotSnapshot !== null) {
+        planOneshot = oneshotSnapshot
+      } else {
+        planOneshot = labels.includes('oneshot')
+      }
+      let planYolo: boolean
+      if (planYoloFn !== undefined) {
+        planYolo = await planYoloFn(params.ref)
+      } else {
+        planYolo = await isYoloRunFn(params.ref)
+      }
+      if (params.phase === 'plan' && !planOneshot && !planYolo) {
         const answer = await readGateAnswer(params.ref, 'spec')
         if (answer !== 'approve') {
           let found: string
@@ -283,18 +335,23 @@ export function registerPhaseCompleteTool(
           } else {
             found = answer
           }
-          const text = `flow_phase_complete refused: no human approval receipt for plan on ${params.ref} — the human must run /flow answer ${params.ref} approve (human-only slash command; the receipt is the exact-ref-guarded aven spec-answer metadata). Found: ${found}. After the human answers, re-call flow_phase_complete.`
-          return toolResult(
-            text,
-            {
-              ok: false,
-              refused: true,
-              already: false,
-              reason: text,
-              label: '',
-            },
-            { isError: true },
+          return planGateRefusalResult(
+            `flow_phase_complete refused: no human approval receipt for plan on ${params.ref} — the human must run /flow answer ${params.ref} approve (human-only slash command; the receipt is the exact-ref-guarded aven spec-answer metadata). Found: ${found}. After the human answers, re-call flow_phase_complete.`,
           )
+        }
+        const binding = await readSpecAnswerBinding(params.ref)
+        if (binding.hasJournal) {
+          const currentRevision = await readPlanRevision(params.ref)
+          const bindingRefusal = specAnswerBindingRefusal(
+            binding,
+            currentRevision,
+            params.ref,
+          )
+          if (bindingRefusal !== null) {
+            return planGateRefusalResult(
+              `flow_phase_complete refused: ${bindingRefusal}`,
+            )
+          }
         }
       }
       const written = await writeAvenLabel(params.ref, label)

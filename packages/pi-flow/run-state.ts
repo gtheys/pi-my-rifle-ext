@@ -132,6 +132,16 @@ export type FlowRunEvent =
        * are byte-identical. Resolve with run-title.ts at the index.ts write
        * seam; render is Phase 2 (flow/run-health.ts). */
       title?: string
+      /**
+       * AIDEV-NOTE: PMR-N0D5 — oneshot-ness of the ticket AT run-start,
+       * snapshotted from the aven labels so mid-run label mutation cannot
+       * mint the oneshot receipt-gate exemption (journal-first provenance:
+       * readOneshotSnapshot). Additive only — the projection ignores it (the
+       * applyEvent run-start fold builds its state from fixed fields), and
+       * the key is OMITTED when false so non-oneshot run-start lines stay
+       * byte-identical to the pre-PMR-N0D5 shape. ABSENT means NOT oneshot
+       * at start, for old journals and new non-oneshot runs alike. */
+      oneshot?: boolean
     }
   | {
       kind: 'phase-start'
@@ -206,6 +216,16 @@ export type FlowRunEvent =
       ref: string
       gate: Extract<GateJournalKind, 'spec-review' | 'code-review'>
       choice: JournalAnswerChoice
+      /**
+       * AIDEV-NOTE: PMR-N0D5 — plan-revision binding for spec approve
+       * answers: the sha256 of the plan file at the ticket's plan-path,
+       * hashed at answer time and journaled WITH the answer, so spec_approve
+       * and the plan receipt gate can refuse a stale answer after the plan
+       * changed (recovery: re-run /flow answer). Optional so pre-PMR-N0D5
+       * journals stay valid; applyEvent copies it only when it is a
+       * non-empty string (lenient-parse drift protection), and review-gate
+       * answers never carry it. */
+      planRevision?: string
     }
   | {
       /**
@@ -574,6 +594,8 @@ export interface GateAnswerRecord {
   gate: GateJournalKind
   choice: JournalAnswerChoice
   at: string
+  /** AIDEV-NOTE: PMR-N0D5 — plan content hash bound at answer time. */
+  planRevision?: string
 }
 
 export interface SubtaskRangesRecord {
@@ -929,12 +951,24 @@ export function applyEvent(
       const answers = (state.gateAnswers ?? []).filter(
         (a) => a.gate !== event.gate,
       )
+      // AIDEV-NOTE: PMR-N0D5 — the plan-revision binding lands in the
+      // projection only when it is a non-empty string (lenient-parse drift
+      // protection, same invariant as the yolo/owner folds above): a corrupt
+      // line must not project a state the guard would reject.
+      const record: GateAnswerRecord = {
+        gate: event.gate,
+        choice: event.choice,
+        at: event.at,
+      }
+      if (
+        typeof event.planRevision === 'string' &&
+        event.planRevision.length > 0
+      ) {
+        record.planRevision = event.planRevision
+      }
       return {
         ...state,
-        gateAnswers: [
-          ...answers,
-          { gate: event.gate, choice: event.choice, at: event.at },
-        ],
+        gateAnswers: [...answers, record],
         updatedAt: event.at,
       }
     }
@@ -1083,7 +1117,13 @@ export function isFlowRunState(value: unknown): value is FlowRunState {
         ANSWER_CHOICES.includes(
           (a as Record<string, unknown>).choice as JournalAnswerChoice,
         ) &&
-        typeof (a as Record<string, unknown>).at === 'string',
+        typeof (a as Record<string, unknown>).at === 'string' &&
+        // AIDEV-NOTE: PMR-N0D5 — the binding is optional (pre-N0D5 records);
+        // when present it must be a non-empty string.
+        ((a as Record<string, unknown>).planRevision === undefined ||
+          (typeof (a as Record<string, unknown>).planRevision === 'string' &&
+            ((a as Record<string, unknown>).planRevision as string).length >
+              0)),
     )
     if (!answersOk) return false
   }
@@ -1379,6 +1419,205 @@ export async function readRunMode(ref: string): Promise<WorkMode | null> {
 }
 
 /**
+ * AIDEV-NOTE: PMR-N0D5 — ISO-timestamp ordering for the epoch rules.
+ * Journal `at` fields are `new Date().toISOString()` output, but journals
+ * parse leniently, so numeric Date.parse comparison is primary and a
+ * lexicographic fallback covers unparseable values. `>=` (not `>`) is the
+ * epoch-open convention: an event stamped in the same millisecond as the
+ * run-start belongs to the new epoch (a receipt can only be journaled once
+ * run state exists, so it can never predate its epoch in practice).
+ */
+function atOrAfter(eventAt: string, sinceAt: string): boolean {
+  const a = Date.parse(eventAt)
+  const b = Date.parse(sinceAt)
+  if (Number.isNaN(a) || Number.isNaN(b)) return eventAt >= sinceAt
+  return a >= b
+}
+
+/**
+ * AIDEV-NOTE: PMR-N0D5 — PURE yolo-exemption currency over journal events.
+ * The journaled yolo bit exempts only when ALL of these hold:
+ *   1. a run-start exists for the ref (no journal / no run-start = no
+ *      exemption — standalone calls are never yolo-exempt);
+ *   2. the bit was journaled AT or AFTER the latest run-start (a bit from a
+ *      previous run epoch is stale);
+ *   3. the latest loop snapshot in the CURRENT epoch is non-terminal
+ *      (running/paused/absent — halted/done runs fail closed).
+ * Each new run-start resets both the bit and the terminal flag, so the
+ * scan is epoch-correct by construction. This is deliberately separate
+ * from isYoloRun: the projection reader also feeds the close-out mode
+ * dispatch and the /flow terminal machinery, whose semantics are pinned
+ * elsewhere (ISC-A-4) and must NOT flip on terminal runs.
+ */
+export function yoloRunCurrentFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): boolean {
+  let runStartAt: string | null = null
+  let yoloCurrent = false
+  let terminal = false
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      runStartAt = event.at
+      yoloCurrent = false
+      terminal = false
+      continue
+    }
+    if (runStartAt === null) continue
+    if (event.kind === 'run-input') {
+      if (event.input.yolo === true) {
+        yoloCurrent = true
+      }
+      continue
+    }
+    if (event.kind === 'loop-state') {
+      if (event.loop.status === 'halted' || event.loop.status === 'done') {
+        terminal = true
+      }
+    }
+  }
+  if (runStartAt === null) return false
+  if (terminal) return false
+  return yoloCurrent
+}
+
+/**
+ * AIDEV-NOTE: PMR-N0D5 — the epoch-aware yolo read for the RECEIPT gates
+ * (spec_approve's exemption and the plan receipt gate in
+ * tools/phase-complete.ts): journaled-after-latest-run-start plus
+ * non-terminal, else no exemption (fail closed). JOURNAL-based like
+ * readRunMode, so it works for standalone tool use even when the daemon
+ * owns the projection.
+ */
+export async function isYoloRunCurrent(ref: string): Promise<boolean> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return false
+  return yoloRunCurrentFromEvents(events, ref)
+}
+
+/**
+ * AIDEV-NOTE: PMR-N0D5 — PURE oneshot provenance over journal events:
+ * the LAST run-start event's `oneshot` snapshot (the ticket's label state
+ * AT start time). Returns null when the journal has NO run-start for the
+ * ref — the consumer's signal to fall back to the live label read for
+ * truly standalone calls (the sanctioned journal-first/label-fallback
+ * policy). A journal WITH a run-start always answers with the snapshot:
+ * absent/false both mean the exemption was not minted at start, so a
+ * mid-run label add is inert (and old pre-N0D5 journals fail closed to
+ * the human gate rather than trusting a live agent-writable label).
+ */
+export function oneshotSnapshotFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): boolean | null {
+  let oneshot: boolean | null = null
+  for (const event of events) {
+    if (event.kind !== 'run-start') continue
+    if (event.ref !== ref) continue
+    oneshot = event.oneshot === true
+  }
+  return oneshot
+}
+
+/**
+ * AIDEV-NOTE: PMR-N0D5 — journal-backed oneshot snapshot read (see
+ * oneshotSnapshotFromEvents for the contract). Fail-soft: an unreadable
+ * journal is the same as no journal (null → live-label fallback),
+ * mirroring the ReceiptJournal best-effort boundary.
+ */
+export async function readOneshotSnapshot(
+  ref: string,
+): Promise<boolean | null> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return null
+  return oneshotSnapshotFromEvents(events, ref)
+}
+
+/**
+ * AIDEV-NOTE: PMR-N0D5 — the journaled binding of a spec approve answer to
+ * a plan revision. `hasJournal` is true when ANY journal evidence exists
+ * for the ref (a gate-answer is journaled even for standalone answers via
+ * the journal-only route, so standalone approvals are bound too);
+ * `boundRevision` is the planRevision of the LATEST journaled spec-review
+ * approve answer, or null when that latest answer is unbound (pre-N0D5
+ * journal, or answered while the plan-path was unresolvable — both
+ * fail closed at the gates). Consumers: spec_approve and the plan receipt
+ * gate, via specAnswerBindingRefusal.
+ */
+export interface SpecAnswerBinding {
+  hasJournal: boolean
+  boundRevision: string | null
+}
+
+export function specAnswerBindingFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): SpecAnswerBinding {
+  let boundRevision: string | null = null
+  let sawApproveAnswer = false
+  for (const event of events) {
+    if (event.kind !== 'gate-answer') continue
+    if (event.ref !== ref) continue
+    if (event.gate !== 'spec-review') continue
+    if (event.choice !== 'approve') continue
+    sawApproveAnswer = true
+    if (
+      typeof event.planRevision === 'string' &&
+      event.planRevision.length > 0
+    ) {
+      boundRevision = event.planRevision
+    } else {
+      // The latest approve answer is unbound: it supersedes any older
+      // binding (fail-closed — the human must re-answer to bind).
+      boundRevision = null
+    }
+  }
+  return { hasJournal: sawApproveAnswer || events.length > 0, boundRevision }
+}
+
+/**
+ * AIDEV-NOTE: PMR-N0D5 — journal-backed binding read (see
+ * specAnswerBindingFromEvents). An absent/unreadable journal yields
+ * hasJournal:false → the gates skip binding enforcement entirely, which
+ * is exactly the standalone (never-flowed) case.
+ */
+export async function readSpecAnswerBinding(
+  ref: string,
+): Promise<SpecAnswerBinding> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return { hasJournal: false, boundRevision: null }
+  return specAnswerBindingFromEvents(events, ref)
+}
+
+/**
+ * AIDEV-NOTE: PMR-N0D5 — shared refusal classifier for the spec-answer
+ * gates. Returns null when the answer may proceed (no journal → standalone
+ * metadata-only gate, PMR-FA3D; or bound revision === current revision),
+ * else the fail-closed reason WITH the re-answer recovery. A null
+ * `currentRevision` means the plan revision could not be resolved at gate
+ * time (aven failure, absent plan-path metadata, unreadable plan file) —
+ * unbindable → fail closed.
+ */
+export function specAnswerBindingRefusal(
+  binding: SpecAnswerBinding,
+  currentRevision: string | null,
+  ref: string,
+): string | null {
+  if (!binding.hasJournal) return null
+  if (currentRevision === null) {
+    return `the plan revision could not be resolved for ${ref} (no readable plan-path metadata or the plan file is missing) — the approval is unbindable; fix the plan-path metadata or restore the plan file, then re-run /flow answer ${ref} approve`
+  }
+  if (binding.boundRevision === null) {
+    return `no plan-revision-bound approval is journaled for ${ref} (the recorded answer predates revision binding or was recorded without a resolvable plan) — re-run /flow answer ${ref} approve to bind the approval to the current plan`
+  }
+  if (binding.boundRevision !== currentRevision) {
+    return `the plan changed after the approval was recorded for ${ref} (the journaled approval is bound to a different plan revision than the current plan file) — the answer is stale; re-run /flow answer ${ref} approve once the plan is final`
+  }
+  return null
+}
+
+/**
  * Read a run's journal events in order (PMR-EA8X). The journal is the
  * evidence record — /flow-cost rolls up from these events. Null when the
  * ref is invalid or no journal exists; torn tail lines are skipped.
@@ -1418,6 +1657,17 @@ export interface ReceiptQuery {
   target: string
   /** When set, adopt only if the receipt's headSha matches exactly. */
   headSha?: string
+  /**
+   * AIDEV-NOTE: PMR-N0D5 — current-run binding: adopt only receipts minted
+   * AT or AFTER the latest run-start for the ref (same-run idempotent
+   * adoption stays, receipts from a previous run epoch stop deduping).
+   * Deliberately OPT-IN: spec_approve passes it; the other receipt consumers
+   * (flow_land's head-pinned adoption, landing re-verification) keep the
+   * raw-journal lookup — a reviewed-head receipt from a previous epoch is
+   * still valid landing authority, so tightening find() globally would
+   * break sanctioned restarts. No journaled run-start at all → nothing is
+   * current (the PMR-FA3D standalone degradation). */
+  currentRunEpoch?: boolean
 }
 
 /**
@@ -1480,12 +1730,33 @@ export function createReceiptJournal(
     try {
       const events = await readRunEvents(agentDir, query.ref, io)
       if (events === null) return null
+      // AIDEV-NOTE: PMR-N0D5 — the epoch rule is evaluated over the raw
+      // journal: the LAST run-start event for the ref opens the current run
+      // epoch, and a receipt only dedupes when it was minted at/after it.
+      // `>=` (not `>`) is deliberate: a receipt can only be journaled once
+      // run state exists, so a same-millisecond receipt belongs to the
+      // current epoch, never to a superseded one.
+      let epochStartAt: string | null = null
+      if (query.currentRunEpoch === true) {
+        for (const event of events) {
+          if (event.kind === 'run-start' && event.ref === query.ref) {
+            epochStartAt = event.at
+          }
+        }
+        if (epochStartAt === null) return null
+      }
       for (const event of events) {
         if (event.kind !== 'command-receipt') continue
         if (event.ref !== query.ref) continue
         if (event.command !== query.command) continue
         if (event.target !== query.target) continue
         if (query.headSha !== undefined && event.headSha !== query.headSha)
+          continue
+        if (
+          query.currentRunEpoch === true &&
+          epochStartAt !== null &&
+          !atOrAfter(event.at, epochStartAt)
+        )
           continue
         const receipt: CommandReceiptRecord = {
           command: event.command,

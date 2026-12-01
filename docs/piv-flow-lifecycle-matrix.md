@@ -43,7 +43,7 @@ receipt, `yolo` only personal mode (work-yolo refused at start, existing).
 
 | Entrypoint | Classification | Guard |
 | --- | --- | --- |
-| `flow_phase_complete` fresh | M | order + human `spec-answer=approve` receipt; oneshot-label / journaled-yolo exemptions (unchanged; freshness = child ticket, see deferrals) |
+| `flow_phase_complete` fresh | M | order + human `spec-answer=approve` receipt (PMR-N0D5 freshness: the answer must be bound to the CURRENT plan revision and resolvable; mismatch/unbound/unresolvable refuse with a re-answer recovery); oneshot exemption is journal-first (run-start `oneshot` snapshot; live label only when no journaled run-start), journaled-yolo exemption is epoch-currency (`isYoloRunCurrent`: bit after the latest run-start, non-terminal loop) |
 | `flow_phase_complete` already | A | idempotent fast path, receipt-free (PMR-4S6V, unchanged) |
 | live settle (plan) | M | label presence, plan-state=review pause, fail-closed reads (existing) |
 | loop start / `/flow` resume at plan | M | label-derived mapping + fail-closed snapshot reads (existing) |
@@ -113,7 +113,7 @@ fail-safe default).
 | Entrypoint | Classification |
 | --- | --- |
 | `/flow answer` (human-only slash) | M — receipt-first (existing) |
-| `spec_approve` | M — receipt + oneshot/yolo exemptions (existing; freshness = child ticket, see deferrals) |
+| `spec_approve` | M — receipt (current-run binding: only receipts minted at/after the latest run-start dedupe; same-run idempotent adoption preserved; no journaled run-start → never adopt, PMR-FA3D standalone degradation kept) + oneshot/yolo exemptions (journal-first snapshot / epoch-currency as the plan gate above) + plan-revision binding on the approve answer (stale/unbound/unresolvable refuse with re-answer recovery) |
 | `flow_submit` | advisory only — never authorizes a transition (unchanged) |
 | work-yolo run start | M — refused at `FlowLoop.start` (existing) |
 
@@ -151,6 +151,9 @@ exports every new decision, and these sinks consult it:
 | `reconcileTerminalEntry` | `index.ts` `/flow` all-labels done branch, before the terminal treatment — yolo via `isYoloRun`, landed probe resolves the worktree binding-first/note-second (`resolveDoneWorktree`, null when unresolvable), prEffect via `prLandingEffect`, receipt via `hasCloseoutReceipt` | terminal → existing cleanup byte-identical; landing-continuation → fall through to the normal start path at validate with `landingContinuationSuffix(ref)`; abort → warning notify + return (nothing destroyed, no cleanup, no run) |
 | `eligibleLandingRoute` | `tools/land.ts` execute top (before the ref-mismatch gate) — mode via `readModeFn`, yolo via `isYoloRunFn` | refusal naming the eligible route + provenance |
 | `probeLanded` / `resolveCloseoutProofs` / `closeoutHaltReason` / `phaseEntryHaltReason` | shared fail-closed probe plumbing + halt texts for the loop sinks (extracted from the policy module to keep `loop-settle.ts` within its line budget) | a thrown probe maps to the failure leg, never a pass; an absent dep maps to null → refuse |
+| `yoloRunCurrentFromEvents` / `isYoloRunCurrent` (PMR-N0D5) | the RECEIPT gates only: `spec_approve`'s exemption (default reader) and the plan receipt gate (`planYoloFn` wired to `isYoloRunCurrent` in index.ts; the module fallback keeps `isYoloRunFn` so existing injections and the close-out dispatch are untouched) | bit stale (pre-run-start) or terminal loop → no exemption → the full human gate applies |
+| `readOneshotSnapshot` / `oneshotSnapshotFromEvents` (PMR-N0D5) | both plan-receipt gates (`spec_approve`, `flow_phase_complete` plan): journal-first oneshot provenance; null (no journaled run-start) → live-label fallback | snapshot false/absent with a journal → no exemption → the full human gate applies |
+| `specAnswerBindingFromEvents` / `readSpecAnswerBinding` / `specAnswerBindingRefusal` (PMR-N0D5) | both plan-receipt gates after the answer reads `approve`: compares the journaled binding to the current plan hash (`readPlanRevision`, aven/client.ts) | no journal → skip (PMR-FA3D); unresolvable/unbound/mismatch → isError refusal naming `/flow answer <ref> approve` |
 
 Production closures live in `index.ts` near the existing ancestry probe:
 `prLandingEffect` (the `PrEffectProbe` tri-state: `readRunEvents` pre-check
@@ -205,10 +208,34 @@ cells above reflect them.
   `landing-guard.ts` is byte-identical (reused by import, ISC-A-3); the
   bash interceptors' global-option coverage is defense in depth, not a
   security boundary (labels stay claims reconciled at the M consumers).
-- **Known deferral.** Receipt/yolo-exemption freshness (adoption across
-  runs, plan-review epoch binding, yolo terminal staleness, oneshot label
-  provenance) is a child ticket under this epic (ISC-11); the plan and
-  `spec_approve` rows above keep their "freshness = child ticket" mark.
+- **Freshness/provenance as-built (PMR-N0D5, child of the deferral below).**
+  Receipt adoption, the yolo exemption, and the oneshot exemption are bound
+  to the current run epoch: currency = journaled AFTER the latest `run-start`
+  for the ref. `spec_approve` adoption is current-run-bound (`ReceiptQuery`
+  `currentRunEpoch`, opt-in so flow_land's landing-authority lookup is
+  untouched); yolo exemption reads use `isYoloRunCurrent` (terminal
+  halted/done loops fail closed; the close-out mode dispatch deliberately
+  keeps `isYoloRun`); the oneshot exemption keys on the run-start `oneshot`
+  snapshot when a journaled run-start exists (mid-run label mutation cannot
+  mint it) and falls back to the live label only for truly standalone calls
+  (sanctioned policy decision, aven note H4NADAF97Y6HD1QF: journal-first,
+  label fallback). The approve answer is bound to the plan revision: the
+  `/flow answer` path journals the sha256 of the plan file content at the
+  ticket's plan-path WITH the gate-answer event (`readPlanRevision`, content
+  hash preferred over mtime), and both receipt gates compare it to the
+  current plan (`specAnswerBindingRefusal`) — a plan edit after the answer,
+  an unbound journaled answer, or an unresolvable plan revision refuse
+  naming the re-answer recovery; no journal at all keeps the standalone
+  metadata-only gate (PMR-FA3D preserved). Provenance class, honestly: this
+  is SANCTIONED-RUN provenance — the run journal's own append-only integrity,
+  the same class as every other journaled receipt — not cryptographic proof
+  of who edited what; `landing-guard.ts` stays byte-identical and
+  `mergeSeedInput`'s journaled-seed rules are untouched.
+- **Known deferral (superseded by PMR-N0D5 above).** The original deferral
+  of receipt/yolo/oneshot freshness (adoption across runs, plan-review
+  epoch binding, yolo terminal staleness, oneshot label provenance) is
+  IMPLEMENTED as of PMR-N0D5; the plan and `spec_approve` rows above
+  describe the as-built behavior.
 - **Sink pins encoding the terminal behavior change.** The two rewritten
   done-branch pins in `packages/pi-flow/test/flow.test.ts` are the
   behavioral record of the terminal re-entry change: *done + unmerged →
