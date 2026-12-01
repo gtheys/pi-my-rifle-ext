@@ -68,6 +68,11 @@ export interface PlanPromptInput {
 // unregistered label once the phase registry is non-empty — before PMR-S7FQ an
 // honest route-gate submission could only ever warn. Rename in flow/steps.ts
 // must be reflected here and in docs/pi-flow-observability.md §5.
+// PMR-AYMZ — the journaled ok=true row is now ALSO the evidence half of the
+// mid-run oneshot plan-gate exemption in tools/phase-complete.ts (the live
+// `oneshot` label is the other half); step 3/4 below name that gate role
+// while the row itself stays advisory — it never replaces the
+// ask_user_question confirmation or the phase-completion label.
 const APPROVAL_SUFFIX = `
 Approval is recorded by the HUMAN, not the agent: the human runs
 "/flow answer <ticket ref> approve" (a human-only slash command that writes
@@ -147,15 +152,19 @@ Personal aven flow. Steps:
    confirmation.
    Advisory: journal this route gate with the flow_submit tool using
    step="plan.route-confirmed" and output.phase="plan" — the registered
-   evidence-only name; advisory only, it never replaces this confirmation or
-   the phase-completion label.
+   evidence-only name. The journaled ok=true event is the evidence half of
+   the mid-run oneshot plan-gate exemption (PMR-AYMZ): together with the
+   live "oneshot" label set in step 4 it satisfies the plan gate. It still
+   never replaces this human confirmation or the phase-completion label.
 4. If confirmed as oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,
    - the plan for this ticket IS its description; skip writing a plan file,
    - set the ticket status to "todo",
    - skip spec approval ENTIRELY: do NOT send the ticket into spec review
-     (no plan-state metadata, no spec_approve or /spec-review wait). Call
+     (no plan-state metadata, no spec_approve or /spec-review wait). The
+     step-3 route journal plus the label set here satisfy the plan gate
+     (PMR-AYMZ), so flow_phase_complete completes receipt-free. Call
      the flow_phase_complete tool with ref=${input.ref} and phase="plan"
      ${oneshotClosing}
 5. If confirmed as plan:
