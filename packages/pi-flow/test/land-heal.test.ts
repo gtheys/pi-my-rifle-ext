@@ -67,14 +67,13 @@ function landExecute(
   }
   registerLandTool(
     mockPi as unknown as Parameters<typeof registerLandTool>[0],
-    landingState,
-    activeRef,
-    runSuite,
-    undefined,
-    undefined,
-    undefined,
-    memEffects(),
-    healBinding,
+    {
+      state: landingState,
+      activeRef,
+      runSuite,
+      effects: memEffects(),
+      healBinding,
+    },
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return execute

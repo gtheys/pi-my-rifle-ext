@@ -52,15 +52,15 @@ function landExecute(
   }
   registerLandTool(
     mockPi as unknown as Parameters<typeof registerLandTool>[0],
-    landingState,
-    () => null,
-    runSuite,
-    undefined,
-    // PMR-4S6V: receipts adopt only at an unchanged HEAD, so these tests
-    // pin a resolvable HEAD ('aaa111') the recorded receipts match.
-    options?.resolveHead ?? (async () => 'aaa111'),
-    undefined,
-    memEffects(),
+    {
+      state: landingState,
+      activeRef: () => null,
+      runSuite,
+      // PMR-4S6V: receipts adopt only at an unchanged HEAD, so these tests
+      // pin a resolvable HEAD ('aaa111') the recorded receipts match.
+      resolveHead: options?.resolveHead ?? (async () => 'aaa111'),
+      effects: memEffects(),
+    },
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return execute
@@ -97,9 +97,11 @@ test('schema has no route parameter and accepts a route-free call (PMR-V31Z 4.1)
   }
   registerLandTool(
     schemaPi as unknown as Parameters<typeof registerLandTool>[0],
-    landingState,
-    () => null,
-    greenSuite,
+    {
+      state: landingState,
+      activeRef: () => null,
+      runSuite: greenSuite,
+    },
   )
   const props = (parameters as { properties: Record<string, unknown> })
     .properties
@@ -356,13 +358,14 @@ function landHarness(options?: {
   }
   registerLandTool(
     mockPi as unknown as Parameters<typeof registerLandTool>[0],
-    landing,
-    () => null,
-    countingSuite,
-    receipts,
-    options?.resolveHead ?? (async () => 'aaa111'),
-    undefined,
-    options?.effects ?? memEffects(),
+    {
+      state: landing,
+      activeRef: () => null,
+      runSuite: countingSuite,
+      receipts,
+      resolveHead: options?.resolveHead ?? (async () => 'aaa111'),
+      effects: options?.effects ?? memEffects(),
+    },
   )
   if (!execute) throw new Error('flow_land tool not registered')
   return { execute, suiteRuns: () => suiteRunCount, receipts }
@@ -484,9 +487,11 @@ test('receipt adoption: receipts and resolveHead are optional (defaults wired)',
   }
   registerLandTool(
     mockPi as unknown as Parameters<typeof registerLandTool>[0],
-    createLandingState(),
-    () => null,
-    greenSuite,
+    {
+      state: createLandingState(),
+      activeRef: () => null,
+      runSuite: greenSuite,
+    },
   )
   assert.equal(registered, true)
 })

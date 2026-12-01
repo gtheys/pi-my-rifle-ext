@@ -208,9 +208,11 @@ describe('flow_land ref validation', () => {
     }
     registerLandTool(
       mockPi as unknown as Parameters<typeof registerLandTool>[0],
-      createLandingState(),
-      () => activeRef,
-      async () => ({ ok: true, summary: 'ok' }),
+      {
+        state: createLandingState(),
+        activeRef: () => activeRef,
+        runSuite: async () => ({ ok: true, summary: 'ok' }),
+      },
     )
     if (!execute) throw new Error('flow_land tool not registered')
     return execute

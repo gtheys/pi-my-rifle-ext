@@ -338,40 +338,61 @@ export async function defaultResolveHead(cwd?: string): Promise<string | null> {
 // (kind 'stale' = merge-base-behind-tip vs kind 'refuse') lived here until
 // PMR-V31Z deleted them with the merge-main consumer and the
 // sanctioned-rebase subsystem (4.2/5.1).
-export function registerLandTool(
-  pi: ExtensionAPI,
-  state: LandingState,
+// AIDEV-NOTE: PMR-XNVV — the registerLandTool signature collapsed from 9
+// positional params into RegisterLandToolOptions: harnesses pass named fakes
+// without undefined holes (the trailing optionals used to force
+// `undefined, undefined, ...` threading at every call site). Required
+// fields first; optional seams keep their exact production defaults
+// (receipts/effects via getAgentDir(), resolveHead, writer/healBinding).
+export interface RegisterLandToolOptions {
+  /** Shared landing state; index.ts wires the object the bash interceptor reads. */
+  state: LandingState
   // AIDEV-NOTE: PMR-VZEV — active-ref getter from the flow loop; null when
   // no flow is in flight (hand-run landing outside a flow is allowed).
-  activeRef: () => string | null,
+  activeRef: () => string | null
   // AIDEV-NOTE: PMR-05HX — injected so tests never run a real suite.
-  runSuite: SuiteRunner,
-  receipts: ReceiptJournal = createReceiptJournal(getAgentDir()),
+  runSuite: SuiteRunner
+  receipts?: ReceiptJournal
   // AIDEV-NOTE: PMR-4S6V — receipts adopt only when the worktree HEAD is
   // unchanged since the committed transition (PMR-05HX: never land work
   // the gate has not seen a green suite over). Null = unresolvable -> no adoption.
   // PMR-5NZB 3.4 — the optional cwd lets the integration core pin the FLOW
   // WORKTREE's HEAD (defaultResolveHead already accepts it); the land
   // tool's own call sites still resolve landingSuiteCwd() with no arg.
-  resolveHead: (cwd?: string) => Promise<string | null> = defaultResolveHead,
+  resolveHead?: (cwd?: string) => Promise<string | null>
   // AIDEV-NOTE: PMR-XTQQ — mode-aware writer (server/writer.ts). Present =
   // receipt writes route through it (journal-only while the daemon owns the
   // projection); absent = today's exact full-writer behavior.
-  writer?: EventWriter,
+  writer?: EventWriter
   // AIDEV-NOTE: PMR-VDVJ — strict effect journal (run-state.ts). The pr
   // landing declares git-push + gh-pr-create through it BEFORE setting
   // `authorized`; a failed declaration refuses the landing (fail-closed).
-  effects: EffectJournal = createEffectJournal(getAgentDir()),
-  // AIDEV-NOTE: PMR-DRKH — injectable heal seam, LAST positional param so
-  // earlier positional call sites (tests, index.ts) keep working. Absent =
-  // production defaultHealBinding above.
+  effects?: EffectJournal
+  // AIDEV-NOTE: PMR-DRKH — injectable heal seam. Absent = production
+  // defaultHealBinding above. (Formerly the LAST positional param "so
+  // earlier positional call sites keep working" — PMR-XNVV collapsed the
+  // signature into this options object, superseding that rationale: every
+  // call site now passes named options with no undefined holes.)
   // PMR-V31Z 4.2 — the merge-main seams (resolveMainRepo, resolveLandingBranch,
   // checkMainAdvancement, readEvents, isAncestor, integrationExec,
   // the strict integration-receipt writer, the directory probe) were deleted
   // with the merge-main leg in 4.1; their defaults and the orphaned helpers
   // died in 4.2, and the remaining sanctioned-rebase machinery in 5.1.
-  healBinding?: (ref: string) => Promise<HealResult>,
+  healBinding?: (ref: string) => Promise<HealResult>
+}
+
+export function registerLandTool(
+  pi: ExtensionAPI,
+  options: RegisterLandToolOptions,
 ): void {
+  const state = options.state
+  const activeRef = options.activeRef
+  const runSuite = options.runSuite
+  const resolveHead = options.resolveHead ?? defaultResolveHead
+  const writer = options.writer
+  const healBinding = options.healBinding
+  const receipts = options.receipts ?? createReceiptJournal(getAgentDir())
+  const effects = options.effects ?? createEffectJournal(getAgentDir())
   let effectiveReceipts = receipts
   if (writer !== undefined) {
     effectiveReceipts = createReceiptJournal(

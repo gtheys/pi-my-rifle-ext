@@ -1599,19 +1599,16 @@ export default function (
   // the spec gate; the lineage-route and 3.4 integration seams (raw-journal
   // reader, ancestry probe, narrow exec, strict receipt writer) were deleted
   // with the sanctioned-rebase subsystem (PMR-V31Z 4.2/5.1).
-  registerLandTool(
-    pi,
-    landingState,
-    () => loop.activeRef(),
-    defaultSuiteRunner,
-    undefined,
-    undefined,
+  registerLandTool(pi, {
+    state: landingState,
+    activeRef: () => loop.activeRef(),
+    runSuite: defaultSuiteRunner,
     writer,
     // AIDEV-NOTE: PMR-VDVJ — strict effect journal for the pr landing's
     // declare-before-authorize gate; journal-only O_APPEND writes are
     // daemon-safe by design (the projection folds in on the next full write).
-    createEffectJournal(getAgentDir()),
-  )
+    effects: createEffectJournal(getAgentDir()),
+  })
   // AIDEV-NOTE: PMR-T8ZG — the ad-hoc human code-review tool (PMR-3ZY1;
   // PMR-V31Z 7.2 made it standalone): it shares no state with the flow
   // tools anymore — a verdict recorded here is an aven note on the ref, and
