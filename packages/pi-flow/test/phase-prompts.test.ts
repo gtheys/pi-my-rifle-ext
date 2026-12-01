@@ -323,6 +323,8 @@ test('yolo: the prompt input carries the yolo bit (PMR yolo plan 2.1)', async ()
 // the journaled ok=true route event as the evidence half of the mid-run
 // oneshot plan-gate exemption (with the live oneshot label), still
 // advisory-only versus the human confirmation and the completion label.
+// PMR-4ANM — step 3 names ok=true imperatively (a row without it does
+// not count).
 const NON_YOLO_PERSONAL_PLAN_PROMPT = `Plan phase (PIV flow). Mode: personal. Ref: TP-1.
 Run every raw \`aven\` command from the main checkout (for example, \`cd <main checkout> && aven ...\`); keep implementation in the flow worktree.
 Personal aven flow. Steps:
@@ -338,11 +340,13 @@ Personal aven flow. Steps:
    human CONFIRM the route. Never proceed past this gate without explicit
    confirmation.
    Advisory: journal this route gate with the flow_submit tool using
-   step="plan.route-confirmed" and output.phase="plan" — the registered
-   evidence-only name. The journaled ok=true event is the evidence half of
-   the mid-run oneshot plan-gate exemption (PMR-AYMZ): together with the
-   live "oneshot" label set in step 4 it satisfies the plan gate. It still
-   never replaces this human confirmation or the phase-completion label.
+   step="plan.route-confirmed" and output.phase="plan" AND ok=true — the
+   registered evidence-only name, and ok=true is REQUIRED (a row without
+   it does not count, PMR-4ANM). The journaled ok=true event is the
+   evidence half of the mid-run oneshot plan-gate exemption (PMR-AYMZ):
+   together with the live "oneshot" label set in step 4 it satisfies the
+   plan gate. It still never replaces this human confirmation or the
+   phase-completion label.
 4. If confirmed as oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,

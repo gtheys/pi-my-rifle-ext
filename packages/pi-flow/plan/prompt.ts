@@ -151,11 +151,13 @@ Personal aven flow. Steps:
    human CONFIRM the route. Never proceed past this gate without explicit
    confirmation.
    Advisory: journal this route gate with the flow_submit tool using
-   step="plan.route-confirmed" and output.phase="plan" — the registered
-   evidence-only name. The journaled ok=true event is the evidence half of
-   the mid-run oneshot plan-gate exemption (PMR-AYMZ): together with the
-   live "oneshot" label set in step 4 it satisfies the plan gate. It still
-   never replaces this human confirmation or the phase-completion label.
+   step="plan.route-confirmed" and output.phase="plan" AND ok=true — the
+   registered evidence-only name, and ok=true is REQUIRED (a row without
+   it does not count, PMR-4ANM). The journaled ok=true event is the
+   evidence half of the mid-run oneshot plan-gate exemption (PMR-AYMZ):
+   together with the live "oneshot" label set in step 4 it satisfies the
+   plan gate. It still never replaces this human confirmation or the
+   phase-completion label.
 4. If confirmed as oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,
@@ -215,8 +217,9 @@ Personal aven flow (yolo variant). Steps:
    the reasons (or "no signals" for oneshot), e.g.
    "aven note ${ref} "size-check: <verdict> — <reasons>"".
    Journal the same route boundary with the flow_submit tool using
-   step="plan.route-confirmed" and output.phase="plan" (registered
-   evidence-only name; advisory only, it never replaces flow_phase_complete).
+   step="plan.route-confirmed" and output.phase="plan" AND ok=true
+   (registered evidence-only name; ok=true is required for the row to
+   count, PMR-4ANM; advisory only, it never replaces flow_phase_complete).
 3. If the verdict is oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,
