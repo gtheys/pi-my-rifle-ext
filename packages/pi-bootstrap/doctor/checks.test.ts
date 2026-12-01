@@ -1156,6 +1156,119 @@ describe('checkConfigs', () => {
       expect(row.detail).toBe('no extension configs present (defaults in use)')
     })
   })
+
+  // AIDEV-NOTE: real-machine sweep (PMR-RTFY 4.3) caught two schema packages
+  // whose config dir deliberately differs from the package dir name —
+  // pi-interactive-subagents reads <agentDir>/pi-subagents/config.json and
+  // pi-test-runner reads <agentDir>/test-runner/config.json. These tests pin
+  // the override map in checks.ts against those REAL names, so the doctor
+  // validates the file the extension actually loads.
+  it('reads an override-dir package at its real agentDir location', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({
+          'packages/pi-interactive-subagents/config.schema.json': enabledSchema,
+        }),
+        agentFiles: () => ({
+          // real location: SUBAGENTS_CONFIG_DIR = 'pi-subagents'
+          'pi-subagents/config.json': '{"enabled":true}',
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.id).toBe('ext configs')
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe(
+          'pi-interactive-subagents (pi-subagents): valid',
+        )
+      },
+    )
+  })
+
+  it('fails an override-dir package naming both the package and its config dir', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({
+          'packages/pi-interactive-subagents/config.schema.json': enabledSchema,
+        }),
+        agentFiles: () => ({
+          'pi-subagents/config.json': '{"enabled":"yes"}',
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('pi-interactive-subagents (pi-subagents):')
+        expect(row.detail).toContain('/enabled')
+        expect(row.detail).toContain('must be boolean')
+      },
+    )
+  })
+
+  it('skips an override-dir package whose config is absent at the REAL location (decoy at the package-dir location must not be read)', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({
+          'packages/pi-test-runner/config.schema.json': enabledSchema,
+        }),
+        agentFiles: () => ({
+          // old (wrong) location — the extension never reads this
+          'pi-test-runner/config.json': '{"enabled":"broken"}',
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe(
+          'no extension configs present (defaults in use)',
+        )
+      },
+    )
+  })
+
+  it('keeps the plain package-dir name for packages without an override', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({
+          'packages/pi-desktop-notify/config.schema.json': enabledSchema,
+        }),
+        agentFiles: () => ({
+          'pi-desktop-notify/config.json': '{"enabled":true}',
+        }),
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe('pi-desktop-notify: valid')
+      },
+    )
+  })
+
+  it('mixes override-dir and default-dir rows in discovery order', async () => {
+    await withDirs(
+      {
+        repoFiles: () => ({
+          'packages/pi-desktop-notify/config.schema.json': enabledSchema,
+          'packages/pi-interactive-subagents/config.schema.json': enabledSchema,
+          'packages/pi-test-runner/config.schema.json': enabledSchema,
+        }),
+        agentFiles: () => ({
+          'pi-desktop-notify/config.json': '{"enabled":true}',
+          'pi-subagents/config.json': '{"enabled":true}',
+          'test-runner/config.json': '{"enabled":true}',
+        }),
+      },
+      (env) => {
+        const rows = checkConfigs(env)
+        expect(rows).toHaveLength(3)
+        expect(rows[0]?.detail).toBe('pi-desktop-notify: valid')
+        expect(rows[1]?.detail).toBe(
+          'pi-interactive-subagents (pi-subagents): valid',
+        )
+        expect(rows[2]?.detail).toBe('pi-test-runner (test-runner): valid')
+      },
+    )
+  })
 })
 
 describe('checkDrift', () => {
