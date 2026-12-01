@@ -29,6 +29,18 @@
 //   actually does, so that is what is mirrored here.)
 // - parseGitUrl also rejects shorthand git hosts without a dot (or "localhost")
 //   — mirrored.
+// - PMR-VNWV: parseGitSource also rejects the shapes pi parses DIFFERENTLY
+//   than this lock's first-slash shorthand split — git@-prefixed scp-like
+//   sources (hosted-git-info parses them on another branch, dist/utils/
+//   git.js:111-114), .git-suffixed paths (pi silently strips the suffix,
+//   buildGitSource :90), single-segment paths (pi does NOT reject them —
+//   hosted-git-info rewrites them into a different host/path), leading-slash
+//   paths (pi rejects outright, buildGitSource :87), and unsafe host/path
+//   parts (verbatim mirror of hasUnsafeGitInstallPart, git.js:67-84). Every
+//   rule was derived from the installed 1.7.0 by running its parseGitUrl on
+//   each tampered shape (probe evidence in parseGitSource's AIDEV-NOTE) —
+//   unparseable-by-pi shapes fall back to a LOCAL path in pi, so verify must
+//   never compute a checkout dir pi would never use.
 //
 // The lock stores the pin in a separate `version`/`sha` field (plan Key
 // Decision 2), so a `source` that embeds `@<pin>` is rejected: `specs` builds
@@ -81,17 +93,120 @@ function splitGitRef(pathWithMaybeRef) {
 	return { path: repoPath, ref };
 }
 
-// AIDEV-NOTE: mirrors pi 1.7.0 parseGitUrl for git:-prefixed shorthand
-// (dist/utils/git.js:150 → parseGenericGitUrl): host must contain a dot (or be
-// "localhost"), else pi rejects the source outright — mirrored as `null`.
+// AIDEV-NOTE: verbatim mirror of pi 1.7.0 hasUnsafeGitInstallPart plus its
+// decodeForValidation helper (dist/utils/git.js:59-84): a NUL, a backslash, a
+// leading slash, or a ".." segment — checked raw AND percent-decoded, with a
+// failed decode itself unsafe — never yields a git checkout from pi.
+function unsafeGitPart(value, allowSlash) {
+	let decoded;
+	try {
+		decoded = decodeURIComponent(value);
+	} catch {
+		return true;
+	}
+	const candidates = [value, decoded];
+	for (const candidate of candidates) {
+		if (candidate.includes("\0") || candidate.includes("\\") || candidate.startsWith("/")) {
+			return true;
+		}
+		if (!allowSlash && candidate.includes("/")) return true;
+		if (candidate.split("/").includes("..")) return true;
+	}
+	return false;
+}
+
+// AIDEV-NOTE: PMR-VNWV — mirrors pi 1.7.0's git-source parsing for git:-
+// prefixed shorthand (parseGitUrl at dist/utils/git.js:150 → splitRef →
+// hosted-git-info → parseGenericGitUrl → buildGitSource). Returns
+// { ok: true, host, path, ref } only when pi produces the SAME host/path this
+// first-slash parse computes (pi's checkout dir is <agentDir>/git/<host>/<path>,
+// getGitInstallPath at dist/core/package-manager.js:1963); otherwise
+// { ok: false, reason } carries a named-entry exit-1 message. Rules derived by
+// running the installed 1.7.0's parseGitUrl on every tampered shape (probe
+// results quoted here; verify would otherwise "not install" a working install):
+// - "git@..." scp-like — with OR without the colon form: hosted-git-info
+//   parses ALL git@-prefixed sources on a different branch (probe:
+//   "git@github.com:user/repo" and "git@github.com/user/repo" both yield host
+//   "github.com", path "user/repo"; "git@github.com/user:tag/repo" yields path
+//   "user:tag/repo"), never the first-slash split. Rejected, not normalized
+//   (dist/utils/git.js:111-114; splitRef's scp-like branch at :3).
+// - ".git" suffix, lowercase only (pi's /\.git$/ strip is case-sensitive;
+//   probe: ".GIT" survives): pi silently strips it (buildGitSource,
+//   dist/utils/git.js:90) AFTER hosted-git-info trims trailing slashes, so
+//   the checkout dir drops ".git" ("user/repo.git/" → dir user/repo).
+//   Rejected rather than normalized: the lock must store pi's canonical form
+//   so verify never computes a different dir name than pi's strip produces.
+// - single-segment path: pi does NOT reject it — hosted-git-info REWRITES it
+//   (probe: "github.com/repo" → host "github.com", path "github.com/repo";
+//   "localhost/repo" → host "github.com", path "localhost/repo"), so the
+//   naive parse verifies a dir pi never uses. buildGitSource's own
+//   >= 2-segment gate (dist/utils/git.js:91) only applies post-rewrite.
+// - leading "/" in the path: pi rejects the source outright (buildGitSource,
+//   dist/utils/git.js:87) and falls back to treating it as a local path.
+// - unsafe parts: unsafeGitPart above, verbatim. pi rejects backslash/NUL
+//   forms outright and hosted-git-info RESOLVES ".." (probe:
+//   "user/../../outside/repo" → path "outside/repo"), so a raw ".." lock path
+//   would make verify's join escape the git/<host>/ boundary.
+// Host-dot rule mirrors parseGenericGitUrl's shorthand branch (host must
+// contain a dot or be "localhost", dist/utils/git.js:131-133); probe confirms
+// "gitea.local:3000/team/repo" (dotted host with port) parses to the same
+// host/path as this split. 3+ segment paths, unknown hosts ("example.com"),
+// and embedded @refs parse identically on both sides (probed) — only the
+// shapes above diverge. KNOWN residual divergence (reported PMR-VNWV, out of
+// scope): percent-encoded host/path forms decode on pi's side via
+// hosted-git-info (probe: host "github.c%6Fm" → "github.com"), so the raw
+// lock string would not name pi's dir; only the unsafe-decode case
+// ("%2e%2e" → "..") is caught here, via unsafeGitPart.
 function parseGitSource(source) {
+	if (source.startsWith("git@")) {
+		return {
+			ok: false,
+			reason:
+				'scp-like "git@..." source: pi 1.7.0 parses git@-prefixed sources through hosted-git-info and parseGenericGitUrl\'s scp-like branch (dist/utils/git.js:111-114, split at "@" and ":" instead of the first "/"), so pi\'s host/path and checkout dir differ from what the lock would verify',
+		};
+	}
 	const hostIndex = source.indexOf("/");
-	if (hostIndex < 0) return null;
+	if (hostIndex < 0) {
+		return { ok: false, reason: "not a valid git source (pi requires host.<dot>/path)" };
+	}
 	const host = source.slice(0, hostIndex);
-	if (!host.includes(".") && host !== "localhost") return null;
+	if (!host.includes(".") && host !== "localhost") {
+		return { ok: false, reason: "not a valid git source (pi requires host.<dot>/path)" };
+	}
 	const { path, ref } = splitGitRef(source.slice(hostIndex + 1));
-	if (!path) return null;
-	return { host, path, ref };
+	if (!path) {
+		return { ok: false, reason: "not a valid git source (pi requires host.<dot>/path)" };
+	}
+	if (path.startsWith("/")) {
+		return {
+			ok: false,
+			reason:
+				"leading slash in path: pi 1.7.0 rejects the source outright (buildGitSource, dist/utils/git.js:87) and falls back to a local path — it never creates a git checkout for it",
+		};
+	}
+	const withoutTrailingSlashes = path.replace(/\/+$/, "");
+	if (withoutTrailingSlashes.endsWith(".git")) {
+		return {
+			ok: false,
+			reason:
+				'path ends in ".git": pi 1.7.0 silently strips the suffix when parsing (buildGitSource, dist/utils/git.js:90), so the checkout dir pi uses drops ".git" — store the stripped path so verify checks the dir pi actually uses',
+		};
+	}
+	if (path.split("/").length < 2) {
+		return {
+			ok: false,
+			reason:
+				'single-segment path: pi 1.7.0 does not create the checkout the lock describes — hosted-git-info rewrites single-segment shorthands into a different host/path (e.g. "host.tld/repo" parses as path "host.tld/repo" on that host), so verify would check a dir pi never uses',
+		};
+	}
+	if (unsafeGitPart(host, false) || unsafeGitPart(path, true)) {
+		return {
+			ok: false,
+			reason:
+				'unsafe host or path (NUL, backslash, or ".." segment after percent-decoding): pi 1.7.0 rejects or re-resolves such sources (hasUnsafeGitInstallPart, dist/utils/git.js:67-84; hosted-git-info resolves ".."), so the raw lock path would make verify inspect a dir pi never uses',
+		};
+	}
+	return { ok: true, host, path, ref };
 }
 
 function unknownKeys(obj, allowed) {
@@ -172,8 +287,8 @@ function validatePackage(pkg, index, seen, errors) {
 		}
 	} else {
 		const parsed = parseGitSource(source.slice("git:".length));
-		if (!parsed) {
-			errors.push(`package "${source}": not a valid git source (pi requires host.<dot>/path)`);
+		if (!parsed.ok) {
+			errors.push(`package "${source}": ${parsed.reason}`);
 		} else if (parsed.ref !== undefined) {
 			// Key Decision 2: the pin lives in the `sha` field, never in the source.
 			errors.push(`package "${source}": ref must live in the "sha" field, not embedded in the source`);
@@ -344,8 +459,10 @@ function readSettingsPackages(dir, violations) {
 // (packageSourcesMatch, dist/core/package-manager.js:1296-1300), so a
 // case-variant settings entry would load as a SECOND package — verify treats
 // any same-fold entry that is not the exact pinned string as a violation.
-// Entries without an npm:/git: prefix (local paths, https URLs) fold to null
-// and are outside the lock's scope — verify never judges them.
+// Entries without an npm:/git: prefix (local paths, https URLs) — and git:
+// entries whose shape the lock rejects (scp-like, .git suffix, single-segment,
+// leading-slash, unsafe) — fold to null and are outside the lock's scope —
+// verify never judges them.
 function foldPackageKey(entry) {
 	if (entry.startsWith("npm:")) {
 		const parsed = parseNpmSpec(entry.slice("npm:".length));
@@ -354,7 +471,7 @@ function foldPackageKey(entry) {
 	}
 	if (entry.startsWith("git:")) {
 		const parsed = parseGitSource(entry.slice("git:".length));
-		if (parsed === null) return null;
+		if (!parsed.ok) return null;
 		return `git:${parsed.host.toLowerCase()}/${parsed.path.toLowerCase()}`;
 	}
 	return null;
@@ -391,7 +508,7 @@ function verifyNpmInstalled(pkg, dir, violations) {
 // (dist/core/package-manager.js:1925-1997).
 function verifyGitInstalled(pkg, dir, violations) {
 	const parsed = parseGitSource(pkg.source.slice("git:".length));
-	if (parsed === null) return; // unreachable: loadLock already validated the source
+	if (!parsed.ok) return; // unreachable: loadLock already validated the source
 	const checkoutPath = join(dir, "git", parsed.host, parsed.path);
 	const result = spawnSync("git", ["-C", checkoutPath, "rev-parse", "HEAD"], { encoding: "utf8" });
 	if (result.error !== undefined || result.status !== 0) {
@@ -712,7 +829,7 @@ function versionDriftStatus(lockedVersion, latest) {
 function checkPackageDrift(pkg) {
 	if (pkg.source.startsWith("git:")) {
 		const parsed = parseGitSource(pkg.source.slice("git:".length));
-		if (parsed === null) return LOOKUP_FAILED; // unreachable: loadLock validated the source
+		if (!parsed.ok) return LOOKUP_FAILED; // unreachable: loadLock validated the source
 		const head = gitRemoteHead(parsed.host, parsed.path);
 		if (head === null) return LOOKUP_FAILED;
 		if (head !== pkg.sha.toLowerCase()) return `update available (${pkg.sha} → ${head})`;
