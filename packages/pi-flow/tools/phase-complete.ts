@@ -327,8 +327,11 @@ export function registerPhaseCompleteTool(
       // PMR-5RFR/PMR-SB3H matcher-evasion treadmill) and cannot cover
       // `aven add --label oneshot`, the legitimate human-directed oneshot
       // setup path, without blocking unrelated filings whenever any flow is
-      // active. Residual risk is bounded: this exemption only fires in
-      // personal mode where the human drives the session, and aven's ticket
+      // active. Residual risk is accepted at the prompt level (PMR-ZM8J):
+      // the gate performs NO mode check — "personal mode" is the inherited
+      // prompt-level bound (the human drives the session in the sanctioned
+      // flow), not an enforcement claim; a work-mode run whose agent sets
+      // the label would mint the exemption too. Aven's ticket
       // history makes a rogue self-label auditable after the fact. Revisit
       // this seam if the trust model ever needs enforced label provenance.
       // PMR-AYMZ: the confirmed-route leg extends this same trust shape —
@@ -365,7 +368,10 @@ export function registerPhaseCompleteTool(
       //     policy, not a silent widening): BOTH signals of the new leg are
       //     agent-writable (the journal event and the type label), so the
       //     residual self-minting risk is accepted as an extension of the
-      //     PMR-ZWX8 policy shape — bounded to personal mode, auditable
+      //     PMR-ZWX8 policy shape — the bound is prompt-level/inherited,
+      //     NOT enforced: the gate performs no mode check, so "personal
+      //     mode" describes where the sanctioned flow runs, not a guard
+      //     (PMR-ZM8J). Auditable
       //     after the fact via the append-only journal and aven ticket
       //     history.
       //   • Yolo rides planYoloFn (production: isYoloRunCurrent — bit
@@ -389,7 +395,8 @@ export function registerPhaseCompleteTool(
       // The AND is load-bearing: planned tickets journal
       // plan.route-confirmed too, so the journaled event alone must never
       // exempt — the live label is the oneshot-ness signal. See the
-      // PMR-N0D5 anchor below for the trust model.
+      // PMR-N0D5 anchor below for the trust model (prompt-level/inherited:
+      // no mode check enforces the personal-mode bound, PMR-ZM8J).
       const routeConfirmed = await readRouteConfirmedCurrent(params.ref)
       let routeExempt: boolean
       if (routeConfirmed && labels.includes('oneshot')) {
