@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // AIDEV-NOTE: PMR-6SB7 — rifle.lock.json loader, structural validator, and the
-// `specs` / `verify` modes. `specs` prints one pinned install spec
+// `specs` / `verify` / `check` modes. `specs` prints one pinned install spec
 // (`<source>@<pin>`) per line in lock order; `verify` asserts the machine's
 // installed state (settings.json strings, npm package.json versions, git
-// checkout HEADs, pi/bun versions) equals the lock. Dependency-free: node
+// checkout HEADs, pi/bun versions) equals the lock; `check` reports upstream
+// drift (npm registry + git ls-remote — report only, never installs) plus the
+// deterministic lock/mise.toml/package.json bun-pin consistency.
+// Dependency-free: node
 // builtins only (child_process/fs/os/path/url), ESM, tabs — house pattern of
 // scripts/package-audit.mjs (accumulate violations, exit 1 naming the
 // offending entry, never a stack trace). The lock lives at the repo root,
@@ -29,16 +32,21 @@
 //
 // The lock stores the pin in a separate `version`/`sha` field (plan Key
 // Decision 2), so a `source` that embeds `@<pin>` is rejected: `specs` builds
-// `<source>@<pin>` itself and an embedded pin would double up. `verify`
-// reuses loadLock/parseNpmSpec/parseGitSource as-is; the later `check` mode
-// (subtask 3.1) will too.
+// `<source>@<pin>` itself and an embedded pin would double up. `verify` and
+// `check` reuse loadLock/parseNpmSpec/parseGitSource as-is.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const lockPath = join(dirname(fileURLToPath(import.meta.url)), "..", "rifle.lock.json");
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(scriptDir, "..");
+const lockPath = join(repoRoot, "rifle.lock.json");
+// The other two legs of the bun pin that `check` cross-references, read
+// relative to this script like the lock.
+const misePath = join(repoRoot, "mise.toml");
+const rootPackageJsonPath = join(repoRoot, "package.json");
 
 // Verbatim copy of pi 1.7.0's parseNpmSpec regex (see header AIDEV-NOTE).
 const NPM_SPEC_RE = /^(@?[^@]+(?:\/[^@]+)?)(?:@(.+))?$/;
@@ -474,13 +482,20 @@ function verifyToolchain(lock, constraint, violations) {
 // https URLs, the manual globals pi-caveman/pi-codegraph/pi-web-access/
 // pi-extension-btw) are never judged — only fold-collisions with LOCKED
 // packages count.
-function verifyMode(lock) {
+// Shared by verify and check: toolchain.pi must be an exact or caret
+// constraint (parsePiConstraint) — anything else is a malformed lock, exit 1.
+function piConstraintOrExit(lock) {
 	const constraint = parsePiConstraint(lock.toolchain.pi);
 	if (constraint === null) {
 		console.error(`pi-lock: ${lockPath} is malformed:`);
 		console.error(`  FAIL toolchain.pi: "${lock.toolchain.pi}" is neither an exact x.y.z pin nor a ^x.y.z constraint`);
 		process.exit(1);
 	}
+	return constraint;
+}
+
+function verifyMode(lock) {
+	const constraint = piConstraintOrExit(lock);
 
 	const violations = [];
 	const dir = agentDir();
@@ -500,11 +515,221 @@ function verifyMode(lock) {
 	console.log(`pi-lock: verify OK — ${lock.packages.length} packages, pi ${piVersion} (${lock.toolchain.pi}), bun ${bunVersion} all match rifle.lock.json`);
 }
 
+// ---------------------------------------------------------------------------
+// check mode (PMR-6SB7 subtask 3.1)
+// ---------------------------------------------------------------------------
+
+const LOOKUP_TIMEOUT_MS = 30_000;
+const UP_TO_DATE = "up to date";
+const LOOKUP_FAILED = "unknown (lookup failed)";
+
+// AIDEV-NOTE: deliberately NOT a TOML parser — dependency-free targeted read
+// of one value: the `bun` line inside the `[tools]` section, matched with
+// `^bun\s*=\s*"([^"]+)"`. Only the current `[section]` header is tracked
+// (trailing comments allowed); every other TOML construct (inline tables,
+// arrays of tables, multi-line strings) is outside what this needs. Returns
+// null when mise.toml is missing or carries no quoted [tools] bun value — a
+// deterministic inconsistency that check reports with exit 1.
+function miseBunPin() {
+	let raw;
+	try {
+		raw = readFileSync(misePath, "utf8");
+	} catch {
+		return null;
+	}
+	let section = null;
+	for (const line of raw.split("\n")) {
+		const header = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
+		if (header !== null) {
+			section = header[1].trim();
+			continue;
+		}
+		if (section === "tools") {
+			const bun = line.match(/^bun\s*=\s*"([^"]+)"/);
+			if (bun !== null) return bun[1];
+		}
+	}
+	return null;
+}
+
+// AIDEV-NOTE: packageManager is "bun@x.y.z"; split on the LAST `@` (the split
+// that survives scoped names like @org/pkg@1.2.3). Returns null when
+// package.json is missing or unparseable, or packageManager is absent or not
+// <name>@<version>-shaped — all deterministic inconsistencies, exit 1.
+function packageManagerPin() {
+	let raw;
+	try {
+		raw = readFileSync(rootPackageJsonPath, "utf8");
+	} catch {
+		return null;
+	}
+	let parsed;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	const pm = parsed.packageManager;
+	if (typeof pm !== "string") return null;
+	const at = pm.lastIndexOf("@");
+	if (at <= 0 || at === pm.length - 1) return null;
+	return { name: pm.slice(0, at), version: pm.slice(at + 1) };
+}
+
+// AIDEV-NOTE: Key Decision 4 — the bun pin is restated in three places
+// (rifle.lock.json toolchain.bun mirrors mise.toml [tools] bun — the
+// toolchain authority — and package.json packageManager). This gate is fully
+// deterministic (no network), so it runs BEFORE the drift report, and ANY
+// disagreement exits 1 naming all three values.
+function checkInternalConsistency(lock) {
+	const lockBun = lock.toolchain.bun;
+	const miseBun = miseBunPin();
+	const pm = packageManagerPin();
+
+	const problems = [];
+	if (miseBun === null) {
+		problems.push("mise.toml: cannot read a quoted bun pin from the [tools] section");
+	} else if (miseBun !== lockBun) {
+		problems.push(`lock toolchain.bun "${lockBun}" does not equal mise.toml [tools] bun "${miseBun}"`);
+	}
+	if (pm === null) {
+		problems.push("package.json: cannot read a packageManager pin (expected \"bun@x.y.z\")");
+	} else if (pm.name !== "bun") {
+		problems.push(`package.json packageManager "${pm.name}@${pm.version}" is not a bun pin`);
+	} else if (pm.version !== lockBun) {
+		problems.push(`lock toolchain.bun "${lockBun}" does not equal package.json packageManager version "${pm.version}"`);
+	}
+
+	if (problems.length > 0) {
+		console.error("pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:");
+		console.error(`  rifle.lock.json   toolchain.bun  = "${lockBun}"`);
+		console.error(`  mise.toml         [tools] bun    = ${miseBun === null ? "(unreadable)" : `"${miseBun}"`}`);
+		console.error(`  package.json      packageManager = ${pm === null ? "(unreadable)" : `"${pm.name}@${pm.version}"`}`);
+		for (const problem of problems) {
+			console.error(`  FAIL ${problem}`);
+		}
+		process.exit(1);
+	}
+}
+
+// AIDEV-NOTE: drift lookups are stateless (plan Key Decision 6) — `npm view`
+// reads the registry and `git ls-remote https://<host>/<path> HEAD` reads the
+// remote with no local clone and no fetch side effects; check NEVER installs
+// or writes anything (ISC-A-1). Any per-item failure (spawn error, non-zero
+// exit, timeout, empty/unparseable output) degrades that item to
+// `unknown (lookup failed)` and never changes the exit code (ISC-13) — an
+// unreachable registry leaves check at exit 0.
+function runLookup(file, args) {
+	const result = spawnSync(file, args, { encoding: "utf8", timeout: LOOKUP_TIMEOUT_MS });
+	if (result.error !== undefined || result.status !== 0) return null;
+	const stdout = result.stdout;
+	if (typeof stdout !== "string" || stdout.trim() === "") return null;
+	return stdout;
+}
+
+// `npm view <name> version --json` prints a JSON string ("0.4.1"); a
+// non-JSON or non-string answer (npm also prints a JSON error OBJECT to
+// stdout on failure) is a failed lookup. --fetch-retries=0 bounds latency:
+// it only disables npm's internal retry backoff (a dead registry otherwise
+// stalls ~70s per call) — a transient registry blip degrades this item to
+// `unknown (lookup failed)`, which is the honest verdict for a re-runnable
+// drift report.
+function npmLatestVersion(name) {
+	const stdout = runLookup("npm", ["view", name, "version", "--json", "--fetch-retries=0"]);
+	if (stdout === null) return null;
+	try {
+		const latest = JSON.parse(stdout.trim());
+		return typeof latest === "string" ? latest : null;
+	} catch {
+		return null;
+	}
+}
+
+// `git ls-remote <url> HEAD` prints "<full-sha>\tHEAD"; the first column of
+// the first line is the remote HEAD sha (must be 40-hex, like the lock's).
+function gitRemoteHead(host, path) {
+	const stdout = runLookup("git", ["ls-remote", `https://${host}/${path}`, "HEAD"]);
+	if (stdout === null) return null;
+	const firstLine = (stdout.split("\n")[0] ?? "").trim();
+	const sha = firstLine.match(/^[0-9a-f]{40}/i);
+	return sha === null ? null : sha[0].toLowerCase();
+}
+
+// AIDEV-NOTE: minimal numeric triple compare — the lock only holds exact
+// x.y.z pins (validated by loadLock); an unparseable registry answer is
+// reported as a failed lookup rather than guessed at.
+function compareTriples(a, b) {
+	if (a.major !== b.major) return a.major - b.major;
+	if (a.minor !== b.minor) return a.minor - b.minor;
+	return a.patch - b.patch;
+}
+
+// Drift verdict for an exact x.y.z pin vs the registry's latest: newer
+// latest → `update available (locked → latest)`; same or older → up to date.
+function versionDriftStatus(lockedVersion, latest) {
+	if (latest === null) return LOOKUP_FAILED;
+	const locked = parseVersionTriple(lockedVersion);
+	const current = parseVersionTriple(latest);
+	if (locked === null || current === null) return LOOKUP_FAILED;
+	if (compareTriples(current, locked) > 0) return `update available (${lockedVersion} → ${latest})`;
+	return UP_TO_DATE;
+}
+
+function checkPackageDrift(pkg) {
+	if (pkg.source.startsWith("git:")) {
+		const parsed = parseGitSource(pkg.source.slice("git:".length));
+		if (parsed === null) return LOOKUP_FAILED; // unreachable: loadLock validated the source
+		const head = gitRemoteHead(parsed.host, parsed.path);
+		if (head === null) return LOOKUP_FAILED;
+		if (head !== pkg.sha.toLowerCase()) return `update available (${pkg.sha} → ${head})`;
+		return UP_TO_DATE;
+	}
+	const parsed = parseNpmSpec(pkg.source.slice("npm:".length));
+	if (parsed === null) return LOOKUP_FAILED; // unreachable: loadLock validated the source
+	return versionDriftStatus(pkg.version, npmLatestVersion(parsed.name));
+}
+
+// The pi line compares the registry's latest against the lock's CONSTRAINT
+// (plan Key Decision 3): a latest satisfying ^1.7.0 → up to date; a release
+// outside the range → update available.
+function checkPiDrift(constraint, constraintRaw) {
+	const latest = npmLatestVersion("@earendil-works/pi-coding-agent");
+	if (latest === null) return LOOKUP_FAILED;
+	const current = parseVersionTriple(latest);
+	if (current === null) return LOOKUP_FAILED;
+	if (constraintSatisfied(current, constraint)) return UP_TO_DATE;
+	return `update available (${constraintRaw} → ${latest})`;
+}
+
+function checkBunDrift(lockedBun) {
+	return versionDriftStatus(lockedBun, npmLatestVersion("bun"));
+}
+
+// AIDEV-NOTE: check = deterministic gates first, network report second
+// (plan Key Decision 4). Exit 1 ONLY for a malformed lock (loadLock /
+// piConstraintOrExit) or the bun-pin inconsistency; upstream drift is a
+// report with exit 0 and lookup failures never change it (ISC-13). 12 report
+// lines on a clean run: 10 packages in lock order, then pi, then bun. The
+// mode is strictly read-only — nothing is ever installed or updated
+// (ISC-A-1); the drift workflow is: owner edits rifle.lock.json by hand,
+// then installer + verify apply it.
+function checkMode(lock) {
+	checkInternalConsistency(lock);
+	const constraint = piConstraintOrExit(lock);
+
+	for (const pkg of lock.packages) {
+		console.log(`pi-lock: ${pkg.source}: ${checkPackageDrift(pkg)}`);
+	}
+	console.log(`pi-lock: pi: ${checkPiDrift(constraint, lock.toolchain.pi)}`);
+	console.log(`pi-lock: bun: ${checkBunDrift(lock.toolchain.bun)}`);
+}
+
 function usage() {
 	console.error("usage: node scripts/pi-lock.mjs <mode>");
 	console.error("modes:");
 	console.error("  specs   print one pinned install spec (<source>@<pin>) per lock entry, in lock order");
 	console.error("  verify  assert installed state (settings strings, npm versions, git HEADs, pi/bun) matches the lock; exit 1 naming every violation");
+	console.error("  check   report upstream drift (npm registry + git ls-remote, never installs) plus lock/mise.toml/package.json bun consistency; exit 1 only for malformed lock or internal inconsistency");
 }
 
 const mode = process.argv[2];
@@ -512,6 +737,8 @@ if (mode === "specs") {
 	specsMode(loadLock());
 } else if (mode === "verify") {
 	verifyMode(loadLock());
+} else if (mode === "check") {
+	checkMode(loadLock());
 } else {
 	if (mode !== undefined) {
 		console.error(`pi-lock: unknown mode "${mode}"`);
