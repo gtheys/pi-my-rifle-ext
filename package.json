@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "prepare": "lefthook install || true",
+    "doctor": "bun packages/pi-bootstrap/doctor/cli.ts",
     "format": "bunx @biomejs/biome check --write .",
     "lint": "bunx @biomejs/biome check .",
     "lint:fix": "bunx @biomejs/biome check --write .",

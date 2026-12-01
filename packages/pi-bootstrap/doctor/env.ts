@@ -14,7 +14,9 @@ export function resolveRepoRoot(fromDir: string): string {
     const parent = dirname(current)
     if (parent === current) {
       throw new Error(
-        `doctor: no ${LOCK_FILE} found walking up from ${fromDir} — run the doctor inside a pi-my-rifle-ext checkout`,
+        // no "doctor: " prefix here — the CLI's catch owns the prefix; this
+        // message is also surfaced in-session via ctx.ui.notify (3.1).
+        `no ${LOCK_FILE} found walking up from ${fromDir} — run the doctor inside a pi-my-rifle-ext checkout`,
       )
     }
     current = parent
