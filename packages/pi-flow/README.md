@@ -253,8 +253,8 @@ re-ensured at the next `/flow` start. A worktree's own commits never move
 main HEAD, so they never trigger this. The check is silent when the daemon
 was spawned from a different repository — the daemon is global and serves
 every repo's runs, so its recorded SHA says nothing about yours. The
-protocol-version pin is unchanged and remains the other condition that kills
-+ respawns.
+protocol-version pin is unchanged and remains the other condition that
+kills + respawns.
 
 What it does: the daemon is the ONLY projection writer while alive — journal
 writers route journal-only through `server/writer.ts` (per-write liveness
