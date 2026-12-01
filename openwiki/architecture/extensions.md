@@ -78,6 +78,10 @@ non-obvious implementation decisions worth knowing before you touch it.
   interactive TUI dialog — free-form text, single-select, or multi-select — always
   with an **Other** free-text escape hatch. Esc cancels; the tool result carries a
   structured `details` object with `status: answered | cancelled | unavailable`.
+  In subagent child sessions the tool short-circuits before any UI: the
+  OR-pair gate (`isSubagentSession`, PMR-XQZM `588e85d`) returns the same
+  `unavailable` result shape as the no-UI branch, with the message routing
+  questions to `ask_owner` instead.
 - **Concurrency:** all pop-ups share a global UI mutex (keyed on `globalThis`) so
   concurrent calls — or races with other pop-up tools — serialize instead of
   corrupting the TUI.
@@ -143,6 +147,10 @@ Absorbed into pi-flow (PMR-K0ZV) as `packages/pi-flow/worktree/` — see
   into the session. (Replaced an earlier detached-process + `pi-intercom`
   `contact_supervisor` design; the full `ExtensionContext` is passed through so the
   subagent widget renders.)
+  In subagent child sessions the `run_tests` script-picker condition adds
+  the same OR-pair gate (PMR-XQZM `479ed3a`), so a child falls straight to
+  the `scripts[0]` fallback — the same outcome as the no-UI path — instead
+  of raising an interactive prompt.
 - **Config:** TypeBox schema (`TestRunnerConfigSchema`) validates `JSON.parse` →
   `unknown` at the boundary via `Value.Check()`. `config.schema.json` checked-in and
   scaffolded at startup when missing. Persisted at `getAgentDir()/test-runner/config.json`
@@ -219,7 +227,10 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   inline masked password field (60s inactivity timeout auto-denies). The password
   is piped to `sudo -S` on stdin — never written to disk, never in tool results
   (fixed a leak into command stdin in `484faa8`). Requires TUI mode; every call
-  re-prompts (no PAM caching).
+  re-prompts (no PAM caching). In subagent child sessions the two-stage
+  overlay is refused before any UI: the OR-pair gate (`isSubagentSession`,
+  PMR-XQZM `8aca764`) returns an error with `errorKind: 'no-ui'` — the
+  same shape as the TUI-less branch — rather than prompting for a password.
 
 ## pi-aven-context
 
@@ -395,6 +406,18 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   run-server daemon parks mid-loop runs in `pending/<ref>.json` and has them
   re-presented (`/flow <ref>`) when the origin session reopens with a
   restored flow binding.
+  Subagent child sessions silently skip the parked-run consent gate on both
+  fire paths (`session_start` and `agent_settled`; PMR-XQZM, `f34dcac`): a
+  child — env-stamped by pi-interactive-subagents with
+  `PI_SUBAGENT_SESSION`/`PI_SUBAGENT_ID`, fresh spawn and resume alike —
+  pays one env check (`isSubagentSession` on `DurableRebindDeps.env`) and
+  returns before the derive scan, so there is no menu, no notify fallback,
+  no output, and the latch stays idle; parked runs stay parked for the
+  owner session. The gate key is the canonical OR-pair
+  (`PI_SUBAGENT_SESSION || PI_SUBAGENT_ID`); the `AGENT`/`DENY_TOOLS`/
+  `WORKTREE` stamps are deliberately NOT gate keys because resumed children
+  lack them. Each gated package carries its own `isSubagentSession(env)`
+  copy — cross-package runtime deps are forbidden.
 - **Aven resolution** (`flow/aven-resolve.ts`): workspace comes from the
   **session cwd** (`c0145ea`, `8155cd9` — config override and `avenWorkspace`
   are both resolved per-session, not process-global), falling back to
