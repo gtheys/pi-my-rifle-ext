@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import type { CheckResult, DoctorEnv } from './types.ts'
 
@@ -169,6 +169,10 @@ function passRow(id: string, detail: string): CheckResult {
   return { id, label: id, status: 'pass', detail }
 }
 
+function warnRow(id: string, detail: string): CheckResult {
+  return { id, label: id, status: 'warn', detail }
+}
+
 function stderrSuffix(stderr: string): string {
   const trimmed = stderr.trim()
   if (trimmed === '') return ''
@@ -291,6 +295,143 @@ export function checkBun(env: DoctorEnv): CheckResult[] {
     passRow(
       'bun',
       `bun ${bunVersion} = lock ${lockPin} = mise.toml ${misePin}`,
+    ),
+  ]
+}
+
+type SettingsRead =
+  | { ok: true; packages: string[] }
+  | { ok: false; error: string }
+
+// AIDEV-NOTE: mirrors pi-lock readSettingsPackages leniency (non-string
+// entries filtered to strings) and install.sh step 5's validation contract
+// (object root; packages may be absent = empty, but present-and-not-array is
+// an error). Unlike pi-lock, a missing settings.json is an explicit error —
+// the doctor must say why registration failed, not just report the repo
+// unregistered. Keep all three in sync.
+function readSettingsPackages(agentDir: string): SettingsRead {
+  const settingsPath = join(agentDir, 'settings.json')
+  let raw: string
+  try {
+    raw = readFileSync(settingsPath, 'utf8')
+  } catch {
+    return {
+      ok: false,
+      error: `settings.json not found at ${settingsPath} — run ./install.sh to register this repository`,
+    }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return {
+      ok: false,
+      error: `settings.json at ${agentDir} is not valid JSON — fix it manually or re-run ./install.sh`,
+    }
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      error: `settings.json at ${agentDir} must contain a JSON object`,
+    }
+  }
+  const packages: unknown = (parsed as Record<string, unknown>).packages
+  if (packages === undefined) {
+    return { ok: true, packages: [] }
+  }
+  if (!Array.isArray(packages)) {
+    return {
+      ok: false,
+      error: `settings.json at ${agentDir} packages must be an array (${typeof packages})`,
+    }
+  }
+  const entries: unknown[] = packages
+  return {
+    ok: true,
+    packages: entries.filter(
+      (entry): entry is string => typeof entry === 'string',
+    ),
+  }
+}
+
+// AIDEV-NOTE: semantics mirror install.sh step 5 (registering the repo in
+// <agentDir>/settings.json) — keep both in sync. Structural problems (missing
+// file, invalid JSON, non-object root, present-but-not-array packages) are
+// fail rows; membership of env.repoRoot in the filtered packages array
+// decides pass vs an ./install.sh hint.
+export function checkRepoRegistration(env: DoctorEnv): CheckResult[] {
+  const read = readSettingsPackages(env.agentDir)
+  if (!read.ok) {
+    return [failRow('settings.json', read.error)]
+  }
+  if (read.packages.includes(env.repoRoot)) {
+    return [passRow('settings.json', `repo registered: ${env.repoRoot}`)]
+  }
+  return [
+    failRow(
+      'settings.json',
+      `repo not registered in settings.json packages — run ./install.sh`,
+    ),
+  ]
+}
+
+// AIDEV-NOTE: exact 5-case classification shared by install.sh step 6/7 and
+// packages/pi-bootstrap/index.ts (session_start handler) — keep the three in
+// sync: source missing → fail; target absent → fail; symlink → source → pass;
+// valid symlink pointing elsewhere → warn; dangling symlink → fail; real file
+// → warn. The readlinkSync output is compared to the absolute source path
+// exactly, as both existing implementations do. This check only reports —
+// unlike install.sh and pi-bootstrap it never repairs or writes anything.
+export function checkAgentsSymlink(env: DoctorEnv): CheckResult[] {
+  const source = join(env.repoRoot, 'agents', 'AGENTS.md')
+  const target = join(env.agentDir, 'AGENTS.md')
+
+  if (!existsSync(source)) {
+    return [failRow('AGENTS.md', `missing AGENTS source: ${source}`)]
+  }
+
+  let isSymlink = false
+  let isFile = false
+  try {
+    const st = lstatSync(target)
+    isSymlink = st.isSymbolicLink()
+    isFile = !isSymlink
+  } catch {
+    // target absent
+  }
+
+  if (isSymlink) {
+    const pointsTo = readlinkSync(target)
+    if (pointsTo === source) {
+      return [passRow('AGENTS.md', `${target} → ${source}`)]
+    }
+    if (existsSync(target)) {
+      return [
+        warnRow(
+          'AGENTS.md',
+          `${target} points to ${pointsTo}; leaving the existing link unchanged`,
+        ),
+      ]
+    }
+    return [
+      failRow(
+        'AGENTS.md',
+        `dangling symlink at ${target} (points to ${pointsTo}) — run ./install.sh to repair`,
+      ),
+    ]
+  }
+  if (isFile) {
+    return [
+      warnRow(
+        'AGENTS.md',
+        `${target} is a real file; leaving it unchanged — remove it manually to let this package manage it`,
+      ),
+    ]
+  }
+  return [
+    failRow(
+      'AGENTS.md',
+      `AGENTS.md not found at ${target} — run ./install.sh to create the symlink`,
     ),
   ]
 }
