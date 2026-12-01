@@ -10,13 +10,20 @@
 // repo-identity guard: a daemon spawned from another repo, and a pidfile whose
 // repo identity is unverifiable, are both SILENT (cross-repo false positives
 // were the rev-1 blocker — the daemon is one global process serving every repo).
+// AIDEV-NOTE: PMR-5563 — the orchestrator (handleDaemonStaleness) adds the
+// injectable isIdle/restart seams on top of StalenessDeps; these pins stub
+// both closures (the seam doing its job) and pin the idle/busy/failure matrix
+// and the restart info-note text.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { ProbeResult } from '../server/lifecycle.ts'
+import type { ProbeResult, RestartDaemonResult } from '../server/lifecycle.ts'
 import {
   checkDaemonStaleness,
   type DaemonStaleness,
+  daemonRestartedMessage,
   daemonStalenessMessage,
+  type HandleStalenessDeps,
+  handleDaemonStaleness,
   type MainCheckout,
   resolveHeadSha,
   resolveMainCheckout,
@@ -27,6 +34,8 @@ import {
 } from '../server/staleness.ts'
 
 const PID = 4242
+/** The pid the fake restart seam reports for a successful restart (NEW). */
+const NEW_PID = 9999
 const DAEMON_SHA = 'a'.repeat(40)
 const HEAD_SHA = 'b'.repeat(40)
 /** The session repo's main worktree — the same literal the porcelain fixture
@@ -113,6 +122,63 @@ function fakeExec(input: {
     return { stdout, code }
   }
   return { exec, calls }
+}
+
+interface FakeHandleDepsResult {
+  deps: HandleStalenessDeps
+  calls: string[]
+  /** Pids the restart seam was called with, in order. */
+  restartCalls: number[]
+}
+
+/** fakeDeps extended with the PMR-5563 orchestrator seams: `idle` fixes the
+ *  busy-gate answer (throws when `idleThrows` is set) and `restartOutcome`
+ *  fixes the restart seam's result (throws when `restartThrows` is set; a
+ *  successful restart reports NEW_PID). Both stubs record into the shared
+ *  `calls` array ('isIdle', 'restart:<pid>') so order and never-called pins
+ *  are expressible alongside the verdict seams. */
+function fakeHandleDeps(
+  input: {
+    probe?: ProbeResult
+    mainCheckout?: MainCheckout | null
+    idle?: boolean
+    idleThrows?: string
+    restartOutcome?: RestartDaemonResult
+    restartThrows?: string
+  } = {},
+): FakeHandleDepsResult {
+  const { deps, calls } = fakeDeps({
+    probe: input.probe,
+    mainCheckout: input.mainCheckout,
+  })
+  let idle = false
+  if (input.idle !== undefined) {
+    idle = input.idle
+  }
+  const restartCalls: number[] = []
+  const handleDeps: HandleStalenessDeps = {
+    ...deps,
+    isIdle: async () => {
+      calls.push('isIdle')
+      if (input.idleThrows !== undefined) {
+        throw new Error(input.idleThrows)
+      }
+      return idle
+    },
+    restart: async (pid) => {
+      calls.push(`restart:${pid}`)
+      restartCalls.push(pid)
+      if (input.restartThrows !== undefined) {
+        throw new Error(input.restartThrows)
+      }
+      let outcome: RestartDaemonResult = { status: 'restarted', pid: NEW_PID }
+      if (input.restartOutcome !== undefined) {
+        outcome = input.restartOutcome
+      }
+      return outcome
+    },
+  }
+  return { deps: handleDeps, calls, restartCalls }
 }
 
 /** Multi-block `git worktree list --porcelain` fixture: main first, then a
@@ -624,4 +690,190 @@ test('warn: a throwing exec (broken git) stays silent and does not reject', asyn
     notes.push(message)
   })
   assert.deepEqual(notes, [])
+})
+
+// ---------------------------------------------------------------------------
+// handleDaemonStaleness — PMR-5563 orchestrator: verdict → idle gate →
+// restart via the injected seam, exactly one notify per invocation
+// ---------------------------------------------------------------------------
+
+/** The stale warning text, byte-identical to the daemonStalenessMessage pin
+ *  above: the busy and failure fallbacks reuse it verbatim. */
+const STALE_WARNING_NOTE =
+  'pi-flow: daemon is running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. Restart: kill 4242 — the daemon is re-ensured at the next /flow start.'
+
+test('orchestrator: stale + idle + restart succeeded → one info note with the pinned restart text', async () => {
+  const { deps, calls, restartCalls } = fakeHandleDeps({ idle: true })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  // The verdict pid (4242) is what reaches the restart seam...
+  assert.deepEqual(restartCalls, [PID])
+  // ...and the seam order is: verdict first, then the idle gate, then restart.
+  assert.deepEqual(calls, ['mainCheckout', 'probe', 'isIdle', `restart:${PID}`])
+  // Exactly one notification, at info level, with the pinned note text.
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0]?.level, 'info')
+  assert.equal(
+    notes[0]?.message,
+    `pi-flow: daemon was running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. No active flow runs — restarted automatically (pid ${NEW_PID}).`,
+  )
+})
+
+test('orchestrator: stale + busy → warning text, restart never called', async () => {
+  const { deps, calls, restartCalls } = fakeHandleDeps({ idle: false })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(restartCalls, [])
+  assert.deepEqual(calls, ['mainCheckout', 'probe', 'isIdle'])
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0]?.level, 'warning')
+  assert.equal(notes[0]?.message, STALE_WARNING_NOTE)
+})
+
+test('orchestrator: unknown/no-gitsha + idle → restart called with the verdict pid, info note', async () => {
+  const { deps, calls, restartCalls } = fakeHandleDeps({
+    probe: { alive: true, pid: PID },
+    idle: true,
+  })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(restartCalls, [PID])
+  assert.deepEqual(calls, ['mainCheckout', 'probe', 'isIdle', `restart:${PID}`])
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0]?.level, 'info')
+  assert.equal(
+    notes[0]?.message,
+    `pi-flow: daemon predates staleness tracking (pidfile has no git SHA) — no active flow runs — restarted automatically (pid ${NEW_PID}).`,
+  )
+})
+
+test('orchestrator: restart reports restart-failed → falls back to the warning', async () => {
+  const { deps, restartCalls } = fakeHandleDeps({
+    idle: true,
+    restartOutcome: {
+      status: 'restart-failed',
+      reason: 'old daemon survived SIGTERM',
+    },
+  })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(restartCalls, [PID])
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0]?.level, 'warning')
+  assert.equal(notes[0]?.message, STALE_WARNING_NOTE)
+})
+
+test('orchestrator: restart throws → falls back to the warning (never-throws posture)', async () => {
+  const { deps, restartCalls } = fakeHandleDeps({
+    idle: true,
+    restartThrows: 'SIGTERM failed with EPERM',
+  })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  // The throwing seam degrades to the warning; handleDaemonStaleness itself
+  // must never reject.
+  assert.deepEqual(restartCalls, [PID])
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0]?.level, 'warning')
+  assert.equal(notes[0]?.message, STALE_WARNING_NOTE)
+})
+
+test('orchestrator: isIdle throws → warning fallback, restart never called', async () => {
+  const { deps, calls, restartCalls } = fakeHandleDeps({
+    idleThrows: 'liveness scan exploded',
+  })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(restartCalls, [])
+  assert.deepEqual(calls, ['mainCheckout', 'probe', 'isIdle'])
+  assert.equal(notes.length, 1)
+  assert.equal(notes[0]?.level, 'warning')
+  assert.equal(notes[0]?.message, STALE_WARNING_NOTE)
+})
+
+test('orchestrator: fresh verdict → silent, isIdle/restart never consulted', async () => {
+  // checkDaemonStaleness resolves fresh BEFORE the idle gate is reached, so
+  // neither PMR-5563 seam may be touched.
+  const { deps, calls, restartCalls } = fakeHandleDeps({
+    probe: {
+      alive: true,
+      pid: PID,
+      gitSha: DAEMON_SHA,
+      mainWorktree: MAIN_PATH,
+    },
+    mainCheckout: { path: MAIN_PATH, headSha: DAEMON_SHA },
+  })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(calls, ['mainCheckout', 'probe'])
+  assert.deepEqual(restartCalls, [])
+  assert.deepEqual(notes, [])
+})
+
+test('orchestrator: unchecked verdict (other-repo) → silent, seams never consulted', async () => {
+  // The rev-2 cross-repo guard stays silent through the orchestrator too.
+  const { deps, calls, restartCalls } = fakeHandleDeps({
+    probe: {
+      alive: true,
+      pid: PID,
+      gitSha: DAEMON_SHA,
+      mainWorktree: OTHER_PATH,
+    },
+  })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(deps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(calls, ['mainCheckout', 'probe'])
+  assert.deepEqual(restartCalls, [])
+  assert.deepEqual(notes, [])
+})
+
+// ---------------------------------------------------------------------------
+// daemonRestartedMessage — the info-note text after a successful auto-restart
+// ---------------------------------------------------------------------------
+
+test('restarted message: stale kind pins both 7-char SHA prefixes and the new pid', () => {
+  const got = daemonRestartedMessage(
+    { kind: 'stale', pid: PID, daemonSha: DAEMON_SHA, mainHeadSha: HEAD_SHA },
+    NEW_PID,
+  )
+  assert.equal(
+    got,
+    `daemon was running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. No active flow runs — restarted automatically (pid ${NEW_PID}).`,
+  )
+})
+
+test('restarted message: no-gitsha kind pins the pre-tracking text and the new pid', () => {
+  const got = daemonRestartedMessage(
+    { kind: 'unknown', pid: PID, reason: 'no-gitsha' },
+    NEW_PID,
+  )
+  assert.equal(
+    got,
+    `daemon predates staleness tracking (pidfile has no git SHA) — no active flow runs — restarted automatically (pid ${NEW_PID}).`,
+  )
+})
+
+test('restarted message: full 40-hex SHAs are never printed, only the 7-char prefix', () => {
+  const got = daemonRestartedMessage(
+    { kind: 'stale', pid: PID, daemonSha: DAEMON_SHA, mainHeadSha: HEAD_SHA },
+    NEW_PID,
+  )
+  assert.ok(!got.includes(DAEMON_SHA))
+  assert.ok(!got.includes(HEAD_SHA))
 })
