@@ -322,6 +322,25 @@ function notifyDashboardOutcome(
   }
 }
 
+// AIDEV-NOTE: PMR-XQZM — pure subagent-child check, OR-pair convention
+// (pi-interactive-subagents index.ts:1155-1157): !!PI_SUBAGENT_SESSION ||
+// !!PI_SUBAGENT_ID, stamped exec-time on fresh spawns AND subagent_resume.
+// Gate on the OR-pair ONLY — resumed children lack PI_SUBAGENT_AGENT /
+// PI_DENY_TOOLS / PI_SUBAGENT_WORKTREE, and unstamped panes (manual open /
+// intercom handover) keep today's behavior. Set-but-empty counts as absent
+// (matches the !! semantics). Replicated per package on purpose: AGENTS.md
+// forbids cross-package runtime deps.
+export function isSubagentSession(
+  env: Record<string, string | undefined>,
+): boolean {
+  const session = env.PI_SUBAGENT_SESSION
+  if (typeof session === 'string' && session !== '') {
+    return true
+  }
+  const id = env.PI_SUBAGENT_ID
+  return typeof id === 'string' && id !== ''
+}
+
 // AIDEV-NOTE: PMR-T9ZQ 3.1 — the seam now derives rich PARKED CANDIDATES
 // (not bare refs): the cross-session resume paths must know the candidate's
 // phase/status/owner/worktree history before they render the consent menu.
@@ -341,6 +360,11 @@ export interface DurableRebindDeps {
   // observe the channel without monkeypatching process.stderr. Defaults to
   // process.stderr.write.
   writeStderr?: (line: string) => void
+  // AIDEV-NOTE: PMR-XQZM — child-session env for the subagent consent gate.
+  // Optional like now/writeStderr; production wires process.env (durableRebind
+  // construction below), tests inject explicit objects so the gate is
+  // decidable without touching the real process env.
+  env?: Record<string, string | undefined>
 }
 
 // AIDEV-NOTE: PMR-T9ZQ — one-line decline notice for the resume picker: the
@@ -536,6 +560,7 @@ export default function (
   const durableRebind: DurableRebindDeps = durableRebindDeps ?? {
     deriveCandidates: makeDeriveCandidates(),
     heal: (ref, cwd) => healFlowBinding(ref, productionReviewDeps(pi, cwd)),
+    env: process.env,
   }
   // AIDEV-NOTE: PMR-1KXH — cooldown state + clock for the settle-scan
   // throttle. Closure-scoped, so each extension instance (one per process in
@@ -1507,6 +1532,16 @@ export default function (
       // accepted per-process restart case).
       resumeAskState = 'idle'
       void (async () => {
+        // AIDEV-NOTE: PMR-XQZM — subagent children never render the
+        // parked-run consent menu: a child answering "Resume" could steal a
+        // run owned by the main session. Cheapest-first (mirrors the PMR-1KXH
+        // cooldown philosophy): return BEFORE the deriveCandidates scan, so a
+        // child pays one env check and prints nothing (no menu, no notify
+        // fallback, no stderr line). The latch stays 'idle' — the skip never
+        // spends it.
+        if (isSubagentSession(durableRebind.env ?? process.env)) {
+          return
+        }
         let candidates: ParkedCandidate[]
         try {
           candidates = await durableRebind.deriveCandidates()
@@ -1947,6 +1982,13 @@ export default function (
     // settle would re-print those recovery lines. Net effect: this path
     // reaches resumeParkedRun for NO ref that did not pass the gate.
     if (getActiveFlowRef() !== null || resumeAskState !== 'idle') {
+      return
+    }
+    // AIDEV-NOTE: PMR-XQZM — subagent child gate, same OR-pair as the
+    // session_start wrapper above: skip silently before the cooldown check
+    // and the deriveCandidates scan. Parked runs stay parked for the owner
+    // session; the latch stays 'idle' (the skip never spends it).
+    if (isSubagentSession(durableRebind.env ?? process.env)) {
       return
     }
     void (async () => {

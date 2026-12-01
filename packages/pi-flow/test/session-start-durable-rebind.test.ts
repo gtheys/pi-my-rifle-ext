@@ -136,7 +136,15 @@ function captureExtension(durable: DurableRebindDeps): Harness {
       return () => {}
     },
   }) as unknown as ExtensionAPI
-  flowExtension(pi, durable)
+  // AIDEV-NOTE: PMR-XQZM — omitted env defaults to {} (NEVER process.env):
+  // this suite can itself run inside a PI_SUBAGENT_*-stamped child (herdr
+  // spawns the suite via run_tests), and a process.env default would
+  // silently gate every menu test in the file.
+  let wired: DurableRebindDeps = durable
+  if (durable.env === undefined) {
+    wired = { ...durable, env: {} }
+  }
+  flowExtension(pi, wired)
   const handlers = events.get('session_start')
   if (handlers === undefined) {
     throw new Error('session_start handler was not registered')
@@ -1355,5 +1363,127 @@ describe('session_start durable rebind (PMR-DRKH + PMR-T9ZQ picker gate)', () =>
       text.includes('is live in this session'),
       `expected a skip notice naming the live flow, got: ${text}`,
     )
+  })
+
+  // AIDEV-NOTE: PMR-XQZM — the subagent child gate on BOTH resume-consent
+  // fire paths. The child env rides DurableRebindDeps.env (never process.env,
+  // see captureExtension's {} normalization), so the silent-skip contract is
+  // pinned without touching the real process env: a stamped child pays zero
+  // derive calls and prints zero output on session_start AND agent_settled,
+  // and the skip never spends the once-per-process ask latch.
+  it('(g) a stamped subagent child never asks at STARTUP: zero selects, zero scans, zero output', async () => {
+    setActiveFlowRef(null)
+    const ref = 'PMR-CHILD1'
+    seedParkedRun(agentDir, ref)
+    const gate = selectGate()
+    const notifications: Notify[] = []
+    const stderrLines: string[] = []
+    let deriveCalls = 0
+    const harness = captureExtension({
+      deriveCandidates: async () => {
+        deriveCalls += 1
+        return [parkedCandidate(ref)]
+      },
+      heal: noHeal(),
+      env: { PI_SUBAGENT_SESSION: '1' },
+      writeStderr: (line) => {
+        stderrLines.push(line)
+      },
+    })
+    harness.fireSessionStart(
+      sessionStartCtx(root, notifications, gate, { hasUI: true }),
+    )
+    await settleMs(100)
+    assert.deepEqual(gate.calls, [], 'a child never renders the consent menu')
+    assert.equal(deriveCalls, 0, 'a child never scans for candidates')
+    assert.deepEqual(rebindNotifications(notifications), [])
+    assert.deepEqual(stderrLines, [], 'a child prints no stderr fallback')
+    assert.equal(getActiveFlowRef(), null)
+    assert.deepEqual(harness.sent, [])
+  })
+
+  it('(h) a stamped subagent child never asks at SETTLE: zero selects, zero scans, zero output', async () => {
+    setActiveFlowRef(null)
+    const ref = 'PMR-CHILD2'
+    seedParkedRun(agentDir, ref)
+    const gate = selectGate()
+    const notifications: Notify[] = []
+    const stderrLines: string[] = []
+    let deriveCalls = 0
+    const harness = captureExtension({
+      deriveCandidates: async () => {
+        deriveCalls += 1
+        return [parkedCandidate(ref)]
+      },
+      heal: noHeal(),
+      // the OTHER OR-pair leg, deliberately (the startup test uses SESSION)
+      env: { PI_SUBAGENT_ID: 'child-7' },
+      writeStderr: (line) => {
+        stderrLines.push(line)
+      },
+    })
+    // the child's session_start re-arms the module ask latch to 'idle' (the
+    // re-arm precedes the gate) and then skips; that guarantees the settle
+    // below passes the door check and reaches the CHILD gate — without the
+    // startup fire this test could pass vacuously behind a 'done' latch left
+    // by an earlier test in this file.
+    harness.fireSessionStart(
+      sessionStartCtx(root, notifications, gate, { hasUI: true }),
+    )
+    await settleMs(100)
+    assert.equal(deriveCalls, 0, 'the child startup never scanned')
+    harness.fireAgentSettled(
+      sessionStartCtx(root, notifications, gate, { hasUI: true }),
+    )
+    await settleMs(100)
+    assert.deepEqual(gate.calls, [], 'a child never renders the consent menu')
+    assert.equal(deriveCalls, 0, 'a child never scans for candidates')
+    assert.deepEqual(rebindNotifications(notifications), [])
+    assert.deepEqual(stderrLines, [], 'a child prints no stderr fallback')
+    assert.equal(getActiveFlowRef(), null)
+    assert.deepEqual(harness.sent, [])
+  })
+
+  it('(i) the child skip leaves the latch unspent: a clean-env capture still asks on settle', async () => {
+    const ref = 'PMR-UNSPENT'
+    seedParkedRun(agentDir, ref)
+    // capture A: a child whose session_start skips. The 'idle' re-arm runs
+    // BEFORE the gate, and the gated wrapper never reaches runResumeGateOnce
+    // — so the once-per-process latch must still be armed afterwards.
+    const childGate = selectGate()
+    const childNotifications: Notify[] = []
+    const child = captureExtension({
+      deriveCandidates: async () => [parkedCandidate(ref)],
+      heal: noHeal(),
+      env: { PI_SUBAGENT_SESSION: '1' },
+    })
+    child.fireSessionStart(
+      sessionStartCtx(root, childNotifications, childGate, { hasUI: true }),
+    )
+    await settleMs(100)
+    assert.deepEqual(childGate.calls, [], 'the child startup skipped')
+    // capture B: an owner session (clean env) whose FIRST event is a settle.
+    // A spent latch ('done') or an open one ('asking') would silence this
+    // settle too — its menu proves the child's skip spent nothing.
+    setActiveFlowRef(null)
+    const gate = selectGate()
+    const notifications: Notify[] = []
+    let deriveCalls = 0
+    const owner = captureExtension({
+      deriveCandidates: async () => {
+        deriveCalls += 1
+        return [parkedCandidate(ref)]
+      },
+      heal: noHeal(),
+    })
+    owner.fireAgentSettled(
+      sessionStartCtx(root, notifications, gate, { hasUI: true }),
+    )
+    await drainUntil(() => gate.calls.length > 0)
+    assert.equal(deriveCalls, 1, 'the owner settle scanned exactly once')
+    gate.answer(NONE_LABEL)
+    await drainUntil(() => rebindNotifications(notifications).length > 0)
+    assert.equal(getActiveFlowRef(), null)
+    assert.deepEqual(owner.sent, [])
   })
 })
