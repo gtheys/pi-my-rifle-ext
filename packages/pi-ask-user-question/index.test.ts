@@ -154,10 +154,13 @@ function captureAskTool(): ToolDefinition {
   return captured
 }
 
-function makeFakeUiContext(uiCalls: string[]): ExtensionToolContext {
+function makeFakeUiContext(
+  uiCalls: string[],
+  hasUI = true,
+): ExtensionToolContext {
   const ctx = {
     cwd: '/tmp',
-    hasUI: true,
+    hasUI,
     mode: 'tui',
     ui: {
       custom: () => {
@@ -202,6 +205,39 @@ describe('ask_user_question subagent guard', () => {
       expect(result.details.status).toBe('unavailable')
       expect(result.content[0]?.text).toContain('subagent sessions')
       expect(result.content[0]?.text).toContain('ask_owner')
+      expect(uiCalls).toEqual([])
+    } finally {
+      if (savedSession === undefined) {
+        delete process.env.PI_SUBAGENT_SESSION
+      } else {
+        process.env.PI_SUBAGENT_SESSION = savedSession
+      }
+    }
+  })
+
+  // Decision-table leg (PMR-PR6X): a stamped env wins over hasUI=false.
+  // Headless children are exactly the ones that need the ask_owner routing
+  // hint, so the subagent guard must fire before the generic no-UI guard.
+  it('reports the subagent message when stamped AND hasUI is false', async () => {
+    const tool = captureAskTool()
+    const uiCalls: string[] = []
+    const ctx = makeFakeUiContext(uiCalls, false)
+    const savedSession = process.env.PI_SUBAGENT_SESSION
+    process.env.PI_SUBAGENT_SESSION = '1'
+    try {
+      const result = (await tool.execute(
+        't3',
+        { question: 'Pick', options: [{ label: 'A' }] },
+        undefined,
+        undefined,
+        ctx,
+      )) as unknown as AskToolResult
+      expect(result.details.status).toBe('unavailable')
+      expect(result.content[0]?.text).toContain('subagent sessions')
+      expect(result.content[0]?.text).toContain('ask_owner')
+      expect(result.content[0]?.text).not.toContain(
+        'requires interactive mode UI',
+      )
       expect(uiCalls).toEqual([])
     } finally {
       if (savedSession === undefined) {

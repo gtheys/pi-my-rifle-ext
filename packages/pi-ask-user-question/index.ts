@@ -834,28 +834,30 @@ export default function askUserQuestion(pi: ExtensionAPI) {
         return cancelledResult(params.question, mode, context)
       }
 
-      if (!ctx.hasUI) {
-        return unavailableResult(
-          params.question,
-          mode,
-          'ask_user_question requires interactive mode UI',
-          context,
-        )
-      }
-
       // AIDEV-NOTE: PMR-XQZM — subagent children never render interactive
       // prompts; the sanctioned child→owner question channel is ask_owner
       // (answered via answer_subagent). Gate key is the canonical OR-pair
       // (PI_SUBAGENT_SESSION || PI_SUBAGENT_ID — see isSubagentSession);
       // never the AGENT/DENY_TOOLS/WORKTREE stamps. Same unavailableResult
-      // shape as the no-UI branch above, message names the cause. Must stay
-      // BEFORE withUILock so a stamped child never enters the UI mutex or
-      // touches ctx.ui.
+      // shape as the no-UI branch below, message names the cause. Ordered
+      // ABOVE the no-UI guard (PMR-PR6X): headless children are exactly the
+      // ones that need the ask_owner routing hint, so a stamped env wins
+      // over hasUI=false. Must stay BEFORE withUILock so a stamped child
+      // never enters the UI mutex or touches ctx.ui.
       if (isSubagentSession(process.env)) {
         return unavailableResult(
           params.question,
           mode,
           'ask_user_question is unavailable in subagent sessions — route questions to the owner via ask_owner',
+          context,
+        )
+      }
+
+      if (!ctx.hasUI) {
+        return unavailableResult(
+          params.question,
+          mode,
+          'ask_user_question requires interactive mode UI',
           context,
         )
       }

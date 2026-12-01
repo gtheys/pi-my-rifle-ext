@@ -165,10 +165,13 @@ function captureSudoTool(): ToolDefinition {
   return captured
 }
 
-function makeFakeUiContext(uiCalls: string[]): ExtensionToolContext {
+function makeFakeUiContext(
+  uiCalls: string[],
+  hasUI = true,
+): ExtensionToolContext {
   const ctx = {
     cwd: '/tmp',
-    hasUI: true,
+    hasUI,
     mode: 'tui',
     ui: {
       custom: () => {
@@ -216,6 +219,43 @@ describe('sudo_run subagent guard', () => {
       expect(result.details.outcome).toBe('error')
       expect(result.details.errorKind).toBe('no-ui')
       expect(result.content[0]?.text).toContain('subagent sessions')
+      expect(uiCalls).toEqual([])
+    } finally {
+      restoreEnv('PI_SUBAGENT_SESSION', savedSession)
+      restoreEnv('PI_SUBAGENT_ID', savedId)
+      restoreEnv('PATH', savedPath)
+    }
+  })
+
+  // Decision-table leg (PMR-PR6X): a stamped env wins over hasUI=false —
+  // the subagent guidance fires before the generic no-UI terminal check.
+  test('reports the subagent message when stamped AND hasUI is false', async () => {
+    const tool = captureSudoTool()
+    const uiCalls: string[] = []
+    const ctx = makeFakeUiContext(uiCalls, false)
+    const savedSession = process.env.PI_SUBAGENT_SESSION
+    const savedId = process.env.PI_SUBAGENT_ID
+    const savedPath = process.env.PATH
+    delete process.env.PI_SUBAGENT_SESSION
+    delete process.env.PI_SUBAGENT_ID
+    // Stamp the ID leg for OR-pair variety (test above used SESSION).
+    process.env.PI_SUBAGENT_ID = 'child-no-ui'
+    process.env.PATH = '/nonexistent-pi-sudo-test-path'
+    try {
+      const result = (await tool.execute(
+        't3',
+        { command: 'echo hi', reason: 'test' },
+        undefined,
+        undefined,
+        ctx,
+      )) as unknown as SudoToolResult
+      expect(result.isError).toBe(true)
+      expect(result.details.outcome).toBe('error')
+      expect(result.details.errorKind).toBe('no-ui')
+      expect(result.content[0]?.text).toContain('subagent sessions')
+      expect(result.content[0]?.text).not.toContain(
+        'requires an interactive terminal session',
+      )
       expect(uiCalls).toEqual([])
     } finally {
       restoreEnv('PI_SUBAGENT_SESSION', savedSession)

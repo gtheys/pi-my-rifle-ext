@@ -420,13 +420,22 @@ export default function (pi: ExtensionAPI): void {
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const { command, reason } = params
 
-      // Masked password entry needs a real terminal driving ctx.ui.custom().
-      if (!ctx.hasUI || ctx.mode !== 'tui') {
+      // AIDEV-NOTE: PMR-XQZM — subagent children never render the sudo
+      // password overlay; the owner session must run sudo_run itself. Gate
+      // key is the canonical OR-pair (PI_SUBAGENT_SESSION || PI_SUBAGENT_ID —
+      // see isSubagentSession); never the AGENT/DENY_TOOLS/WORKTREE stamps.
+      // Same isError shape as the no-UI branch below (errorKind 'no-ui') so
+      // clients handle one shape. Ordered ABOVE the no-UI guard (PMR-PR6X):
+      // a stamped env wins over hasUI=false so headless children see the
+      // owner-session routing hint. Must stay BEFORE onUpdate/
+      // notifyAttention/withUILock so a stamped child never enters the UI
+      // mutex or touches ctx.ui.
+      if (isSubagentSession(process.env)) {
         return {
           content: [
             {
-              type: 'text',
-              text: 'sudo_run requires an interactive terminal session.',
+              type: 'text' as const,
+              text: 'sudo_run is unavailable in subagent sessions — run it from the owner session.',
             },
           ],
           details: makeDetails(command, reason, {
@@ -437,20 +446,13 @@ export default function (pi: ExtensionAPI): void {
         }
       }
 
-      // AIDEV-NOTE: PMR-XQZM — subagent children never render the sudo
-      // password overlay; the owner session must run sudo_run itself. Gate
-      // key is the canonical OR-pair (PI_SUBAGENT_SESSION || PI_SUBAGENT_ID —
-      // see isSubagentSession); never the AGENT/DENY_TOOLS/WORKTREE stamps.
-      // Same isError shape as the no-UI branch (errorKind 'no-ui') so clients
-      // handle one shape. Must stay BEFORE onUpdate/notifyAttention/
-      // withUILock so a stamped child never enters the UI mutex or touches
-      // ctx.ui.
-      if (isSubagentSession(process.env)) {
+      // Masked password entry needs a real terminal driving ctx.ui.custom().
+      if (!ctx.hasUI || ctx.mode !== 'tui') {
         return {
           content: [
             {
-              type: 'text' as const,
-              text: 'sudo_run is unavailable in subagent sessions — run it from the owner session.',
+              type: 'text',
+              text: 'sudo_run requires an interactive terminal session.',
             },
           ],
           details: makeDetails(command, reason, {
