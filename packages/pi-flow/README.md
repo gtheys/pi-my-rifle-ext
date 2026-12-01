@@ -40,8 +40,8 @@ Failure behavior:
 | `/brainstorm <topic \| ID=<jira-id> \| --debug <symptom>>` | Standalone (not a lifecycle phase): question loop + scouts → artifact in `notes/brainstorm/` → ticket-creation gate (explicit confirm; work: Jira, personal: aven). `ID=<jira-id>` (or a bare jira-shaped topic in work mode) brainstorms the existing ticket instead: aven local epic first (`jira-ref` metadata), `acli jira workitem view` fallback; no creation gate; the brainstorm artifact path is stored on the ticket as `research-path` metadata. `--debug <symptom>` routes through the user's `debug` skill to a root cause. |
 | `/plan <ref>` | Work: `feature-plan-aven` skill (epic tree, plan-state approval). Personal: size check → human-confirmed oneshot vs plan split; plan.md + epic/subtasks for plans. Ends with status `todo` + `planned` label — work mode: only after the approval-gated tree stage (premature `planned` would misroute `/implement`). |
 | `/implement <ref>` | Gate: `planned` required. Routes bug / plan / oneshot. Worktree isolation, per-task implement→test→commit, retry budget 3 then blocked + escalate. |
-| `/validate <ref>` | Work: ordered cluster gate (minikube → connectivity → queues → deploy → manual tests → Jira evidence comment). Personal: human runs the test. Then the review gate: `/review` → `blockers_count` artifact; 0 → land, >0 → back to `/implement`. |
-| `/feedback <ref>` | Work: `/sonarqube` + `/pr-quality` triage (mechanical fixes committed, behavioral findings become new tasks). Personal: wrap-up phase after validate's local ff-only merge — verifies the merge landed, writes the outcome summary note, files review-feedback backlog tickets, then sets `done` and completes the phase (no `flow_land`, push stays blocked). |
+| `/validate <ref>` | Work: ordered cluster gate (minikube → connectivity → queues → deploy → manual tests → Jira evidence comment). Personal: human runs the test. Then the review-tool gate (`/review` → `blockers_count` artifact) → `deviation_review`; 0 → `flow_phase_complete(validate)` (work lands right here via `flow_land`; personal gates end there — feedback owns the PR delivery, `validate/prompt.ts`), >0 → back to `/implement`. |
+| `/feedback <ref>` | Work: `/sonarqube` + `/pr-quality` triage (mechanical fixes committed, behavioral findings become new tasks). Personal: the PR-delivery phase (`personalPrDeliverySection`, `feedback/prompt.ts` — ONE section for yolo and non-yolo): `flow_land` (final integrity gate) → ONE `git push` → ONE `gh pr create` (TL;DR body, `PERSONAL_PR_BODY_SPEC`) → verify → prUrl journaled via `flow_submit` → outcome summary note + review-feedback backlog tickets → `done` at delivery. Worktree removed at delivery; the branch survives until the human merges on GitHub. |
 | `/spec-review [--workspace <name>]` | Lists every spec at `plan-state=review` (aven metadata query), batch-picks them, opens each plan.md in a herdr nvim pane, and injects a review prompt: the session fixes spec issues in place; transitions to approved only via explicit "approve <REF>" (pins `plan` label, plan-state=approved, status todo). |
 | `/spec-publish <ref>` | Launches a worker subagent that publishes the approved plan.md to the ticket's notes repo (plan-state gate). |
 | `/review-spec <path>` | Opens a plan/spec in a herdr nvim `spec-review` pane (absorbed from pi-planning). |
@@ -70,7 +70,7 @@ Agent-callable tools registered by pi-flow:
 | `flow_phase_complete` | The ONLY way to write lifecycle labels — re-checks the phase gates before exec'ing aven; direct `aven edit --label` mutations are blocked at the bash tool_call boundary. |
 | `flow_land` | Gates landing behind the `review-passed` label (+ optional `blockers_count` artifact); authorizes `git push` / `gh pr create` for the ref, which are otherwise blocked while a flow is active. Also declares the run's side effects (see [Effect contracts](#effect-contracts) below). |
 | `flow_run_attempt` | Owns the implement-phase retry budget: 3 total attempts, the 3rd failure escalates and further attempts are refused. |
-| `flow_submit` | Advisory step-output journal: reports step evidence (plan written, test run, PR/gate check, merge outcome) per phase. Never gates completion — a warned submission never blocks a phase. |
+| `flow_submit` | Advisory step-output journal: reports step evidence (plan written, test run, PR/gate check, PR outcome) per phase. Never gates completion — a warned submission never blocks a phase. |
 | `spec_approve` | Only path from plan-state `review` → `approved` (pins the `plan` label, moves the ticket to todo). |
 | `resolve_spec_path` / `resolve_feature_path` / `resolve_notes_path` | Canonical flow-document path resolution — spec/plan.md for a Jira ticket or personal feature, and generic notes paths via `resolve_notes_path` (`subdir` allowlist: `""` root, `prs`, `specs`, `research`, `tickets`). The single contract for every document path — never hand-roll (absorbed from pi-planning). |
 | `open_in_pane` | Opens a file with nvim in a herdr pane for review (absorbed from pi-planning). Call it only after the file write returned; it polls ~1s for the file. Called from a subagent, it opens a durable `spec-review` tab instead so the pane survives subagent cleanup. |
@@ -85,24 +85,28 @@ Agent-callable tools registered by pi-flow:
 Flow-created worktrees are cleaned up automatically at three trigger points:
 loop-driven flows clean up via the done handler, a `/flow` rerun of a
 harness-completed flow cleans up its bound worktree, and session start or
-flow start sweeps run-journal refs whose flow is done. Deletion only happens
-when the merge is provable (merge-base ancestor of main for personal flows,
-PR MERGED state for work flows). Untracked `.pi/plans/` residue that is
-byte-identical to the main checkout's mirror is auto-removed so cleanup can
-proceed, and a worktree whose herdr record is gone while its directory
-remains is cleaned up by a guarded orphan path. User dirt, in-flight
-agents, and unproven merges are never deleted — they defer with an aven
+flow start sweeps run-journal refs whose flow is done. Deletion keys off PR
+state in BOTH modes (`ghPrState`, `worktree/remove-guards.ts`): an OPEN PR →
+worktree removed at delivery, branch kept until the human merges on GitHub;
+a MERGED PR (or `force`) → worktree and branch both go. CLOSED PR, no PR,
+or a missing `gh` keep the branch (re-delivery survives). Untracked
+`.pi/plans/` residue that is byte-identical to the main checkout's mirror is
+auto-removed so cleanup can proceed, and a worktree whose herdr record is
+gone while its directory remains is cleaned up by a guarded orphan path.
+User dirt and in-flight agents are never deleted — they defer with an aven
 note naming the exact blocker and a recovery action (one note per unchanged
 state) and are retried by a later sweep.
 
 ## Effect contracts
 
-Before a risky action runs, the agent declares it in the run journal. Six
-actions are declared: push to remote, create PR via `gh`, the personal
-merge-main (`git merge --ff-only` into your main checkout), worktree create,
-worktree remove, and workspace-close (the `worktree` prune action, which only
-ever closes a workspace proven dangling — checkout gone, no agents). Each
-declaration carries a plain-language undo recipe.
+Before a risky action runs, the agent declares it in the run journal. Five
+actions are declared (`EffectKind`, `run-state.ts`): `git-push`,
+`gh-pr-create`, `worktree-create`, `worktree-remove`, and `workspace-close`
+(the `worktree` prune action, which only ever closes a workspace proven
+dangling — checkout gone, no agents). Each declaration carries a
+plain-language undo recipe. Legacy journals that still carry the retired
+`merge-main` / `rebase-flow` kinds parse fine; replay drops their
+declarations (PMR-V31Z 6.1).
 
 How it holds:
 
@@ -250,8 +254,8 @@ probe) and the daemon reprojects. Parked runs (awaiting an outcome at a phase
 or human gate) are recorded in `pending/<ref>.json`; when a session with a
 restored flow binding for that ref reopens, the record is consumed exactly
 once (atomic rename) and `/flow <ref>` is re-presented automatically.
-Loop state (blocker retries, validate cutoff), the attempt ledger, and the
-human code-review pass receipt are all journaled and re-seeded on resume.
+Loop state (blocker retries, validate cutoff) and the attempt ledger are
+journaled and re-seeded on resume.
 
 **Resume consent**: a parked run is never silently taken over by a different
 session. A clean session that starts in a repo with live flow runs *asks*
@@ -480,7 +484,12 @@ else:
 
 ```
 pi-flow PMR-ZV9Y: waiting_human
-/flow answer PMR-ZV9Y pass|fail — reason: code_review_pending
+/flow answer PMR-ZV9Y approve — reason: spec_approval_pending
+```
+
+```
+pi-flow PMR-ZV9Y: waiting_human
+answer the code_review ask (pass/fail in this session) — reason: code_review_pending
 ```
 
 ```

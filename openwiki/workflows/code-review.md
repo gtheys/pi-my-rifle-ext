@@ -57,27 +57,27 @@ offers the ocr-delegate preset, below).
   `endReviewInProgress`) — only one review can be active at a time, by design; see the
   in-file comment for why this isn't per-session state.
 
-## Validate-phase gates (`deviation_review`, `code_review`)
+## Validate-phase gate (`deviation_review`) + the ad-hoc `code_review` tool
 
-Beyond `/review`, validate runs two more gates (`packages/pi-flow/tools/`):
+Beyond `/review`, validate runs one more gate (`packages/pi-flow/tools/`):
 - `deviation_review` (`review/deviation.ts`, `validate/deviation-gate.ts`) —
   fresh-context reviewer compares spec text vs the diff; strict artifact
   parsing, parse error = re-run, never 0 deviations.
-- `code_review` (`tools/code-review.ts`, `code-review-parse.ts`) — human gate:
-  opens `tuicr` on the flow worktree (matched by title-derived branch; external
-  worktrees accepted) on the stable range — the recorded creation-time
-  `flowbasesha..HEAD` for a bound flow worktree, integrity-checked — then
-  blocks on `ask_user_question` for the human's
-  pass/fail — the only in-session route (the removed agent-attested fallback
-  is gone; the tool cannot record an outcome by itself). A pass is head-pinned:
-  the in-session marker and the durable receipt both carry the exact reviewed
-  HEAD. When `ask_user_question` is unavailable it fails closed and directs the
-  human to the durable, human-only `/flow answer <ref> pass|fail`, which is
-  head-stamped at answer time while the flow worktree is bound. Required before
-  personal `flow_land route=merge-main`, which accepts the pass cross-session
-  only when it is tied to the exact current HEAD — directly, or through a
-  suite-green integration lineage recorded by flow_land's automatic
-  post-approval integration.
+- `code_review` (`tools/code-review.ts`, `code-review-parse.ts`) — since
+  PMR-V31Z 7.2 a STANDALONE ad-hoc human-review tool, NOT a validate gate:
+  no flow phase calls it and its verdict carries no run-journal authority.
+  It resolves the ref's worktree (matched by title-derived branch; external
+  worktrees accepted, every hit verified) and opens `tuicr` on the stable
+  range — the recorded creation-time `flowbasesha..HEAD` for a bound flow
+  worktree, integrity-checked — then blocks on `ask_user_question` for the
+  human's pass/fail (the only pass route; when the ask tool is unavailable
+  it fails closed and points at running tuicr manually). A pass records a
+  dated aven note on the ref; a fail records the tuicr findings as an aven
+  note and routes back to `/implement`. No receipt and no in-session
+  marker is written — PMR-V31Z 7.2 deleted both once their last readers
+  (the personal merge gate and the `/flow answer` review gate) were
+  removed. `/flow answer <ref> pass|fail` no longer exists: `/flow answer`
+  serves ONLY the spec gate (approve/reject).
 
 ## `/sonarqube` — `packages/pi-flow/sonarqube/sonarqube.ts`
 
@@ -134,10 +134,12 @@ environment/human gate passes, `/review` runs on the change and its verdict
 is written as a machine-readable artifact — exactly one `blockers_count: <N>`
 line plus `- blocker: <description>` lines. Since `9ae1fce` the pi-flow
 review extension emits this verdict natively (`review/verdict.ts`), so the gate
-consumes a structured count instead of re-parsing prose. `0` → land (work:
-PR + Jira comment, authorized via the `flow_land` tool; personal: local
-ff-only merge into main via `flow_land route=merge-main` — never a push);
-`> 0` → blockers recorded as aven notes and the flow routes back to
+consumes a structured count instead of re-parsing prose. `0` → validate
+completes (`flow_phase_complete(validate)`): work lands right there
+(`flow_land` → push + PR + Jira comment), personal advances to feedback,
+which owns the PR delivery (`personalPrDeliverySection`,
+`feedback/prompt.ts` — the final integrity gate, ONE push, ONE
+`gh pr create`); `> 0` → blockers recorded as aven notes and the flow routes back to
 `/implement`. Parsing is strict: an explicit verdict heading always wins over
 `blockers_count` lines inside fenced code blocks (`e9d2d36`), and a missing
 or malformed count is an error that forces a `/review` re-run — never a

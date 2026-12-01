@@ -285,29 +285,17 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   best-effort opens it; the file path is always the deliverable; every
   degradation step aborts with one warning, never a crash),
   `/spec-review`, `/spec-publish`, `/review-spec`,
-  `/code-review <ref>` (human review gate), the absorbed `/review`, `/sonarqube`, `/pr-quality`, `/pr-watch`, plus the
+  `/code-review <ref>` (standalone ad-hoc human review — no flow phase calls
+  it), the absorbed `/review`, `/sonarqube`, `/pr-quality`, `/pr-watch`, plus the
   Herdr trio `/flow-view <ref>`, `/flow-view-replay <ref>` (journal replay
   viewer — byte-for-byte mirror of `/flow-view` wiring with viewer mode
   `replay`), and `/herdr-sync`.
 - **Tools (agent-callable gates):** `flow_phase_complete` (the ONLY way to write
   lifecycle labels — direct `aven edit --label` mutations are blocked by
-  `flow/label-gate.ts`, aven global-option forms included since PMR-VE27;
-  the feedback phase is additionally close-out gated, fresh AND
-  already-recorded, by the shared mode-aware policy
-  `flow/lifecycle-policy.ts`: ordinary personal runs need the fresh ancestry
-  probe (branch merged into the branch the main checkout has checked out),
-  work and personal-yolo runs need the `gh-pr-create` effect journaled by
-  `flow_land route=pr`; mode/yolo provenance comes from the run journal
-  (`readRunMode` + `isYoloRun`, fail-closed), a refusal is an isError result
-  naming the recovery, and no phase receipt is journaled on a refusal),
-  `flow_land` (gates push/PR creation behind the
+  `flow/label-gate.ts`), `flow_land` (gates push/PR creation behind the
   `review-passed` label + optional `blockers_count` artifact — direct
   `git push` / `gh pr create` are blocked by `flow/land-gate.ts` while a flow
-  is active; the caller-supplied `route` is reconciled against route
-  eligibility derived from the journaled mode/yolo (`eligibleLandingRoute`,
-  PMR-VE27): work and personal-yolo → `pr` only, ordinary personal →
-  `merge-main` only, unverifiable mode → merge-main only (fail-safe,
-  never pushes)), `flow_run_attempt` (owns the retry budget: **3 total attempts**,
+  is active), `flow_run_attempt` (owns the retry budget: **3 total attempts**,
   the 3rd failure returns an escalation error and further attempts are
   refused), `spec_approve` (only path from plan-state `review` → `approved`),
   `spec_publish` (agent-callable twin of `/spec-publish`; call after
@@ -321,30 +309,29 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   is re-resolved after the verdict (moved = `stale`, gate re-runs); accepted
   and rejected verdicts are journaled as `gate-decision` events citing the
   pinned `targetId`),
-  `code_review` (human review gate: resolves the ref's worktree incl. external
-  ones, opens `tuicr` in a herdr tab on the stable range — the recorded
+  `code_review` (STANDALONE ad-hoc human-review tool since PMR-V31Z 7.2 —
+  no flow phase calls it and a verdict carries no run-journal authority:
+  resolves the ref's worktree incl. external ones (binding → aven note →
+  herdr list, every hit verified — never opens `tuicr` on the wrong tree),
+  opens `tuicr` in a focused herdr tab on the stable range — the recorded
   creation-time `flowbasesha..HEAD` for a bound flow worktree,
-  integrity-checked (PMR-5NZB) — and asks pass/fail; pass records the
-  head-shaped human-review marker `{ref, headSha}` plus a best-effort
-  HEAD-pinned receipt (an unresolvable HEAD records neither — fail-closed),
-  fail records findings as an aven note; agent-attested
-  `outcome="pass"` is refused when the blocking ask exists),
+  integrity-checked (PMR-5NZB) — and blocks on `ask_user_question` for the
+  human's pass/fail (the only pass route; unavailable ask = fail-closed
+  refusal). Pass records a dated aven note on the ref; fail records the
+  tuicr findings and routes back to `/implement`. No receipt and no
+  in-session marker is written — PMR-V31Z 7.2 deleted both once their last
+  readers (the personal merge gate, the `/flow answer` review gate) were
+  removed in phases 4 and 7.1),
   `flow_submit` (advisory step-output journal: subtasks report step evidence
   per phase — journaled as `step-output` events; warned submissions never
   block a phase and `/flow-cost` summarizes them).
-  `flow_land` authorization is **single-use and ref-scoped**; personal
-  `merge-main` additionally requires a human code-review pass **tied to the
-  exact current HEAD** (PMR-5NZB) — the head-checked in-session marker, a
-  HEAD-pinned `code_review` receipt (tool-written, or stamped by
-  `/flow answer <ref> pass` while the flow worktree is bound), or a
-  suite-green **integration lineage** rooted at a passed HEAD — and, when
-  main advanced after the pass, **integrates automatically** before
-  authorizing: a declared `rebase-flow` rebase of the flow branch in its
-  bound worktree (agent-run rebase start-forms are interceptor-blocked
-  during a flow; `--continue`/`--abort`/`--skip` stay allowed), the suite
-  re-run at the integrated HEAD, and a gate-blocking lineage receipt that
-  carries the pass forward — bounded at 3 cycles per call, no repeated full
-  review. Every route requires a **green test suite the gate ran itself**
+  `flow_land` authorization is **single-use and ref-scoped** and, since
+  PMR-V31Z, **route-free**: the gate verifies the `review-passed` label (+
+  artifact `blockers_count` cross-check), runs the land suite, then
+  authorizes exactly ONE `git push` + ONE `gh pr create` (`tools/land.ts` —
+  the GitHub PR is the delivery in BOTH modes; the old personal `merge-main`
+  leg, its human-pass head pinning, and the sanctioned auto-integration were
+  deleted). Authorization requires a **green test suite the gate ran itself**
   (PMR-05HX): before authorizing, `flow_land` executes the configured
   `landTestCommand` (default `bun run test`) in the flow worktree and
   refuses the landing with the failing output on red — claimed-green suites
@@ -373,36 +360,23 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
 - **What:** Drives the PIV phases (plan → implement → validate → feedback) with aven
   labels as run state (`planned → active → review-passed → done`). `/flow` injects one
   phase prompt at a time and advances only when the phase turn settles **and**
-  its completion label landed — with the code-enforced extra gates of
-  PMR-5THZ and PMR-VE27 (decisions verified against
-  `flow/lifecycle-policy.ts` and its sinks): personal validate→feedback
-  additionally requires a fresh git
-  ancestry proof of the flow branch in the main checkout's checked-out
-  branch, checked by the landing gate in `flow/loop-settle.ts` and the
-  `/flow` start/resume reconciliation in `flow/landing-guard.ts` (unmerged
-  → landing-continuation re-injected; probe failure → fail-closed at both
-  call sites, differently: the settle site halts with
-  `landing_check_failed` — halt journaled, `state-change{halted}` v2
-  event emitted — while the start site aborts pre-run with a warning
-  notify, nothing journaled, no v2 event). The SAME close-out evidence is
-  re-verified at feedback completion and terminal re-entry (PMR-VE27):
-  every feedback prompt injection reconciles the personal non-yolo mapping
-  at the common prompt sink (`checkPhaseEntry` → `reconcileStartPhase`;
-  unmerged/probe-failure → halt `closeout_check_failed`), the live settle
-  re-verifies close-out before the terminal teardown (unverified → halt
-  `closeout_check_failed`, no cleanup), and a `/flow` re-entry with all
-  labels present consults `reconcileTerminalEntry` before the terminal
-  treatment — verified → the existing "nothing to run" cleanup;
-  ordinary-personal unmerged → re-enters validate as a landing
-  continuation; no resolvable worktree → the journaled
-  `flow_phase_complete(feedback)` receipt proves the completed flow
-  (pre-gate writes grandfathered as sanctioned-tool provenance); no
-  evidence at all → blocked with a warning, nothing destroyed. It no longer
+  its completion label landed. Landing is route-free PR delivery in both
+  modes (PMR-V31Z): personal validate ends at the gates — human test steps,
+  review-tool gate, deviation gate — and completes via
+  `flow_phase_complete(validate)` (`validate/prompt.ts`); feedback owns the
+  delivery (`personalPrDeliverySection`, `feedback/prompt.ts`: `flow_land` →
+  one push → one `gh pr create` → prUrl journaled via `flow_submit`). Work
+  validate still lands inside validate (gates → `flow_land` → push + PR +
+  Jira comment). The old personal landing-ancestry gate (PMR-5THZ's settle
+  probe in `flow/loop-settle.ts` and the `flow/landing-guard.ts`
+  start/resume reconciliation, with its `landing_check_failed` halt and
+  landing-continuation re-injection) was deleted with the merge-main
+  mechanism. It no longer
   halts mid-phase while a subagent is in flight (`90f41b6`, via
   pi-interactive-subagents durable assignments).
   A flow pauses gracefully while a spec awaits approval (`be43caf`) instead of
-  forcing a halt. Runs are durable since PMR-XTQQ: loop state, the retry
-  budget, and the human code-review pass are journaled, and a detached
+  forcing a halt. Runs are durable since PMR-XTQQ: loop state and the retry
+  budget are journaled, and a detached
   run-server daemon parks mid-loop runs in `pending/<ref>.json` and has them
   re-presented (`/flow <ref>`) when the origin session reopens with a
   restored flow binding.
@@ -461,26 +435,30 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   collection keeps the last good content on error.
 - **Effect contracts** (`flow/effect-gate.ts`, PMR-VDVJ): before a risky
   action runs, the agent declares it in the run journal with a plain-language
-  undo recipe (`DEFAULT_RECIPES`). Declared kinds: `git-push`,
-  `gh-pr-create`, `merge-main` (personal ff-only landing), `rebase-flow`
-  (flow_land's sanctioned integration rebase, PMR-5NZB), `worktree-create`,
-  `worktree-remove`, `workspace-close`. `MERGE_RE` + `mergeIntercept` are the
-  merge-main twins of land-gate's landing matcher — the negative lookahead in
+  undo recipe (`DEFAULT_RECIPES`). Declared kinds (`EffectKind`,
+  `run-state.ts`): `git-push`, `gh-pr-create`, `worktree-create`,
+  `worktree-remove`, `workspace-close` — the retired `merge-main` /
+  `rebase-flow` kinds still parse from legacy journals and replay drops
+  their declarations (PMR-V31Z 6.1). `MERGE_RE` + `mergeIntercept` are the
+  unconditional stray-merge block: any `git merge` at command position is
+  refused while a flow is active — the negative lookahead in
   the command-position regex is load-bearing so `git merge-base`/
-  `merge-file`/`merge-tree` never match. `REBASE_RE` + `rebaseBashIntercept`
-  block agent-run rebase START forms while a flow is active (flow_land owns
-  the sanctioned rebase); `--continue`/`--abort`/`--skip` are always allowed
-  so conflict resolution can finish.
+  `merge-file`/`merge-tree` never match. There is no rebase interceptor:
+  `rebaseBashIntercept` was deleted with the sanctioned-rebase subsystem
+  (PMR-V31Z 6.x).
 - **Automatic worktree cleanup** (PMR-EVSR arc): flow-created worktrees are
   removed automatically at three trigger points — the loop's done handler
   (`cleanupFlowWorktree` via `onFlowDone`), a `/flow` rerun of a
   harness-completed flow, and a background sweep at session start / flow
-  start over run-journal refs. Deletion only happens when the merge is
-  provable (merge-base ancestor of main for personal flows, PR MERGED state
-  for work flows); byte-identical `.pi/plans/` residue is auto-removed so
+  start over run-journal refs. Deletion keys off PR state in BOTH modes
+  (`ghPrState`, `worktree/remove-guards.ts`, PMR-V31Z 3): an OPEN PR →
+  worktree removed at delivery, branch kept until the human merges on
+  GitHub; a MERGED PR (or `force`) → worktree and branch both go; CLOSED /
+  no PR / gh-missing keep the branch while the worktree still goes.
+  Byte-identical `.pi/plans/` residue is auto-removed so
   cleanup can proceed, orphaned on-disk worktrees (herdr record gone) get a
   guarded `git worktree remove`, and everything else (user dirt, in-flight
-  agents, unproven merges) is deferred with one aven note per unchanged
+  agents, unproven delivery states) is deferred with one aven note per unchanged
   state — naming the blocker and a recovery action — and retried by a later
   sweep (PMR-PB3Z). A manual `NO_PR` veto is respected.
 - **Observability** (`telemetry/`, `flow/vocabulary.ts`, `flow/state-metrics.ts`,
