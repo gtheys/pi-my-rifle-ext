@@ -25,7 +25,8 @@
     "doctor/env.ts",
     "doctor/checks.ts",
     "doctor/engine.ts",
-    "doctor/render.ts"
+    "doctor/render.ts",
+    "doctor/cli.ts"
   ],
   "pi": {
     "extensions": [

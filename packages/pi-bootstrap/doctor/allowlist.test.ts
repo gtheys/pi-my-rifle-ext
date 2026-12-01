@@ -29,6 +29,7 @@ const REQUIRED_DOCTOR_MODULES = [
   'doctor/checks.ts',
   'doctor/engine.ts',
   'doctor/render.ts',
+  'doctor/cli.ts',
 ]
 
 interface FixturePkg {
