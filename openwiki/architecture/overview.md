@@ -106,7 +106,7 @@ for 3 exec calls).
 | `pi-flow/review` | `git`, `gh`, optional `ocr`, + reviewer agent & ocr scout via `pi-interactive-subagents` | checkout PRs, diff branches/commits, ocr second opinion |
 | `pi-flow/sonarqube` | SonarCloud REST API (`sonarFetch`) | coverage + issues |
 | `pi-flow/pr-quality` | `gh api graphql`, SonarCloud API | unresolved review threads + Sonar issues in one pass |
-| `pi-interactive-subagents` | multiplexer CLI (cmux/tmux/zellij/wezterm/herdr) | sub-agents run in real terminal panes, results steer back into the session |
+| `pi-interactive-subagents` | herdr only (the cmux/tmux/zellij/wezterm backends were deleted, PMR-TABUX; no fallback) | sub-agents run in real herdr panes, results steer back into the session |
 | `pi-test-runner` | test scripts via the `pi-interactive-subagents` API | isolate test runs in a `test-runner` agent so they don't block the conversation |
 | `pi-pr-digest` | `gh` CLI | PR author/comment/review status across an org |
 | `pi-flow` | `aven`, `herdr`, `git`/`gh` (via gate tools), optional OTLP/HTTP + Pushgateway + Loki | PIV phases; aven labels as run state; herdr panes for flow-view/flow-view-replay/spec-review; the v2 state vocabulary (PMR-ZV9Y) renders to Prometheus/Loki/Tempo; telemetry + cost metrics are opt-in |

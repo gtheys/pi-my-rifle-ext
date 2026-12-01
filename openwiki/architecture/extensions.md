@@ -18,15 +18,17 @@ non-obvious implementation decisions worth knowing before you touch it.
 ## pi-interactive-subagents (vendored)
 
 - **Files:** `packages/pi-interactive-subagents/pi-extension/subagents/index.ts` +
-  `session.ts`, `status.ts`, `activity.ts`, `cmux.ts`, `subagent-done.ts`;
+  `session.ts`, `status.ts`, `activity.ts`, `subagent-done.ts` (28 TypeScript
+  modules; the deleted `cmux.ts` mux-backend file is gone since PMR-TABUX);
   agent definitions in `agents/` (claude-code, planner, reviewer, scout, visual-tester,
   worker).
 - **Registers:** `subagent`/`subagent_interrupt`/`subagent_resume`-style tools,
   `/plan` dispatch command, orchestrator UI widget.
 - **What:** Vendored from the upstream project into this monorepo (`ec79bc8`) so its
   programmatic API is importable as a workspace dependency (`@gtheys/pi-interactive-subagents`:
-  `launchSubagent`, `watchSubagent`). Spawns sub-agents in real multiplexer panes
-  (cmux/tmux/zellij/WezTerm/Herdr); results are **steered back** into the main session
+  `launchSubagent`, `watchSubagent`). Spawns sub-agents in real herdr panes —
+  herdr-only, no fallback (the cmux/tmux/zellij/WezTerm backends were deleted,
+  PMR-TABUX; a HERDR_MIN_VERSION preflight gates the session); results are **steered back** into the main session
   as async notifications that trigger a new turn. Fully non-blocking.
 - **Agent resolution order:** project-local `.pi/agents/` → `~/.pi/agent/agents/` →
   the bundled copy under `agents/`.
