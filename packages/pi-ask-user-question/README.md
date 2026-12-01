@@ -47,12 +47,8 @@ Global config lives at `~/.pi/agent/pi-ask-user-question/config.json`. Each `sty
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/gtheys/pi-my-rifle-ext/main/packages/pi-ask-user-question/config.schema.json",
-  "styleRules": [
-    "Keep questions short and concrete — one decision per question.",
-    "Prefer 2-4 options, recommended one first, written in plain English.",
-    "Give a product-shaped example in the question details."
-  ]
+  "$schema": "config.schema.json",
+  "styleRules": []
 }
 ```
 

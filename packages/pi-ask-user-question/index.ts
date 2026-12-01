@@ -22,7 +22,7 @@ import {
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui'
 import { Type } from '@sinclair/typebox'
-import { loadConfig } from './config.ts'
+import { loadConfig, scaffoldGlobalConfig } from './config.ts'
 
 interface AskOption {
   label: string
@@ -824,6 +824,9 @@ export default function askUserQuestion(pi: ExtensionAPI) {
   // loudly instead of silently dropping the user's rules. The project
   // override resolves against process.cwd() (pi runs extensions from the
   // session's project dir), since the sync factory receives no ctx yet.
+  // scaffoldGlobalConfig() runs first: best-effort default write + schema
+  // mirror; it never overwrites an existing config and never throws.
+  scaffoldGlobalConfig()
   const config = loadConfig(process.cwd())
   const promptGuidelines: string[] = [
     ...BASE_PROMPT_GUIDELINES,
