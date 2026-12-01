@@ -22,6 +22,7 @@ import {
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui'
 import { Type } from '@sinclair/typebox'
+import { loadConfig } from './config.ts'
 
 interface AskOption {
   label: string
@@ -799,7 +800,36 @@ function withUILock<T>(fn: () => Promise<T>): Promise<T> {
   return getSharedUiLock().withLock(fn)
 }
 
+// AIDEV-NOTE: The 7 base prompt guidelines. styleRules from the config file
+// are appended AFTER these — never before, never interleaved.
+export const BASE_PROMPT_GUIDELINES: readonly string[] = [
+  'Ask exactly one question per tool call.',
+  'If you need answers to multiple questions, make multiple separate ask_user_question tool calls instead of combining them into one prompt.',
+  'Users will always be able to select "Other" to provide custom text input when options are provided.',
+  'Use multiSelect: true only when you need multiple answers to the same question.',
+  'If you recommend a specific option, make it the first option in the list and add "(Recommended)" at the end of the label.',
+  'Prefer this tool over guessing when requirements, preferences, or implementation choices are unclear.',
+  'Use this tool when multiple valid implementation paths exist and the preferred path depends on user choice.',
+]
+
 export default function askUserQuestion(pi: ExtensionAPI) {
+  // AIDEV-NOTE (PMR-0MGS): config-driven question style rules. styleRules
+  // from pi-ask-user-question/config.json (global file, optionally replaced
+  // whole-list by the project override — see config.ts) are appended verbatim
+  // after BASE_PROMPT_GUIDELINES at registration time, so the user's
+  // question-style preferences sit in the model's system prompt whenever it
+  // composes a question. Loaded ONCE here — no mid-session re-registration;
+  // editing the config requires a session restart. A malformed config throws
+  // (loadConfig never falls back silently), failing the extension load
+  // loudly instead of silently dropping the user's rules. The project
+  // override resolves against process.cwd() (pi runs extensions from the
+  // session's project dir), since the sync factory receives no ctx yet.
+  const config = loadConfig(process.cwd())
+  const promptGuidelines: string[] = [
+    ...BASE_PROMPT_GUIDELINES,
+    ...config.styleRules,
+  ]
+
   pi.registerTool({
     name: 'ask_user_question',
     label: 'ask_user_question',
@@ -807,15 +837,7 @@ export default function askUserQuestion(pi: ExtensionAPI) {
       'Ask the user a single question and pause execution until they answer. Use this when requirements are ambiguous, user preferences are needed, a decision would materially affect implementation, or you need confirmation before proceeding. Ask exactly one question per tool call, and prefer multiple separate tool calls over bundling unrelated questions together.',
     promptSnippet:
       'Use this tool to ask exactly one clarifying question, missing-requirement question, preference question, or decision question before continuing.',
-    promptGuidelines: [
-      'Ask exactly one question per tool call.',
-      'If you need answers to multiple questions, make multiple separate ask_user_question tool calls instead of combining them into one prompt.',
-      'Users will always be able to select "Other" to provide custom text input when options are provided.',
-      'Use multiSelect: true only when you need multiple answers to the same question.',
-      'If you recommend a specific option, make it the first option in the list and add "(Recommended)" at the end of the label.',
-      'Prefer this tool over guessing when requirements, preferences, or implementation choices are unclear.',
-      'Use this tool when multiple valid implementation paths exist and the preferred path depends on user choice.',
-    ],
+    promptGuidelines,
     parameters: AskUserQuestionParams,
 
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
