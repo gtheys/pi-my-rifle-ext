@@ -17,12 +17,14 @@ Source: `package.json:1`, `README.md:1`
 }
 ```
 
-Companion packages (token compression, commit-message compaction, ponytail persona,
-intercom) are **installed separately**, not vendored here — all but one are pinned
-in `rifle.lock.json` (exact versions / commit SHAs, the single source of truth)
-and installed by `./install.sh`, which consumes the lock; change the set by
-editing the lock, not by hand-running `pi install`. See `README.md` "Companion
-Packages (installed separately)".
+Companion packages — semantic token compression (condensed-milk-pi), conversation
+compaction (pi-vcc), caveman persona (caveman-milk-pi), ponytail persona (ponytail),
+and session-to-session messaging (pi-intercom) — are **installed separately**, not
+vendored here: all five are pinned in `rifle.lock.json` (exact versions / commit
+SHAs, the single source of truth) and installed by `./install.sh`, which consumes
+the lock; change the set by editing the lock, not by hand-running `pi install`.
+The lone manual install is `pi-per-commit-spend` (AI spend per git commit). See
+`README.md` "Companion Packages (installed separately)".
 
 ## Local dev setup
 
