@@ -7,7 +7,8 @@
 //      idempotent adoption kept, plan-edit invalidation, oneshot
 //      journal-first, yolo terminal staleness, PMR-FA3D standalone dedup);
 //   3. the flow_phase_complete plan gate (binding + journal-first oneshot +
-//      epoch-aware yolo injection);
+//      the PMR-AYMZ confirmed-route exemption leg + epoch-aware yolo
+//      injection);
 //   4. the answer path journaling the plan-revision binding;
 //   5. the wrong-paused-phase answer-wake matrix (wake + resume per pause
 //      flavor, receipt accepted only in the right phase AND epoch).
@@ -1108,8 +1109,109 @@ test('flow_phase_complete plan: mid-run oneshot label cannot mint the exemption'
   await withFreshEnv(async () => {
     const result = await execute('p4', { ref: 'PMR-FPC4', phase: 'plan' })
     assert.equal(result.isError, true)
-    assert.match(result.content[0].text, /\/flow answer PMR-FPC4 approve/)
+    // PMR-AYMZ: the label-only mid-run refusal names the re-run /flow
+    // recovery and FORBIDS the approve answer (a oneshot has no plan file
+    // to bind) — it must never RECOMMEND /flow answer.
+    assert.match(
+      result.content[0].text,
+      /the oneshot route is not exempt on PMR-FPC4/,
+    )
+    assert.match(
+      result.content[0].text,
+      /Recovery: the human re-runs \/flow PMR-FPC4/,
+    )
+    assert.match(
+      result.content[0].text,
+      /Do NOT run \/flow answer PMR-FPC4 approve/,
+    )
+    assert.doesNotMatch(result.content[0].text, /must run \/flow answer/)
     assert.equal(existsSync(LABEL_STATE), true)
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+  })
+})
+
+test('flow_phase_complete plan: mid-run confirmed route mints the exemption (PMR-AYMZ)', async () => {
+  resetFakeAven()
+  seedJournal('PMR-FPC7', [
+    runStart(T0, 'PMR-FPC7'),
+    routeConfirmed(T1, 'PMR-FPC7', true),
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const receipts = memReceiptJournal()
+  const execute = phaseCompleteExecute(receipts)
+  await withFreshEnv(async () => {
+    const result = await execute('p7', { ref: 'PMR-FPC7', phase: 'plan' })
+    // ISC-1: in-epoch ok=true route-confirmed + live oneshot label →
+    // receipt-free plan completion (the empty ANSWER_FILE proves the
+    // receipt gate never ran).
+    assert.equal(result.isError, undefined)
+    assert.match(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+    assert.equal(receipts.entries.length, 1)
+  })
+})
+
+test('flow_phase_complete plan: route-confirmed without the oneshot label does not mint (planned tickets journal it too)', async () => {
+  resetFakeAven()
+  seedJournal('PMR-FPC8', [
+    runStart(T0, 'PMR-FPC8'),
+    routeConfirmed(T1, 'PMR-FPC8', true),
+  ])
+  writeFileSync(ANSWER_FILE, '')
+  const execute = phaseCompleteExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('p8', { ref: 'PMR-FPC8', phase: 'plan' })
+    // The AND is load-bearing: the live label is the oneshot-ness
+    // signal, so label-absent keeps the existing approve refusal
+    // byte-identical.
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /\/flow answer PMR-FPC8 approve/)
+    // No label write happened at all: the shim never creates the state
+    // file on a refusal.
+    assert.equal(existsSync(LABEL_STATE), false)
+  })
+})
+
+test('flow_phase_complete plan: stale route-confirmed (pre-epoch) does not mint', async () => {
+  resetFakeAven()
+  seedJournal('PMR-FPC9', [
+    runStart(T0, 'PMR-FPC9'),
+    routeConfirmed(T1, 'PMR-FPC9', true),
+    runStart(T2, 'PMR-FPC9'),
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const execute = phaseCompleteExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('p9', { ref: 'PMR-FPC9', phase: 'plan' })
+    // ISC-3: the second run-start resets the epoch — the T1 route
+    // confirmation is stale and the label alone refuses.
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content[0].text,
+      /the oneshot route is not exempt on PMR-FPC9/,
+    )
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+  })
+})
+
+test('flow_phase_complete plan: ok=false route-confirmed does not mint', async () => {
+  resetFakeAven()
+  seedJournal('PMR-FPC10', [
+    runStart(T0, 'PMR-FPC10'),
+    routeConfirmed(T1, 'PMR-FPC10', false),
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const execute = phaseCompleteExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('p10', { ref: 'PMR-FPC10', phase: 'plan' })
+    // ISC-4: only ok=true confirmations count.
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content[0].text,
+      /the oneshot route is not exempt on PMR-FPC10/,
+    )
     assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
   })
 })
