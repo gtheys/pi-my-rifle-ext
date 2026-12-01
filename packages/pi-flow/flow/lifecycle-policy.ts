@@ -116,20 +116,6 @@ export function reconcileTerminalEntry(input: {
   return { kind: 'abort', reason: closeout.reason }
 }
 
-// AIDEV-NOTE: PMR-VE27 (decision 8) — strict landing-route eligibility:
-// work → pr, personal yolo → pr, personal ordinary → merge-main.
-// AIDEV-NOTE: PMR-V31Z — SUPERSEDED, kept only until PMR-V31Z 4.1 deletes
-// the flow_land route parameter (this intermediate commit's resolved land.ts
-// still consults it). Personal ordinary never reaches merge-main landing
-// after PMR-V31Z lands: the route parameter and this function die together.
-export function eligibleLandingRoute(
-  mode: WorkMode,
-  yolo: boolean,
-): 'pr' | 'merge-main' {
-  if (mode === 'personal' && !yolo) return 'merge-main'
-  return 'pr'
-}
-
 async function probePrEffect(
   ref: string,
   prEffectFn?: (ref: string) => Promise<PrEffectProbe>,
