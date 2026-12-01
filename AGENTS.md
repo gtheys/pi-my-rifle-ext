@@ -40,6 +40,9 @@ When working in this repository, read the OpenWiki quickstart first, then follow
 - **From the repo root** the equivalent scoped forms are
   `bun run --filter @gtheys/<pkg> test` and `bun run --cwd packages/<pkg> test`;
   both run only that package and neither leaks flags.
+- **Machine-level self-check:** `bun run doctor` validates the whole installation
+  (toolchain, lock, settings registration, AGENTS.md symlink, configs) and exits
+  non-zero on hard failures; warnings never flip the exit code.
 - Plan/subtask acceptance criteria and flow artifacts must print the `cd` form —
   see the `feature-plan-aven` and `implement-plan-aven` skills.
 

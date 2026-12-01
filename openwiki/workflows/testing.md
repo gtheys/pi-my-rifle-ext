@@ -14,6 +14,15 @@ post-fix matrix, gates, and honest report.
 | Root all-workspaces gate | `bun run test` (repo root) | Slower landing gate |
 | Lint/typecheck | `bun run check` (repo root) | Biome + tsc + mermaid |
 
+Above these per-package suites sits the machine-level gate: `bun run doctor`
+(`packages/pi-bootstrap/doctor/`) verifies the whole installation — toolchain pins,
+`rifle.lock.json`, settings registration, the `AGENTS.md` symlink, extension configs,
+and upstream drift — and exits non-zero on any hard failure. It runs as step 7/8 of
+`./install.sh` and can be run anytime; warnings (optional binaries, drift) never flip
+the exit code, and `scripts/doctor-walkthrough.sh` proves every hard check's failing
+mode on the real machine. The doctor complements the suite gates: a green test suite
+on a broken installation is exactly what it exists to catch.
+
 ## Stress harness
 
 `packages/pi-flow/scripts/stress.mjs` (dev-only, not published). It invokes
