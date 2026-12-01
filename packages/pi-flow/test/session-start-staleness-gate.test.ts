@@ -9,11 +9,14 @@
 // AIDEV-NOTE: PMR-5563 hardening — session_start now AUTO-RESTARTS an idle
 // stale daemon (handleDaemonStaleness → restartDaemon SIGTERMs the pidfile
 // pid), so the pidfile pid must be a killable dummy child, never this
-// process. Every pin below sits on the BUSY path: a PMR-BUSY.json fixture
-// (running loop, owner pid = process.pid, so trivially alive) keeps the idle
-// gate closed and the verdict falls back to the manual-kill warning — no
-// restart fires. The fixture is validated with isFlowRunState BEFORE firing
-// so drift fails loudly instead of silently skipping to the restart path.
+// process. The first three pins sit on the BUSY path: a PMR-BUSY.json
+// fixture (running loop, owner pid = process.pid, so trivially alive) keeps
+// the idle gate closed and the verdict falls back to the manual-kill
+// warning — no restart fires. The fixture is validated with isFlowRunState
+// BEFORE firing so drift fails loudly instead of silently skipping to the
+// restart path. The FINAL pin flips to the IDLE path end-to-end: it removes
+// the fixture, ages the pidfile mtime past the spawn-in-progress window, and
+// lets the REAL restartDaemon SIGTERM the dummy and spawn a real daemon.
 // Other session_start hooks (ensureLabels, aven prefix discovery, the durable
 // rebind scan) legitimately notify in an aven-less CI environment, so the
 // assertions filter on the staleness message text only — the same posture as
@@ -25,6 +28,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -213,6 +217,21 @@ describe('session_start stale-daemon gate (PMR-2FJ1)', () => {
     })
   }
 
+  /** Resolve once the child has exited (or after `ms`, whichever first) —
+   *  bounds the wait for the OS reaping that makes realPidAlive(pid) false. */
+  function waitForExit(child: ChildProcess, ms: number): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(), ms)
+      child.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+  }
+
   /** Drive one session_start against a project config carrying the kill switch. */
   async function run(enabled: boolean | undefined): Promise<string[]> {
     const ws = mkdtempSync(join(root, 'ws-'))
@@ -295,5 +314,147 @@ describe('session_start stale-daemon gate (PMR-2FJ1)', () => {
       1,
       `expected exactly one staleness warning, got: ${String(warned)}`,
     )
+  })
+
+  // AIDEV-NOTE: PMR-5563 — the restart-path pin. MUST run LAST (it rewrites
+  // the pidfile and leaves a REAL freshly-spawned daemon in it until the
+  // in-pin cleanup SIGTERMs it; the daemon's clean shutdown also unlinks the
+  // pidfile, so the shared after() probe then finds nothing). This is the
+  // only pin on the real restartDaemon path: the daemon is spawned exactly
+  // as production spawns it (process.execPath daemonEntryPath()) with
+  // PI_FLOW_AGENT_DIR pointing at the temp agentDir, so it cannot touch
+  // anything outside that dir.
+  it('idle stale daemon: session_start restarts it automatically', async () => {
+    // Fresh killable child as the stale pidfile pid (never process.pid).
+    // Reassign the module-level dummy so the shared after() best-effort kill
+    // covers THIS child if anything below throws before the finally.
+    dummy?.kill('SIGTERM')
+    const staleDummy = spawn('sleep', ['600'], { stdio: 'ignore' })
+    if (staleDummy.pid === undefined) {
+      throw new Error('failed to spawn the stale dummy daemon child')
+    }
+    const stalePid: number = staleDummy.pid
+    dummy = staleDummy
+    writeFileSync(
+      pidFilePath(agentDir),
+      JSON.stringify({
+        pid: stalePid,
+        version: SERVER_PROTOCOL_VERSION,
+        gitSha: DAEMON_SHA,
+        gitRoot: root,
+      }),
+    )
+    // Age the pidfile mtime past SPAWN_IN_PROGRESS_MAX_AGE_MS (5s): a FRESH
+    // dead-pid pidfile would trip the spawn-in-progress window (lifecycle.ts
+    // spawnInProgressStatus) and the restart would degrade to 'spawn in
+    // progress' instead of respawning.
+    const t = new Date()
+    utimesSync(pidFilePath(agentDir), t, new Date(t.getTime() - 10_000))
+    // Open the idle gate: remove the busy fixture so hasActiveFlowRun finds
+    // no active run. (Runs LAST, so run()'s on-disk fixture guard never
+    // executes after this removal.)
+    rmSync(join(agentDir, 'pi-flow', 'runs'), { recursive: true, force: true })
+
+    // Fire session_start exactly like run() does (config without the kill
+    // switch → enabled default), but drain for the restart info note with a
+    // generous deadline: SIGTERM + bounded death-wait (≤1.5s) + real node
+    // spawn + ≤2s readiness poll all happen before the notify lands.
+    const ws = mkdtempSync(join(root, 'ws-'))
+    mkdirSync(join(ws, '.pi', 'pi-flow'), { recursive: true })
+    writeFileSync(
+      join(ws, '.pi', 'pi-flow', 'config.json'),
+      JSON.stringify({ workRoots: [] }),
+    )
+    const messages: string[] = []
+    const levels: string[] = []
+    const fire = captureSessionStart(execStub)
+    fire({
+      cwd: ws,
+      hasUI: true,
+      ui: {
+        notify: (message: string, level: 'info' | 'warning') => {
+          messages.push(message)
+          levels.push(level)
+        },
+        select: async () => undefined,
+      },
+      sessionManager: {
+        getSessionFile: () => null,
+        getBranch: () => [],
+      },
+    })
+    let restartedNote: string | undefined
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      restartedNote = messages.find((message) => {
+        return message.includes('restarted automatically')
+      })
+      if (restartedNote !== undefined) break
+    }
+    try {
+      assert.ok(
+        restartedNote !== undefined,
+        `no restart note within 10s; notifications: ${JSON.stringify(messages)}`,
+      )
+      const noteIndex = messages.indexOf(restartedNote)
+      assert.equal(
+        levels[noteIndex],
+        'info',
+        `the restart must notify as info, not the manual-kill warning: ${restartedNote}`,
+      )
+      assert.ok(
+        restartedNote.includes('pi-flow: daemon was running stale code'),
+        restartedNote,
+      )
+      assert.ok(
+        restartedNote.includes('restarted automatically (pid '),
+        restartedNote,
+      )
+
+      // The stale dummy was SIGTERMed by restartDaemon, which waits out its
+      // death (reaping included) BEFORE spawning the replacement — by the
+      // time the note arrived it must already read as dead.
+      await waitForExit(staleDummy, 2_000)
+      assert.equal(
+        realPidAlive(stalePid),
+        false,
+        'the stale dummy child must be dead after the restart',
+      )
+
+      // The pidfile now belongs to the REAL fresh daemon: a different pid
+      // that is alive. restartDaemon's readiness poll only succeeds once the
+      // daemon child rewrote the pidfile in its first tick.
+      const pidfile = JSON.parse(
+        readFileSync(pidFilePath(agentDir), 'utf8'),
+      ) as { pid: number }
+      assert.notEqual(
+        pidfile.pid,
+        stalePid,
+        'the pidfile must hold the NEW daemon pid',
+      )
+      assert.equal(
+        realPidAlive(pidfile.pid),
+        true,
+        'the replacement daemon must be alive',
+      )
+    } finally {
+      // Kill the real daemon so nothing outlives the pin and subsequent
+      // suites are unaffected (never process.pid). The daemon's SIGTERM
+      // handler unlinks the pidfile; if it is already gone there is nothing
+      // left to kill.
+      try {
+        const pidfile = JSON.parse(
+          readFileSync(pidFilePath(agentDir), 'utf8'),
+        ) as { pid: number }
+        if (pidfile.pid !== process.pid && realPidAlive(pidfile.pid)) {
+          process.kill(pidfile.pid, 'SIGTERM')
+        }
+      } catch {
+        // Pidfile already unlinked/unreadable — the daemon is gone.
+      }
+      staleDummy.kill('SIGTERM')
+      rmSync(ws, { recursive: true, force: true })
+    }
   })
 })
