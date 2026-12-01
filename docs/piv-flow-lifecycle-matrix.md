@@ -130,7 +130,7 @@ export lingers in `flow/lifecycle-policy.ts` pending PMR-V31Z 4.1 deletion.
 | --- | --- |
 | `/flow answer` (human-only slash) | M — receipt-first (existing) |
 | `spec_approve` | M — receipt (current-run binding: only receipts minted at/after the latest run-start dedupe; same-run idempotent adoption preserved; no journaled run-start → never adopt, PMR-FA3D standalone degradation kept) + oneshot/yolo exemptions (oneshot: journal-first snapshot ONLY — the PMR-AYMZ confirmed-route leg is plan-gate-only, `spec_approve` deliberately keeps the strict snapshot exemption because a true oneshot never enters spec review; yolo: epoch-currency) + plan-revision binding on the approve answer (stale/unbound/unresolvable refuse with re-answer recovery) |
-| `flow_submit` | advisory only — never authorizes a transition (unchanged) |
+| `flow_submit` | advisory only — never authorizes a transition; sole exception (PMR-AYMZ): an ok=true `plan.route-confirmed` row plus the live `oneshot` label satisfies the `flow_phase_complete(plan)` receipt gate (labels otherwise the gate of record) |
 | work-yolo run start | M — refused at `FlowLoop.start` (existing) |
 
 ### Close-out evidence table (PMR-V31Z: every mode reads the same prEffect leg)

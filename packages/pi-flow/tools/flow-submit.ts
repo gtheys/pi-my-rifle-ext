@@ -182,12 +182,12 @@ export function registerFlowSubmitTool(
     name: 'flow_submit',
     label: 'flow submit',
     description:
-      'Journal structured evidence for a flow step boundary (per-phase facts: plan paths and subtask refs, test commands and pass state, HEAD SHA, PR number/URL, cited gate-target ids). Advisory only: this NEVER gates completion and flow_phase_complete semantics are unchanged — the lifecycle labels remain the gate of record. Verification failures (SHA mismatch, unknown cited ids, unresolvable HEAD, journal write failure) surface as warnings on an ok result; only malformed params are refused.',
+      'Journal structured evidence for a flow step boundary (per-phase facts: plan paths and subtask refs, test commands and pass state, HEAD SHA, PR number/URL, cited gate-target ids). Advisory only: this NEVER gates completion and flow_phase_complete semantics are unchanged — sole exception (PMR-AYMZ): an ok=true plan.route-confirmed step-output journaled in the current run, together with the live oneshot label, satisfies the flow_phase_complete(plan) receipt gate; otherwise the lifecycle labels remain the gate of record. Verification failures (SHA mismatch, unknown cited ids, unresolvable HEAD, journal write failure) surface as warnings on an ok result; only malformed params are refused.',
     promptSnippet:
       'Advisory step-evidence journaling for PIV flows (plan/implement/validate/feedback).',
     promptGuidelines: [
       'Call flow_submit after each meaningful step boundary: a written plan (planPath, subtaskRefs), a test or verification run (command, passed, headSha), a PR or gate-relevant check (prNumber, prUrl, gateTargetIds), or a merge outcome (prUrl, prMerged).',
-      'flow_submit is advisory: it journals evidence but never gates completion — flow_phase_complete semantics are unchanged and the lifecycle labels are the gate of record. A warned submission never blocks a phase.',
+      'flow_submit is advisory: it journals evidence but never gates completion — sole exception (PMR-AYMZ): an ok=true plan.route-confirmed step-output plus the live oneshot label satisfies the flow_phase_complete(plan) receipt gate. flow_phase_complete semantics are otherwise unchanged and the lifecycle labels are the gate of record. A warned submission never blocks a phase.',
       'Include gateTargetIds on validate submissions to cite the gate targets the evidence covers; unknown ids come back as warnings — fix the ids or proceed, the labels decide.',
     ],
     parameters: Type.Object({

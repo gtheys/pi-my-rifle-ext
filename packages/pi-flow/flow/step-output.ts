@@ -1,7 +1,11 @@
 // AIDEV-NOTE (PMR-HVAX, structured step outputs; phase 2 of PMR-C998):
 // advisory-only contract. Submitting a step-output event journals evidence
 // (facts, SHA, PR link) but NEVER gates completion — the /flow loop's labels
-// remain the gate of record. Validation here is schema enforcement (well-formed
+// remain the gate of record. Sole exception (PMR-AYMZ, named per PMR-N3AH):
+// an ok=true plan.route-confirmed step-output journaled in the current run,
+// together with the live oneshot label, satisfies the
+// flow_phase_complete(plan) receipt gate. Validation here is schema
+// enforcement (well-formed
 // facts, actionable rejection reasons), not a completion gate: a bare step
 // boundary with zero facts is a valid submission, and a rejected submission
 // only means the caller should fix the payload, not that a phase is blocked.
