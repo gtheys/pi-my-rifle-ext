@@ -175,9 +175,9 @@ export interface HandleStalenessDeps extends StalenessDeps {
 // read-only (never spawns); the restart happens only here, behind the
 // injectable `restart` seam (restartDaemon in server/lifecycle.ts). Every
 // seam failure (isIdle throws, restart throws, restart-failed) and a busy
-// daemon degrade to today's warning — the never-throws posture of
-// warnDaemonStaleness carries over. Call sites: index.ts session_start and
-// /flow start already-running (wired in subtask 2.2).
+// daemon degrade to the PMR-7B8M manual-kill warning — the warn-only probe's
+// never-throws posture carries over. Call sites: index.ts session_start and
+// /flow start already-running.
 export async function handleDaemonStaleness(
   deps: HandleStalenessDeps,
   notify: (message: string, level: 'info' | 'warning') => void,
@@ -317,14 +317,4 @@ export function sessionStalenessDeps(
     probe: () => probeDaemon(agentDir),
     mainCheckout: () => resolveMainCheckout(exec, cwd),
   }
-}
-
-/** Probe + notify, never throws. Shared by session_start and /flow start. */
-export async function warnDaemonStaleness(
-  deps: StalenessDeps,
-  notify: (message: string, level: 'warning') => void,
-): Promise<void> {
-  const staleness = await checkDaemonStaleness(deps)
-  const message = daemonStalenessMessage(staleness)
-  if (message !== null) notify(`pi-flow: ${message}`, 'warning')
 }

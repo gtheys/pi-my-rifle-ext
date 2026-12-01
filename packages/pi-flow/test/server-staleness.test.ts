@@ -30,7 +30,6 @@ import {
   type StalenessDeps,
   type StalenessExec,
   sessionStalenessDeps,
-  warnDaemonStaleness,
 } from '../server/staleness.ts'
 
 const PID = 4242
@@ -606,43 +605,40 @@ test('sessionDeps: probe reads the pidfile under the given agent dir (missing �
 })
 
 // ---------------------------------------------------------------------------
-// warnDaemonStaleness — probe + notify
+// warn-path pins — migrated from the REMOVED PMR-7B8M warn-only probe
+// (PMR-5563): the busy/failure fallback through the orchestrator must keep
+// today's warning texts byte-identical. The stale notify-once pin merged into
+// 'orchestrator: stale + busy' below (it already asserts exactly one notify,
+// the warning level, and the byte text); no-gitsha keeps its own pin because
+// its warning text is not covered by the idle-path info pin above.
 // ---------------------------------------------------------------------------
 
-test('warn: stale verdict notifies once with the pi-flow prefix at warning level', async () => {
-  const { deps } = fakeDeps()
+test('orchestrator: unknown/no-gitsha + busy → the restart-recommended warning text, restart never called', async () => {
+  const { deps, calls, restartCalls } = fakeHandleDeps({
+    probe: { alive: true, pid: PID },
+    idle: false,
+  })
   const notes: Array<{ message: string; level: string }> = []
-  await warnDaemonStaleness(deps, (message, level) => {
+  await handleDaemonStaleness(deps, (message, level) => {
     notes.push({ message, level })
   })
+  assert.deepEqual(restartCalls, [])
+  assert.deepEqual(calls, ['mainCheckout', 'probe', 'isIdle'])
   assert.equal(notes.length, 1)
   assert.equal(notes[0]?.level, 'warning')
   assert.equal(
     notes[0]?.message,
-    'pi-flow: daemon is running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. Restart: kill 4242 — the daemon is re-ensured at the next /flow start.',
+    'pi-flow: daemon predates staleness tracking (pidfile has no git SHA) — restart recommended: kill 4242 — the daemon is re-ensured at the next /flow start.',
   )
 })
 
-test('warn: no-gitsha verdict notifies with the restart-recommended text', async () => {
-  const { deps } = fakeDeps({ probe: { alive: true, pid: PID } })
-  const notes: Array<{ message: string; level: string }> = []
-  await warnDaemonStaleness(deps, (message, level) => {
-    notes.push({ message, level })
-  })
-  assert.deepEqual(notes, [
-    {
-      level: 'warning',
-      message:
-        'pi-flow: daemon predates staleness tracking (pidfile has no git SHA) — restart recommended: kill 4242 — the daemon is re-ensured at the next /flow start.',
-    },
-  ])
-})
-
-test('warn: fresh and unchecked verdicts notify nothing', async () => {
-  // Every silent shape from the decision matrix — none of them may produce a
-  // notification (ISC-5 fresh, dead daemon / no repo silent; rev 2 adds the
-  // cross-repo and unverifiable-identity cases).
-  const silent: Array<Parameters<typeof fakeDeps>[0]> = [
+test('orchestrator: fresh and unchecked verdicts notify nothing (the silent table)', async () => {
+  // Every silent shape from the decision matrix, driven through the
+  // orchestrator (migrated from the warn-only probe) — none of them may
+  // produce a notification or reach the restart seam (ISC-5 fresh, dead
+  // daemon / no repo silent; rev 2 adds the cross-repo and
+  // unverifiable-identity cases).
+  const silent: Array<Parameters<typeof fakeHandleDeps>[0]> = [
     {
       probe: {
         alive: true,
@@ -670,26 +666,40 @@ test('warn: fresh and unchecked verdicts notify nothing', async () => {
     { probe: { alive: true, pid: PID, gitSha: DAEMON_SHA } },
   ]
   for (const input of silent) {
-    const { deps } = fakeDeps(input)
+    const { deps, restartCalls } = fakeHandleDeps(input)
     const notes: string[] = []
-    await warnDaemonStaleness(deps, (message) => {
+    await handleDaemonStaleness(deps, (message) => {
       notes.push(message)
     })
     assert.deepEqual(notes, [])
+    assert.deepEqual(restartCalls, [])
   }
 })
 
-test('warn: a throwing exec (broken git) stays silent and does not reject', async () => {
+test('orchestrator: a throwing exec (broken git) stays silent and does not reject', async () => {
+  // Migrated from the warn-only probe: the REAL sessionStalenessDeps wiring
+  // (resolveMainCheckout swallows the throw → unchecked/no-repo) driven
+  // through the orchestrator must stay silent and never reach the restart
+  // seam.
   const { exec } = fakeExec({ throws: 'ENOENT: git' })
-  const deps = sessionStalenessDeps(
-    exec,
-    '/tmp/pi-flow-staleness-test-missing-agent-dir',
-  )
+  const restartCalls: number[] = []
+  const deps: HandleStalenessDeps = {
+    ...sessionStalenessDeps(
+      exec,
+      '/tmp/pi-flow-staleness-test-missing-agent-dir',
+    ),
+    isIdle: async () => true,
+    restart: async (pid: number) => {
+      restartCalls.push(pid)
+      throw new Error('restart seam must never be reached')
+    },
+  }
   const notes: string[] = []
-  await warnDaemonStaleness(deps, (message) => {
+  await handleDaemonStaleness(deps, (message) => {
     notes.push(message)
   })
   assert.deepEqual(notes, [])
+  assert.deepEqual(restartCalls, [])
 })
 
 // ---------------------------------------------------------------------------
