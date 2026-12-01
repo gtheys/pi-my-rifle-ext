@@ -138,6 +138,25 @@ export function getOtherLabel(options: AskOption[]): string {
   return 'Other'
 }
 
+// AIDEV-NOTE: PMR-XQZM — pure subagent-child check, OR-pair convention
+// (pi-interactive-subagents index.ts:1155-1157): !!PI_SUBAGENT_SESSION ||
+// !!PI_SUBAGENT_ID, stamped exec-time on fresh spawns AND subagent_resume.
+// Gate on the OR-pair ONLY — resumed children lack PI_SUBAGENT_AGENT /
+// PI_DENY_TOOLS / PI_SUBAGENT_WORKTREE, and unstamped panes (manual open /
+// intercom handover) keep today's behavior. Set-but-empty counts as absent
+// (matches the !! semantics). Replicated per package on purpose: AGENTS.md
+// forbids cross-package runtime deps.
+export function isSubagentSession(
+  env: Record<string, string | undefined>,
+): boolean {
+  const session = env.PI_SUBAGENT_SESSION
+  if (typeof session === 'string' && session !== '') {
+    return true
+  }
+  const id = env.PI_SUBAGENT_ID
+  return typeof id === 'string' && id !== ''
+}
+
 function createEditorTheme(theme: Theme): EditorTheme {
   return {
     borderColor: (s) => theme.fg('accent', s),
@@ -820,6 +839,23 @@ export default function askUserQuestion(pi: ExtensionAPI) {
           params.question,
           mode,
           'ask_user_question requires interactive mode UI',
+          context,
+        )
+      }
+
+      // AIDEV-NOTE: PMR-XQZM — subagent children never render interactive
+      // prompts; the sanctioned child→owner question channel is ask_owner
+      // (answered via answer_subagent). Gate key is the canonical OR-pair
+      // (PI_SUBAGENT_SESSION || PI_SUBAGENT_ID — see isSubagentSession);
+      // never the AGENT/DENY_TOOLS/WORKTREE stamps. Same unavailableResult
+      // shape as the no-UI branch above, message names the cause. Must stay
+      // BEFORE withUILock so a stamped child never enters the UI mutex or
+      // touches ctx.ui.
+      if (isSubagentSession(process.env)) {
+        return unavailableResult(
+          params.question,
+          mode,
+          'ask_user_question is unavailable in subagent sessions — route questions to the owner via ask_owner',
           context,
         )
       }
