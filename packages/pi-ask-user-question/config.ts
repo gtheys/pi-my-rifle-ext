@@ -1,9 +1,12 @@
 // AIDEV-NOTE: TypeBox schema is the source of truth for config shape;
 // config.schema.json (checked in) mirrors it. Boundary parsing: JSON.parse ->
 // unknown -> Value.Check -> typed. A present-but-malformed config throws a
-// clear error naming the file — never silent defaults (AGENTS.md rule), so a
-// broken config fails the extension load loudly instead of losing style
-// rules silently. Reads are synchronous by design: loadConfig runs ONCE in
+// clear error naming the file — never silent defaults (AGENTS.md rule). The
+// THROW is the boundary contract: readConfigFile/loadConfig always throw;
+// it is the extension factory in index.ts that catches the error and
+// degrades to the base guidelines (PMR-0WJ7), so a config typo costs the
+// style rules — not the ask_user_question tool itself. Reads are
+// synchronous by design: loadConfig runs ONCE in
 // the extension factory before pi.registerTool, and promptGuidelines must be
 // final by the time registerTool returns (the factory stays sync so the
 // existing test harness can call it without awaiting).

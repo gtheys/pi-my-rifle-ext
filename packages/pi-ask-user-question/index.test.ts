@@ -12,7 +12,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type {
   ExtensionAPI,
+  ExtensionContext,
   ExtensionToolContext,
+  SessionStartEvent,
   ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
 import {
@@ -195,18 +197,67 @@ interface AskToolResult {
   details: { status: string; message?: string }
 }
 
-function captureAskTool(): ToolDefinition {
+// AIDEV-NOTE (PMR-0WJ7): handlers sink lets a test grab the session_start
+// handler the factory registers, to drive it with a stubbed ctx.ui.notify —
+// the same seam pi-desktop-notify's session_start catch-and-notify uses.
+type SessionStartHandler = (
+  event: SessionStartEvent,
+  ctx: ExtensionContext,
+) => Promise<void> | void
+
+interface CapturedNotification {
+  message: string
+  type: string
+}
+
+function captureAskTool(
+  handlers?: Map<string, SessionStartHandler>,
+): ToolDefinition {
   let captured: ToolDefinition | undefined
+  const collected = new Map<string, SessionStartHandler>()
   const pi = {
     registerTool: (tool: ToolDefinition) => {
       captured = tool
     },
+    on: (event: string, handler: SessionStartHandler) => {
+      collected.set(event, handler)
+      return () => {}
+    },
   } as unknown as ExtensionAPI
   askUserQuestion(pi)
+  if (handlers !== undefined) {
+    for (const [event, handler] of collected) {
+      handlers.set(event, handler)
+    }
+  }
   if (!captured) {
     throw new Error('ask_user_question tool was not registered')
   }
   return captured
+}
+
+function makeSessionStartContext(
+  notifications: CapturedNotification[],
+): ExtensionContext {
+  const ctx = {
+    cwd: '/tmp',
+    hasUI: true,
+    mode: 'tui',
+    ui: {
+      notify: (message: string, type?: 'info' | 'warning' | 'error') => {
+        let capturedType = 'info'
+        if (type !== undefined) {
+          capturedType = type
+        }
+        notifications.push({ message, type: capturedType })
+      },
+    },
+  }
+  return ctx as unknown as ExtensionContext
+}
+
+function makeSessionStartEvent(): SessionStartEvent {
+  return { type: 'session_start', reason: 'startup' }
 }
 
 function makeFakeUiContext(
@@ -515,11 +566,76 @@ describe('config-driven prompt guidelines (PMR-0MGS)', () => {
     }
   })
 
-  it('malformed global config throws an error naming the file', () => {
+  // AIDEV-NOTE (PMR-0WJ7): degraded-but-working contract. A malformed config
+  // must NOT fail the extension load (that made one config typo remove the
+  // ask_user_question tool from every session). Instead the factory catches
+  // the loadConfig throw, registers with the 7 base guidelines only, and the
+  // session_start handler surfaces the error via ctx.ui.notify('error') —
+  // mirroring pi-desktop-notify's session_start catch-and-notify.
+  it('malformed global config keeps base guidelines and notifies on session_start (PMR-0WJ7)', async () => {
     const file = writeAgentConfig('{ not json')
     try {
-      expect(() => captureAskTool()).toThrow(/not valid JSON/)
-      expect(() => captureAskTool()).toThrow(file)
+      const handlers = new Map<string, SessionStartHandler>()
+      const tool = captureAskTool(handlers)
+      expect(tool.promptGuidelines).toEqual([...BASE_PROMPT_GUIDELINES])
+      const sessionStart = handlers.get('session_start')
+      expect(sessionStart).toBeDefined()
+      const notifications: CapturedNotification[] = []
+      await sessionStart?.(
+        makeSessionStartEvent(),
+        makeSessionStartContext(notifications),
+      )
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.type).toBe('error')
+      expect(notifications[0]?.message).toContain('pi-ask-user-question')
+      expect(notifications[0]?.message).toContain(file)
+      expect(notifications[0]?.message).toContain('not valid JSON')
+      expect(notifications[0]?.message).toContain('default')
+    } finally {
+      removeAgentConfig()
+    }
+  })
+
+  it('schema-invalid global config also degrades and notifies (PMR-0WJ7)', async () => {
+    const file = writeAgentConfig(
+      JSON.stringify({ styleRules: 'not-an-array' }),
+    )
+    try {
+      const handlers = new Map<string, SessionStartHandler>()
+      const tool = captureAskTool(handlers)
+      expect(tool.promptGuidelines).toEqual([...BASE_PROMPT_GUIDELINES])
+      const sessionStart = handlers.get('session_start')
+      const notifications: CapturedNotification[] = []
+      await sessionStart?.(
+        makeSessionStartEvent(),
+        makeSessionStartContext(notifications),
+      )
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.type).toBe('error')
+      expect(notifications[0]?.message).toContain(file)
+      expect(notifications[0]?.message).toContain('invalid')
+    } finally {
+      removeAgentConfig()
+    }
+  })
+
+  it('a valid config registers style guidelines and never notifies (PMR-0WJ7 control)', async () => {
+    writeAgentConfig(JSON.stringify({ styleRules: ['Keep questions short.'] }))
+    try {
+      const handlers = new Map<string, SessionStartHandler>()
+      const tool = captureAskTool(handlers)
+      expect(tool.promptGuidelines).toEqual([
+        ...BASE_PROMPT_GUIDELINES,
+        'Keep questions short.',
+      ])
+      const sessionStart = handlers.get('session_start')
+      expect(sessionStart).toBeDefined()
+      const notifications: CapturedNotification[] = []
+      await sessionStart?.(
+        makeSessionStartEvent(),
+        makeSessionStartContext(notifications),
+      )
+      expect(notifications).toEqual([])
     } finally {
       removeAgentConfig()
     }

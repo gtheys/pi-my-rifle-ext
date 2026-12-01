@@ -819,19 +819,42 @@ export default function askUserQuestion(pi: ExtensionAPI) {
   // after BASE_PROMPT_GUIDELINES at registration time, so the user's
   // question-style preferences sit in the model's system prompt whenever it
   // composes a question. Loaded ONCE here — no mid-session re-registration;
-  // editing the config requires a session restart. A malformed config throws
-  // (loadConfig never falls back silently), failing the extension load
-  // loudly instead of silently dropping the user's rules. The project
-  // override resolves against process.cwd() (pi runs extensions from the
-  // session's project dir), since the sync factory receives no ctx yet.
+  // editing the config requires a session restart. The project override
+  // resolves against process.cwd() (pi runs extensions from the session's
+  // project dir), since the sync factory receives no ctx yet.
   // scaffoldGlobalConfig() runs first: best-effort default write + schema
   // mirror; it never overwrites an existing config and never throws.
   scaffoldGlobalConfig()
-  const config = loadConfig(process.cwd())
+  // AIDEV-NOTE (PMR-0WJ7): degraded-but-working contract. A malformed config
+  // (invalid JSON or schema-invalid) used to throw straight out of the
+  // factory, which made pi's loader skip the whole extension — one config
+  // typo removed the ask_user_question tool from every session. Now the
+  // loadConfig throw is caught here and the tool still registers with the 7
+  // BASE_PROMPT_GUIDELINES only; the session_start handler below surfaces
+  // the error via ctx.ui.notify(..., 'error') once the UI exists (the sync
+  // factory has no ctx, matching pi-desktop-notify's session_start
+  // catch-and-notify contract). readConfigFile's throwing boundary in
+  // config.ts is unchanged — loadConfig still throws; it is caught here.
+  let config = { styleRules: [] as string[] }
+  let configError: string | undefined
+  try {
+    config = loadConfig(process.cwd())
+  } catch (error: unknown) {
+    configError = error instanceof Error ? error.message : String(error)
+  }
   const promptGuidelines: string[] = [
     ...BASE_PROMPT_GUIDELINES,
     ...config.styleRules,
   ]
+
+  pi.on('session_start', async (_event, ctx) => {
+    if (configError !== undefined) {
+      ctx.ui.notify(
+        `pi-ask-user-question: ${configError} — using default guidelines`,
+        'error',
+      )
+    }
+  })
 
   pi.registerTool({
     name: 'ask_user_question',
