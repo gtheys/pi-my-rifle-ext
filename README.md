@@ -77,8 +77,9 @@ Load locally by adding the repo to `settings.json`:
 
 Installs the pinned bun toolchain, repo npm deps, and the external pi packages
 (ponytail, pi-vcc, pi-intercom, …) into global `~/.pi/agent`, registers this
-repo, and links `AGENTS.md`. Idempotent — re-run after editing the list in
-`scripts/install-pi-packages.sh`.
+repo, and links `AGENTS.md`. Idempotent — re-run after editing `rifle.lock.json`,
+the single source of truth for the external package pins (the installer reads
+it via `scripts/pi-lock.mjs specs`).
 
 ```bash
 ./install.sh
@@ -97,6 +98,9 @@ mise run lint       # biome check
 mise run typecheck  # tsc --noEmit over packages/**
 mise run test       # node --test across workspaces
 mise run check      # lint && typecheck && test
+
+bun run pi-lock:check    # upstream drift report for the pins in rifle.lock.json (never installs)
+bun run pi-lock:verify   # assert installed packages + toolchain match rifle.lock.json
 ```
 
 Git hooks (installed by `lefthook`):
@@ -104,15 +108,7 @@ Git hooks (installed by `lefthook`):
 - **pre-commit** — runs biome on staged `packages/**` files and re-stages fixes.
 - **pre-push** — runs `bun run check`.
 
-Third-party pi packages (token reducers, compactors, etc.) are **not** bundled here. Install them separately so they load from user settings instead of this repo's `node_modules`:
-
-```bash
-pi install npm:@tomooshi/condensed-milk-pi
-pi install npm:@tomooshi/caveman-milk-pi
-pi install npm:@sting8k/pi-vcc
-pi install npm:pi-intercom
-pi install git:github.com/DietrichGebert/ponytail
-```
+Third-party pi packages (token reducers, compactors, etc.) are **not** bundled here — they load from user settings (`~/.pi/agent`) instead of this repo's `node_modules`. Don't `pi install` them by hand: they are pinned in `rifle.lock.json`, and `./install.sh` (step 4, `mise run pi-install`) installs exactly those pins. To change the set, edit the lock and re-run the bootstrap; `pi update` never moves a pinned entry.
 
 ### Tested version baseline
 
@@ -150,7 +146,7 @@ Before publishing, run `bun run audit:pack` (`scripts/package-audit.mjs`): it ch
 
 ### Companion Packages (installed separately)
 
-These complementary pi packages are **not** part of this repo. Install them with `pi install` so they load from your user settings:
+These complementary pi packages are **not** part of this repo; they load from your user settings. All but `@gtheys/pi-per-commit-spend` are pinned in `rifle.lock.json` and installed by `./install.sh`; install that one separately with `pi install`:
 
 | Package | Description | Category |
 |---------|-------------|----------|
