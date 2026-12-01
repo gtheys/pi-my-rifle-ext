@@ -1,4 +1,11 @@
-import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import type { CheckResult, DoctorEnv } from './types.ts'
 
@@ -297,6 +304,92 @@ export function checkBun(env: DoctorEnv): CheckResult[] {
       `bun ${bunVersion} = lock ${lockPin} = mise.toml ${misePin}`,
     ),
   ]
+}
+
+// AIDEV-NOTE: subprocess-only pi-lock integration — scripts/pi-lock.mjs has
+// zero exports and is self-anchored (it resolves rifle.lock.json relative to
+// its own file, scripts/pi-lock.mjs:41-45), so the doctor must spawn node
+// with the ABSOLUTE script path and cannot import anything from it. The
+// /^  FAIL (.+)$/m parsing mirrors pi-lock's violation emission
+// (`console.error(\`  FAIL ${message}\`)` in loadLock and verifyMode); the
+// stdout OK line is passed through verbatim on pass. Intentional redundancy
+// with checkPi/checkBun: pi-lock verify is the authoritative full-machine
+// sweep (settings strings, npm versions, git HEADs), those checks add
+// per-binary detail pi-lock does not provide.
+export function checkLockVerify(env: DoctorEnv): CheckResult[] {
+  const script = join(env.repoRoot, 'scripts', 'pi-lock.mjs')
+  const proc = env.spawn('node', [script, 'verify'])
+  if (proc.error !== undefined) {
+    return [
+      failRow(
+        'rifle.lock.json',
+        `pi-lock verify failed to run (${proc.error}) — is node on PATH?`,
+      ),
+    ]
+  }
+  if (proc.status === 0) {
+    return [passRow('rifle.lock.json', proc.stdout.trim())]
+  }
+  const violations: string[] = []
+  for (const match of proc.stderr.matchAll(/^ {2}FAIL (.+)$/gm)) {
+    violations.push(match[1])
+  }
+  if (violations.length > 0) {
+    const rows: CheckResult[] = []
+    for (const violation of violations) {
+      rows.push(failRow('rifle.lock.json', violation))
+    }
+    return rows
+  }
+  return [
+    failRow(
+      'rifle.lock.json',
+      `pi-lock verify exited with status ${proc.status}${stderrSuffix(proc.stderr)}`,
+    ),
+  ]
+}
+
+// AIDEV-NOTE: warn-only by design — these are optional convenience binaries
+// and absence degrades features rather than breaking the installation. `sem`
+// is the motivating case: sem is a pi extension whose CLI is legitimately
+// absent as a standalone binary, so a missing entry must never fail the
+// doctor. Presence = existsSync + accessSync X_OK in a single pathDir,
+// mirroring how a shell resolves PATH lookups (first hit wins).
+const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'acli', 'tuicr', 'sem']
+
+function isExecutableIn(pathDirs: string[], binary: string): boolean {
+  for (const dir of pathDirs) {
+    const candidate = join(dir, binary)
+    if (!existsSync(candidate)) continue
+    try {
+      accessSync(candidate, constants.X_OK)
+      return true
+    } catch {
+      // exists but not executable for this user — keep looking
+    }
+  }
+  return false
+}
+
+export function checkBinaries(env: DoctorEnv): CheckResult[] {
+  const missing: string[] = []
+  const present: string[] = []
+  for (const binary of OPTIONAL_BINARIES) {
+    if (isExecutableIn(env.pathDirs, binary)) {
+      present.push(binary)
+    } else {
+      missing.push(binary)
+    }
+  }
+  if (missing.length > 0) {
+    return [
+      warnRow(
+        'binaries',
+        `missing binaries: ${missing.join(', ')} (feature-degrading only)`,
+      ),
+    ]
+  }
+  return [passRow('binaries', `all present: ${present.join(', ')}`)]
 }
 
 type SettingsRead =
