@@ -80,12 +80,13 @@ export interface FlowLoopDeps {
    * readable run journal with no declaration, `unreadable` = the journal
    * read failed. Production: the prLandingEffect closure in index.ts
    * (readRunEvents pre-check + createEffectJournal().find, PMR-VDVJ — the
-   * effect `flow_land route=pr` declares before authorizing). Optional for
-   * type compatibility only — ABSENT IS FAIL-CLOSED: like
-   * isFlowBranchLanded the proof is load-bearing, so a missing dep maps to
+   * effect `flow_land` declares before authorizing). Optional for
+   * type compatibility only — ABSENT IS FAIL-CLOSED: the proof is
+   * load-bearing, so a missing dep maps to
    * a null proof and checkCloseout refuses (the settle halts
    * closeout_check_failed) instead of advancing done without PR-landing
-   * evidence.
+   * evidence. (PMR-YZ4D: the `route=pr` flag and the isFlowBranchLanded
+   * comparison are dead vocabulary from the deleted merge-main landing.)
    */
   prEffectFn?(ref: string): Promise<PrEffectProbe>
 

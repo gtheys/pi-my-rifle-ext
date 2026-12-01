@@ -93,6 +93,15 @@ type PhaseCompleteExecute = (
 ) => Promise<{
   content: { type: string; text: string }[]
   isError?: boolean
+  // PMR-YZ4D — the shaped refusal details (refused=true) are part of the
+  // close-out contract; widened so tests can pin them.
+  details?: {
+    ok: boolean
+    refused: boolean
+    already: boolean
+    reason: string
+    label: string
+  }
 }>
 
 // In-memory ReceiptJournal fake: array-backed find/record keyed on
@@ -554,12 +563,12 @@ const closeoutScenarios: CloseoutScenario[] = [
     receipts: 1,
   },
   {
-    name: 'personal ordinary fresh: missing effect refused naming flow_land route=pr',
+    name: 'personal ordinary fresh: missing effect refused naming the flow_land recovery',
     labels: FEEDBACK_ORDER,
     readMode: modePersonal,
     prEffect: prEffectMissing,
     expectError: true,
-    errorMatch: /flow_land PMR-TEST route=pr/,
+    errorMatch: /Recovery: run flow_land PMR-TEST /,
     expectDoneWritten: false,
     receipts: 0,
   },
@@ -613,13 +622,13 @@ const closeoutScenarios: CloseoutScenario[] = [
     receipts: 1,
   },
   {
-    name: 'personal yolo fresh: missing effect refused naming flow_land route=pr',
+    name: 'personal yolo fresh: missing effect refused naming the flow_land recovery',
     labels: FEEDBACK_ORDER,
     yolo: true,
     readMode: modePersonal,
     prEffect: prEffectMissing,
     expectError: true,
-    errorMatch: /flow_land PMR-TEST route=pr/,
+    errorMatch: /Recovery: run flow_land PMR-TEST /,
     expectDoneWritten: false,
     receipts: 0,
   },
@@ -661,7 +670,7 @@ const closeoutScenarios: CloseoutScenario[] = [
     readMode: modePersonal,
     prEffect: prEffectMissing,
     expectError: true,
-    errorMatch: /flow_land PMR-TEST route=pr/,
+    errorMatch: /Recovery: run flow_land PMR-TEST /,
     receipts: 0,
   },
   {
@@ -693,12 +702,12 @@ const closeoutScenarios: CloseoutScenario[] = [
     receipts: 1,
   },
   {
-    name: 'work fresh: missing effect refused naming flow_land route=pr',
+    name: 'work fresh: missing effect refused naming the flow_land recovery',
     labels: FEEDBACK_ORDER,
     readMode: modeWork,
     prEffect: prEffectMissing,
     expectError: true,
-    errorMatch: /flow_land PMR-TEST route=pr/,
+    errorMatch: /Recovery: run flow_land PMR-TEST /,
     expectDoneWritten: false,
     receipts: 0,
   },
@@ -797,6 +806,35 @@ for (const scenario of closeoutScenarios) {
     })
   })
 }
+
+// PMR-YZ4D — the close-out probes are injected calls; a THROWN probe (e.g.
+// an exploded effect-journal read) must map into the shaped close-out
+// refusal (isError + refused=true details + recovery text), NOT escape as a
+// generic tool exception, and must write NO label and journal NO receipt —
+// the same fail-closed leg the loop-sink plumbing (resolveCloseoutProofs)
+// produces for a thrown probe.
+test('feedback close-out (PMR-YZ4D): a thrown prEffect probe maps to the shaped refusal', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, FEEDBACK_ORDER)
+  const receipts = memReceipts({ requireLabelWritten: true })
+  const execute = phaseCompleteExecute(receipts, undefined, {
+    readMode: modePersonal,
+    prEffect: async (): Promise<PrEffectProbe> => {
+      throw new Error('effect journal exploded')
+    },
+  })
+  await withFakeAven(async () => {
+    const result = await execute('c8', { ref: 'PMR-TEST', phase: 'feedback' })
+    assert.equal(result.isError, true)
+    assert.equal(result.details?.refused, true)
+    assert.match(result.content[0].text, /close-out journal unreadable/)
+    assert.match(result.content[0].text, /effect journal exploded/)
+    assert.match(result.content[0].text, /Recovery: run flow_land PMR-TEST /)
+    assert.doesNotMatch(result.content[0].text, /route=pr/)
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /done/)
+    assert.equal(receipts.entries.length, 0)
+  })
+})
 
 test('feedback close-out (PMR-VE27): order gate precedes the close-out consult', async () => {
   rmSync(LABEL_STATE, { force: true })
