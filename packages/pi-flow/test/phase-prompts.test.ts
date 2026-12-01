@@ -319,7 +319,10 @@ test('yolo: the prompt input carries the yolo bit (PMR yolo plan 2.1)', async ()
 // carries the plan.route-confirmed prose added by PMR-GXFR and the
 // receipt-as-approval-signal rewrite of APPROVAL_SUFFIX + step 5
 // (PMR-DMHH 4.1). The pin now also covers the raw-Aven main-checkout cwd
-// rule shared by every plan route.
+// rule shared by every plan route. PMR-AYMZ — step 3/4 additionally name
+// the journaled ok=true route event as the evidence half of the mid-run
+// oneshot plan-gate exemption (with the live oneshot label), still
+// advisory-only versus the human confirmation and the completion label.
 const NON_YOLO_PERSONAL_PLAN_PROMPT = `Plan phase (PIV flow). Mode: personal. Ref: TP-1.
 Run every raw \`aven\` command from the main checkout (for example, \`cd <main checkout> && aven ...\`); keep implementation in the flow worktree.
 Personal aven flow. Steps:
@@ -336,15 +339,19 @@ Personal aven flow. Steps:
    confirmation.
    Advisory: journal this route gate with the flow_submit tool using
    step="plan.route-confirmed" and output.phase="plan" — the registered
-   evidence-only name; advisory only, it never replaces this confirmation or
-   the phase-completion label.
+   evidence-only name. The journaled ok=true event is the evidence half of
+   the mid-run oneshot plan-gate exemption (PMR-AYMZ): together with the
+   live "oneshot" label set in step 4 it satisfies the plan gate. It still
+   never replaces this human confirmation or the phase-completion label.
 4. If confirmed as oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,
    - the plan for this ticket IS its description; skip writing a plan file,
    - set the ticket status to "todo",
    - skip spec approval ENTIRELY: do NOT send the ticket into spec review
-     (no plan-state metadata, no spec_approve or /spec-review wait). Call
+     (no plan-state metadata, no spec_approve or /spec-review wait). The
+     step-3 route journal plus the label set here satisfy the plan gate
+     (PMR-AYMZ), so flow_phase_complete completes receipt-free. Call
      the flow_phase_complete tool with ref=TP-1 and phase="plan"
      right away — its result confirms the "planned" label landed. Closing
      message: when this phase runs under the /flow loop, tell the human the
