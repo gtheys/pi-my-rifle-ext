@@ -38,6 +38,11 @@ const SPAWN_READY_BUDGET_MS = 2_000
 // typed status — never spawn a duplicate ourselves in that window.
 const SPAWN_IN_PROGRESS_MAX_AGE_MS = 5_000
 const SPAWN_IN_PROGRESS_WAIT_MS = 1_500
+// AIDEV-NOTE: PMR-5563 — bounded death budget for restartDaemon: after
+// SIGTERMing the stale daemon, poll its liveness for at most this long
+// before declaring 'old daemon survived SIGTERM'. Same bounded-wait shape as
+// contendedStatus below (deadline from io.now, POLL_INTERVAL_MS steps).
+export const RESTART_DEATH_WAIT_MS = 1_500
 
 export function pidFilePath(agentDir: string): string {
   return path.join(agentDir, 'pi-flow', PID_FILE_NAME)
@@ -102,7 +107,13 @@ export interface LifecycleIo {
   unlinkFile: (p: string) => Promise<void>
 }
 
-function realIsProcessAlive(pid: number): boolean {
+/**
+ * PMR-5563: the single real liveness implementation — `realIo.isProcessAlive`
+ * uses it, and it is exported so callers outside this module (e.g. the
+ * flow/run-liveness.ts idle gate) share one probe instead of re-rolling
+ * process.kill(pid, 0) try/catch blocks. Never throws.
+ */
+export function realPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
@@ -119,7 +130,7 @@ const realIo: LifecycleIo = {
       return null
     }
   },
-  isProcessAlive: realIsProcessAlive,
+  isProcessAlive: realPidAlive,
   kill: (pid, signal) => {
     try {
       process.kill(pid, signal)
@@ -620,4 +631,49 @@ export async function ensureDaemon(
   } catch (err) {
     return { status: 'spawn-failed', reason: String(err) }
   }
+}
+
+export type RestartDaemonResult =
+  | { status: 'restarted'; pid: number }
+  | { status: 'restart-failed'; reason: string }
+
+// AIDEV-NOTE: PMR-5563 — restartDaemon operates at the VERDICT level, not the
+// ensure level: callers (server/staleness.ts orchestrator) invoke it only
+// after checkDaemonStaleness returned an actionable verdict (stale /
+// unknown-no-gitsha) AND the idle gate passed. ensureDaemon itself cannot do
+// this — its already-running fast path returns before any kill and cannot
+// distinguish a SHA-stale daemon from a fresh one — which is why the restart
+// lives here instead of inside ensureDaemon (plan decision D1). Contract:
+// SIGTERM the stale pid, wait a bounded RESTART_DEATH_WAIT_MS for its death,
+// then funnel through ensureDaemon so the existing spawn-claim protocol
+// serializes concurrent restarts (a loser sees already-running — any live,
+// fresh daemon is a success). Every failure mode degrades to a typed
+// 'restart-failed' reason — never throws; the caller falls back to the
+// manual-kill warning. ensureDaemon itself stays untouched by this seam.
+export async function restartDaemon(
+  agentDir: string,
+  pid: number,
+  opts: EnsureDaemonOptions = {},
+  io: LifecycleIo = realIo,
+): Promise<RestartDaemonResult> {
+  io.kill(pid, 'SIGTERM') // real impl swallows ESRCH
+  const deadline = io.now() + RESTART_DEATH_WAIT_MS
+  while (io.isProcessAlive(pid) && io.now() < deadline) {
+    await io.sleep(POLL_INTERVAL_MS)
+  }
+  if (io.isProcessAlive(pid)) {
+    return { status: 'restart-failed', reason: 'old daemon survived SIGTERM' }
+  }
+  const ensured = await ensureDaemon(agentDir, io, opts)
+  if (ensured.status === 'spawned')
+    return { status: 'restarted', pid: ensured.pid }
+  if (ensured.status === 'already-running')
+    return { status: 'restarted', pid: ensured.pid }
+  if (ensured.status === 'spawn-timeout') {
+    return { status: 'restart-failed', reason: 'spawn timeout' }
+  }
+  if (ensured.status === 'spawn-failed') {
+    return { status: 'restart-failed', reason: ensured.reason }
+  }
+  return { status: 'restart-failed', reason: 'spawn in progress' }
 }
