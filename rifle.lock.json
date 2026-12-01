@@ -1,0 +1,18 @@
+{
+	"toolchain": {
+		"pi": "^1.7.0",
+		"bun": "1.3.14"
+	},
+	"packages": [
+		{ "source": "git:github.com/dietrichgebert/ponytail", "sha": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10" },
+		{ "source": "git:github.com/barvhaim/pi-openwiki", "sha": "d7af60b885fba34349fb6d5a428460a56973581e" },
+		{ "source": "npm:@carter-mcalister/pi-worktrunk", "version": "0.4.1" },
+		{ "source": "npm:@tomooshi/condensed-milk-pi", "version": "1.14.0" },
+		{ "source": "npm:@tomooshi/caveman-milk-pi", "version": "0.2.0" },
+		{ "source": "npm:@sting8k/pi-vcc", "version": "0.12.1" },
+		{ "source": "npm:pi-intercom", "version": "0.19.0" },
+		{ "source": "npm:@zigai/pi-tree", "version": "0.7.0" },
+		{ "source": "npm:@zigai/pi-model-modes", "version": "0.9.0" },
+		{ "source": "npm:pi-inspect", "version": "0.6.0" }
+	]
+}
