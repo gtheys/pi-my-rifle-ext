@@ -29,12 +29,19 @@ the history survives only in clearly-marked supersede annotations.
 guards" (plan dated 2026-11-30, verified against working tree @ `6c5a957`;
 shipped through `da9ab84`, `857d8f6`, `1b53cc6`, `b604457`, `e29cd16`).
 
-**Routing-precedence quirk** (aven note 4SY1Y3KKRHEHTZY2, unchanged by this
-epic, documented by design): the `/implement` route derivation (`routeFor`,
-`packages/pi-flow/implement/routing.ts`) prefers the **bug** route over
-**plan** when both labels exist on a ticket, and the route is derived from
-the labels alone — there is no ticket tree/state check behind it. Any row
-below that turns on plan/bug routing inherits this precedence.
+**Routing precedence, as-built since PMR-7GQ3** (aven note
+4SY1Y3KKRHEHTZY2; previously a documented quirk): the `/implement` route
+derivation (`routeFor`, `packages/pi-flow/implement/routing.ts`) still
+prefers the **bug** route over **plan** when both labels exist, and is
+derived from the labels alone — that contract is unchanged and pinned by
+`implement.test.ts`. The single-cycle misroute it caused on planned epics
+with a phase/subtask tree is now prevented upstream of the prompt by the
+structural routing guard (`implementPrompt`,
+`packages/pi-flow/flow/phase-prompts.ts`): when the ref is an epic with
+open children (`epicHasOpenChildren`), both non-plan routes — oneshot AND
+bug — are overridden to **plan** before the prompt is built; without open
+children the labels-derived route stands. Rows below that turn on plan/bug
+routing inherit this layered precedence (labels first, tree guard second).
 
 ---
 

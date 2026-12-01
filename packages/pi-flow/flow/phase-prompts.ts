@@ -161,14 +161,22 @@ function implementPrompt(input: PhasePromptInput): PhasePrompt {
   if (routed.kind === 'refuse') {
     return { kind: 'block', reason: routed.reason }
   }
-  // AIDEV-NOTE: structural routing guard — labels are the routing contract,
-  // but a tree with open children is plan-route work no matter what the type
-  // labels say (legacy approvals, manual label edits). An oneshot prompt over
-  // an open tree batches the whole tree into one cycle with no workers.
-  const route =
-    routed.route === 'oneshot' && input.epicHasOpenChildren === true
-      ? 'plan'
-      : routed.route
+  // AIDEV-NOTE: structural routing guard (widened by PMR-7GQ3) — labels are
+  // the routing contract, but a tree with open children is plan-route work no
+  // matter what the type labels say (legacy approvals, manual label edits).
+  // When epicHasOpenChildren is true, both non-plan routes are overridden to
+  // plan: an oneshot prompt batches the whole tree into one cycle with no
+  // workers, and a bug prompt (bug wins over plan in routeFor) would inject
+  // a single-cycle bug flow over an open epic tree. Precedence: this
+  // tree-aware layer wins over labels; routeFor itself is untouched — its
+  // labels-only contract stays pinned by implement.test.ts.
+  let route = routed.route
+  const overridesToPlan =
+    input.epicHasOpenChildren === true &&
+    (routed.route === 'oneshot' || routed.route === 'bug')
+  if (overridesToPlan) {
+    route = 'plan'
+  }
   return {
     kind: 'send',
     prompt: buildImplementPrompt({

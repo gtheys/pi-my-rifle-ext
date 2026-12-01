@@ -110,6 +110,33 @@ test('implement: oneshot route without children stays oneshot', async () => {
   assert.match(result.prompt, /Oneshot flow/)
 })
 
+// AIDEV-NOTE: PMR-7GQ3 — pins the structural guard's widened precedence over
+// the labels-only routeFor contract: a bug-labeled epic with open children is
+// routed plan (tree-aware layer wins), while bug without open children keeps
+// the labels-derived bug route.
+test('implement: bug route with open epic children forces plan route (PMR-7GQ3)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned', 'bug'],
+    epicHasOpenChildren: true,
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /implement-plan-aven/)
+  assert.match(result.prompt, /Route: plan/)
+})
+
+test('implement: bug route without open children stays bug (PMR-7GQ3)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned', 'bug'],
+    epicHasOpenChildren: false,
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /Route: bug/)
+})
+
 // AIDEV-NOTE: PMR-902B 2.1 — text-pin the personal-flow branch/commit
 // conventions in EVERY implement route. BRANCH_RULES is interpolated into the
 // plan, bug and oneshot prompts, so the conventions must show up in all three
