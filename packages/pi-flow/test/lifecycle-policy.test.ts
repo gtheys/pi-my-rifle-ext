@@ -6,8 +6,8 @@
 // they served — EVERY mode verifies the journaled gh-pr-create effect at
 // close-out, the terminal re-entry maps verified → terminal and refused →
 // abort, and the phase-entry adapter is gone (feedback entry is
-// label-ordered). The landing-route eligibility pins stay until PMR-V31Z
-// 4.1 deletes eligibleLandingRoute with its flow_land consumer.
+// label-ordered). The landing-route eligibility pins died with
+// eligibleLandingRoute (deleted per its PMR-V31Z 4.1 promise).
 // Fail-closed is the invariant under test: an absent probe dep (null) or an
 // unreadable journal NEVER yields verified/terminal — and every refusal
 // carries a non-empty reason (no default-allow anywhere).
@@ -15,7 +15,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   checkCloseout,
-  eligibleLandingRoute,
   type PrEffectProbe,
   reconcileTerminalEntry,
   type TerminalEntryDecision,
@@ -306,22 +305,6 @@ test('terminal re-entry: a non-done mapping aborts as a misuse (this function ow
     decision.kind === 'abort' && decision.reason.length > 0,
     'misuse abort must carry a reason naming the owning reconcile',
   )
-})
-
-// --- eligibleLandingRoute: strict, fail-safe route selection (decision 8).
-// AIDEV-NOTE: PMR-V31Z — KEPT until 4.1 deletes it with the flow_land route
-// parameter; personal ordinary's merge-main route is dead after that.
-
-test('landing route: work is pr', () => {
-  assert.equal(eligibleLandingRoute('work', false), 'pr')
-})
-
-test('landing route: personal yolo is pr', () => {
-  assert.equal(eligibleLandingRoute('personal', true), 'pr')
-})
-
-test('landing route: personal ordinary is merge-main', () => {
-  assert.equal(eligibleLandingRoute('personal', false), 'merge-main')
 })
 
 // --- no default-allow anywhere: a sweep over every refusal-producing leg
