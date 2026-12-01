@@ -18,8 +18,8 @@ Source: `package.json:1`, `README.md:1`
 ```
 
 Companion packages (token compression, commit-message compaction, ponytail persona,
-intercom) are **installed separately**, not vendored here — see `README.md` "Usage"
-section for the `pi install` commands.
+intercom) are **installed separately**, not vendored here — see `README.md` "Companion
+Packages (installed separately)" section for the `pi install` commands.
 
 ## Local dev setup
 
