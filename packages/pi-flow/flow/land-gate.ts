@@ -79,7 +79,8 @@ export function landingBashBlock(
 // AIDEV-NOTE: PMR-VZEV — pure decision behind the index.ts tool_call
 // interceptor. `clear` is true only when an ALLOWED-THROUGH command was a
 // landing command while authorized === activeRef: one authorization = one
-// landing command, so the caller clears authorized + humanReviewPassed.
+// landing command, so the caller clears authorized (PMR-V31Z 7.2 deleted
+// the humanReviewPassed marker the clear used to also reset).
 export type LandingInterceptDecision =
   | { action: 'allow'; clear: boolean }
   | { action: 'block'; reason: string }

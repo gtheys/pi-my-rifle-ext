@@ -394,7 +394,7 @@ export function createTelemetryHandlers(
 // interruption, the journal is the detail):
 //   summary  `pi-flow <ref>: <state>`
 //   body     waiting_human → `<expectedAction> — reason: <reason>`
-//            e.g. `/flow answer PMR-ZV9Y pass|fail — reason: code_review_pending`
+//            e.g. `answer the code_review ask (pass/fail in this session) — reason: code_review_pending`
 //            halted        → `reason: <reason> — recover with /flow <ref>`
 //            no registered action/reason → `recover with /flow <ref>`
 // The action half comes from `expectedAction` (flow/vocabulary.ts is the single

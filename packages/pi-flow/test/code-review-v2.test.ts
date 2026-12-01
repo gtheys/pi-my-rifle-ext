@@ -1,12 +1,14 @@
 // AIDEV-NOTE: PMR-ZV9Y 2.2 — v2 state-machine emissions of the code-review
-// gate (plan phase-2 mapping row "code-review ask/answer"). The blocking
-// ask_user_question gate journals state-change{waiting_human,
-// code_review_pending} + step-start{validate.code-review} BEFORE it waits, and
-// step-stop{validate.code-review} + state-change{running} when the human
-// answers — pass or fail, both end the wait. Emissions ride the tool's
-// EXISTING mode-aware writer seam, so the pre-existing harnesses (which never
-// pass a writer) stay byte-identical (ISC-A-2). Harness: code-review.test.ts
-// (command-aware aven/herdr/git/tuicr fake + fake aven on PATH).
+// ask (plan phase-2 mapping row "code-review ask/answer"). The blocking
+// ask_user_question journals state-change{waiting_human,
+// code_review_pending} + step-start{validate.code-review} BEFORE it waits,
+// and step-stop{validate.code-review} + state-change{running} when the
+// human answers — pass or fail, both end the wait. Emissions ride the
+// tool's EXISTING mode-aware writer seam. PMR-V31Z 7.2: the writer seam
+// carries ONLY the v2 pairs — the durable command-receipt that used to ride
+// beside them is deleted (ad-hoc tool, verdict is an aven note).
+// Harness: code-review.test.ts (command-aware aven/herdr/git/tuicr fake +
+// fake aven on PATH).
 import assert from 'node:assert/strict'
 import { chmodSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -137,11 +139,10 @@ type Execute = (
   content: Array<{ type: string; text: string }>
 }>
 
-/** Answers the gate ask in order (one entry per execute() call). */
+/** Answers the ask in order (one entry per execute() call). */
 function harness(opts: {
   answers: string[]
   comments?: string
-  resolveHead?: (cwd: string) => Promise<string | null>
   throwOnKind?: FlowRunEvent['kind']
 }): { execute: Execute; events: FlowRunEvent[] } {
   const events: FlowRunEvent[] = []
@@ -165,12 +166,8 @@ function harness(opts: {
     },
     exec: gateExec(opts.comments ?? ''),
   }
-  const landingState = { authorized: null, humanReviewPassed: null }
   registerCodeReviewTool(
     mockPi as unknown as Parameters<typeof registerCodeReviewTool>[0],
-    landingState,
-    undefined,
-    opts.resolveHead,
     writer,
   )
   if (!execute) throw new Error('code_review tool not registered')
@@ -215,11 +212,8 @@ const CLOSE = [
 
 test('pass: pending pair before the ask, close pair on the answer', async () => {
   await withFakeAvenPath(async () => {
-    // AIDEV-NOTE: PMR-5NZB 2.2 — a resolvable HEAD keeps this a successful
-    // pass (an unresolvable HEAD now fails closed; covered below).
     const h = harness({
       answers: ['User selected: pass (Recommended)'],
-      resolveHead: async () => 'headV2',
     })
     const result = await h.execute(
       't1',
@@ -258,7 +252,6 @@ test('unclear answer then a re-call: one step-start pair for the whole wait', as
     // keeps the SECOND call from re-journaling step-start/state-change.
     const h = harness({
       answers: ['User selected: Other', 'User selected: pass (Recommended)'],
-      resolveHead: async () => 'headV2',
     })
     const first = await h.execute(
       't3a',
@@ -281,11 +274,10 @@ test('unclear answer then a re-call: one step-start pair for the whole wait', as
   })
 })
 
-test('the close pair lands beside the durable pass receipt on one seam', async () => {
+test('pass writes ONLY the v2 open/close pairs on the writer seam (no receipt)', async () => {
   await withFakeAvenPath(async () => {
     const h = harness({
       answers: ['User selected: pass (Recommended)'],
-      resolveHead: async () => 'head0123',
     })
     const result = await h.execute(
       't4',
@@ -295,38 +287,31 @@ test('the close pair lands beside the durable pass receipt on one seam', async (
       {},
     )
     assert.notEqual(result.isError, true)
-    // Every write — v1 command-receipt and the four v2 events — rides the
-    // single injected writer seam, in journal order.
+    // PMR-V31Z 7.2: every write on the seam is v2 — the durable
+    // command-receipt that used to ride between them is deleted.
     assert.deepEqual(
       h.events.map((event) => event.kind),
-      [
-        'state-change',
-        'step-start',
-        'command-receipt',
-        'step-stop',
-        'state-change',
-      ],
+      ['state-change', 'step-start', 'step-stop', 'state-change'],
+    )
+    assert.equal(
+      h.events.some((event) => event.kind === 'command-receipt'),
+      false,
+      'an ad-hoc pass records no code_review receipt',
     )
   })
 })
 
-const REPASS_A = 'a'.repeat(40)
-const REPASS_B = 'b'.repeat(40)
-
-// AIDEV-NOTE: PMR-TX2Y 2.1 — re-pass regression pin: a fix-round re-pass at a
-// NEW head must ride the SAME single writer seam as the first pass, appending
-// a second head-pinned receipt (journal order = append order) while each pass
-// still emits exactly one v2 open/close pair. Guards any future tool-layer
-// dedupe above the head-aware fold (run-state.ts).
-test('re-pass at a NEW head records a second durable receipt on the same seam (PMR-TX2Y)', async () => {
+// AIDEV-NOTE: PMR-TX2Y 2.1 — re-pass regression pin (re-pinned for PMR-V31Z
+// 7.2): a fix-round re-pass still emits exactly one v2 open/close pair per
+// pass and — with the durable receipt deleted — NO command-receipt events;
+// the verdict of each pass lives only in its aven note.
+test('re-pass emits a second v2 open/close pair and still no receipt (PMR-TX2Y)', async () => {
   await withFakeAvenPath(async () => {
-    let head = REPASS_A
     const h = harness({
       answers: [
         'User selected: pass (Recommended)',
         'User selected: pass (Recommended)',
       ],
-      resolveHead: async () => head,
     })
     const first = await h.execute(
       't6a',
@@ -335,7 +320,6 @@ test('re-pass at a NEW head records a second durable receipt on the same seam (P
       undefined,
       {},
     )
-    head = REPASS_B
     const second = await h.execute(
       't6b',
       { ref: REF },
@@ -345,56 +329,19 @@ test('re-pass at a NEW head records a second durable receipt on the same seam (P
     )
     assert.notEqual(first.isError, true)
     assert.notEqual(second.isError, true)
-    const receipts = h.events.filter((e) => e.kind === 'command-receipt')
-    assert.equal(receipts.length, 2)
-    const headShas = receipts.map((event) => {
-      if (event.kind === 'command-receipt') return event.headSha
-      return null
-    })
-    assert.deepEqual(
-      headShas,
-      [REPASS_A, REPASS_B],
-      'journal order is append order — the newest pass is the LAST receipt',
+    assert.equal(
+      h.events.some((event) => event.kind === 'command-receipt'),
+      false,
+      'an ad-hoc pass never records a code_review receipt',
     )
     assert.deepEqual(v2View(h.events), [...OPEN, ...CLOSE, ...OPEN, ...CLOSE])
   })
 })
 
-// AIDEV-NOTE: PMR-5NZB 2.2 — fail-closed pass: the human's answer still
-// closes the wait (the v2 pair is unchanged), but an unresolvable HEAD
-// records NO command-receipt and the result is an honest isError.
-test('pass with unresolvable HEAD: close pair lands, no receipt, honest isError', async () => {
+test('a throwing v2 write never fails the ask (ISC-A-5)', async () => {
   await withFakeAvenPath(async () => {
     const h = harness({
       answers: ['User selected: pass (Recommended)'],
-      resolveHead: async () => null,
-    })
-    const result = await h.execute(
-      't4b',
-      { ref: REF },
-      new AbortController().signal,
-      undefined,
-      {},
-    )
-    assert.equal(result.isError, true)
-    assert.match(
-      result.content.map((c) => c.text).join('\n'),
-      /could NOT be recorded/,
-    )
-    assert.deepEqual(v2View(h.events), [...OPEN, ...CLOSE])
-    assert.equal(
-      h.events.some((event) => event.kind === 'command-receipt'),
-      false,
-      'an unpinned pass never records a code_review receipt',
-    )
-  })
-})
-
-test('a throwing v2 write never fails the gate (ISC-A-5)', async () => {
-  await withFakeAvenPath(async () => {
-    const h = harness({
-      answers: ['User selected: pass (Recommended)'],
-      resolveHead: async () => 'headV2',
       throwOnKind: 'state-change',
     })
     const result = await h.execute(
@@ -431,9 +378,6 @@ test('ask unavailable (fail-closed refusal) journals no v2 events', async () => 
     }
     registerCodeReviewTool(
       mockPi as unknown as Parameters<typeof registerCodeReviewTool>[0],
-      { authorized: null, humanReviewPassed: null },
-      undefined,
-      undefined,
       writer,
     )
     if (!execute) throw new Error('code_review tool not registered')

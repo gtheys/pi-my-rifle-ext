@@ -153,18 +153,21 @@ export interface ReviewRouting {
   message: string
 }
 
-// AIDEV-NOTE: PMR-5NZB 2.2 — the routing no longer carries a `marker` field:
-// the in-memory marker is head-shaped ({ref, headSha}) and is set at the
-// pass site in tools/code-review.ts, which alone knows the resolved HEAD.
-/** Pure pass routing: the dated aven note and the landing instructions. */
+// AIDEV-NOTE: PMR-5NZB 2.2 — the routing no longer carries a `marker` field.
+// (Historical: the head-shaped in-session marker was deleted outright by
+// PMR-V31Z 7.2 together with the durable receipt — a pass now records only
+// the aven note.)
+/** Pure pass routing: the dated aven note and the ad-hoc record message. */
 export function routeReviewPass(ref: string, date: string): ReviewRouting {
+  const note = `human code review passed, ${date}`
   return {
-    avenNote: `human code review passed, ${date}`,
+    avenNote: note,
     message:
-      `code_review: human PASS recorded for ${ref} (aven note: "${`human code review passed, ${date}`}").\n` +
-      // PMR-V31Z 4.1 — route-free: PR delivery is the only landing; a local
-      // merge is interceptor-blocked while the flow is active.
-      `Next: call flow_phase_complete(phase="validate"), then flow_land — its ok authorizes the git push / gh pr create step (the flow delivers via its GitHub PR; direct merges are blocked while the flow is active).`,
+      `code_review: human PASS recorded for ${ref} (aven note: "${note}").\n` +
+      // PMR-V31Z 7.2 — ad-hoc record: the verdict is the aven note and
+      // nothing else; an active flow keeps delivering via its GitHub PR
+      // through its own prompts, so there is no next tool step to name.
+      `The verdict is recorded ad hoc — no further tool step is needed. If a flow is active for ${ref}, follow its own phase prompts.`,
   }
 }
 
@@ -190,14 +193,13 @@ export function routeReviewFail(ref: string, comments: string): FailRouting {
   }
 }
 
-/** The /code-review gate prompt: instructs the agent to call the tool. */
+/** The /code-review command prompt: instructs the agent to call the tool. */
 export function buildCodeReviewGatePrompt(ref: string): string {
   return (
-    `Run the human code-review gate for ${ref}:\n\n` +
+    `Run an ad-hoc human code review for ${ref}:\n\n` +
     `1. Call the code_review tool with ref="${ref}". It resolves the ref's worktree, opens tuicr for the human, and asks them pass/fail.\n` +
-    `2. On PASS: follow the tool's instructions (flow_phase_complete validate, then flow_land, then push).\n` +
-    `3. On FAIL: follow the tool's routing back to /implement ${ref}. Never push without the gate.\n` +
-    `If the tool reports the ask extension is unavailable, ask the human yourself via ask_user_question, then re-call code_review with outcome="pass" (or handle the fail as the tool instructs).`
+    `2. Follow the tool's result: the verdict is recorded as an aven note on ${ref}; a fail routes back to /implement ${ref}.\n` +
+    `If the tool reports ask_user_question is unavailable, tell the human and re-call code_review once the ask surface is available.`
   )
 }
 
@@ -414,9 +416,9 @@ export async function openTuicrReview(
   mode: WorkMode,
   deps: Pick<ReviewDeps, 'exec'>,
 ): Promise<OpenTuicrResult> {
-  // AIDEV-NOTE: PMR-5NZB — the pane range IS the range the human's
-  // code_review pass pins: the code_review PASS is the human gate that
-  // unlocks landing (the pane itself is only the viewing surface). The
+  // AIDEV-NOTE: PMR-5NZB — the pane range IS the diff the human's pass/fail
+  // verdict is about: the verdict recorded by code_review applies to exactly
+  // this range (the pane itself is only the viewing surface). The
   // range policy is mode-keyed data (MODE_PROFILE[mode].baseResolution,
   // PMR-T22H) and every range comes from the shared resolvers — no
   // hand-rolled merge-base remains:
@@ -424,7 +426,8 @@ export async function openTuicrReview(
   //     resolver (shared/stable-range.ts, PMR-R4AP) — the recorded
   //     creation-time flowbasesha, integrity-probed; diverged / no-sha /
   //     corrupt-sha refuse FAIL-CLOSED with the manual command (the pane
-  //     must never show a moving-base range the gates would refuse).
+  //     must never show a moving-base range the flow's own resolvers
+  //     consider unstable).
   //   work ('recorded-sha'): the recorded flowbasesha (legacy fallback: the
   //     recorded branch) via resolveFlowRange — byte-consistent with the
   //     work gates, NO integrity probe.
@@ -433,8 +436,8 @@ export async function openTuicrReview(
   // AIDEV-NOTE: PMR-7N3D (REPLACED by PMR-5NZB — kept as history) — the
   // pane used to range against merge-base(<recorded branch>, HEAD) computed
   // here at open time, re-anchoring to a moving base after a mid-flow
-  // rebase, and the comment called the pane "not a gate" — misleading: the
-  // code_review PASS on this range is exactly the human gate.
+  // rebase. PMR-V31Z 7.2: the verdict recorded on this range is an ad-hoc
+  // aven note; it carries no run-journal authority.
   const manual = `cd ${worktreePath} && tuicr tui`
   let resolved: FlowRangeResult
   if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {

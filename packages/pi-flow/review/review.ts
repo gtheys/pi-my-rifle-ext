@@ -109,9 +109,11 @@ let reviewOriginId: string | undefined
 let endReviewInProgress = false
 
 // AIDEV-NOTE: PMR-C6AK — pure gate for the ocr scout skip in
-// spawnReviewJobs. During an active personal-mode flow the code_review
-// human gate IS the second opinion, so the scout would only add noise; a
-// work-mode flow and a manual /review (no active flow) keep ocr.
+// spawnReviewJobs. During an active personal-mode flow the GitHub PR is
+// the review surface (PMR-V31Z), so the scout would only add noise; the
+// user kept this skip after the code_review human gate was removed
+// (PMR-V31Z 7.2). A work-mode flow and a manual /review (no active flow)
+// keep ocr.
 export function skipOcrScout(
   activeFlowRef: string | null,
   mode: 'work' | 'personal',

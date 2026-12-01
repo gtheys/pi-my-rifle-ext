@@ -101,20 +101,17 @@ async function declarePushEffects(
 // AIDEV-NOTE: shared with the bash tool_call interceptor in index.ts — the
 // interceptor refuses git push / gh pr create for the active flow ref until
 // this state names it.
-// AIDEV-NOTE: PMR-T8ZG — humanReviewPassed records the human code-review
-// gate pass for the ref (set ONLY by the code_review tool, which still
-// writes it). PMR-V31Z 4.1: flow_land no longer READS it — the merge-main
-// gate that consumed the marker is gone. The field and the code_review
-// write stay until phase 7 removes the code_review receipt surface.
+// AIDEV-NOTE: PMR-V31Z 7.2 — the humanReviewPassed marker (PMR-T8ZG) is
+// DELETED: the personal merge gate that read it died in phase 4 and the
+// ad-hoc code_review tool now records its verdict as an aven note only. The
+// in-session surface is just the push one-shot (authorized).
 export interface LandingState {
   authorized: string | null
-  humanReviewPassed: { ref: string; headSha: string } | null
 }
 
 export function createLandingState(): LandingState {
   return {
     authorized: null,
-    humanReviewPassed: null,
   }
 }
 
@@ -499,8 +496,8 @@ export function registerLandTool(
       // merge-main human pass check that lived here (PMR-T8ZG marker,
       // PMR-5NZB 2.4's three head-checked adoption routes via
       // resolveMergeMainHumanGate) is deleted: PR delivery is the only
-      // story and flow_land no longer reads humanReviewPassed (phase 7
-      // removes the code_review receipt surface).
+      // story. PMR-V31Z 7.2 — the PMR-T8ZG marker and the code_review
+      // receipt surface are deleted outright (no reader remained).
       const labels = await readAvenLabels(params.ref)
       const decision = landDecision(labels, params.artifact ?? null)
       if (!decision.ok) {

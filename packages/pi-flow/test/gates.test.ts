@@ -88,18 +88,18 @@ test('running/halted/done loop yields no paused gate', () => {
   )
 })
 
-// --- code-review gate (validate phase + missing code_review receipt) ---
+// --- code-review gate (PMR-V31Z 7.2: DELETED) ---
+// The phase-derived code-review gate and its closure vocabulary (code_review
+// receipts, 'code-review' answers) are gone: no flow phase calls the tool and
+// its verdict is an aven note, so a validate-phase run derives NO gate rows.
+// The ad-hoc code_review tool stays; it never journals a closure record.
 
-test('validate phase without code_review receipt yields a code-review gate', () => {
+test('validate phase derives NO gates (the code-review gate concept is deleted)', () => {
   const state = baseState({ currentPhase: 'validate' })
-  const gates = deriveRunGates([state])
-  assert.equal(gates.length, 1)
-  assert.equal(gates[0].kind, 'code-review')
-  assert.equal(gates[0].ref, 'PMR-1')
-  assert.equal(gates[0].answerCommand, undefined)
+  assert.deepEqual(deriveRunGates([state]), [])
 })
 
-test('validate phase WITH code_review receipt yields no gate', () => {
+test('a validate run with an old code_review receipt still derives NO gate (receipt is dead history)', () => {
   const state = baseState({
     currentPhase: 'validate',
     receipts: [receipt('code_review', 'PMR-1')],
@@ -107,7 +107,7 @@ test('validate phase WITH code_review receipt yields no gate', () => {
   assert.deepEqual(deriveRunGates([state]), [])
 })
 
-test('non-validate phase yields no code-review gate', () => {
+test('non-validate phase derives no gates', () => {
   const state = baseState({ currentPhase: 'implement' })
   assert.deepEqual(deriveRunGates([state]), [])
 })
@@ -147,11 +147,11 @@ test('gate target answered via gateDecisions targetId yields no gate', () => {
 
 test('gate target answered via gateAnswers kind (fallback) yields no gate', () => {
   const state = baseState({
-    gateTargets: [gateTarget('t1', 'code-review')],
+    gateTargets: [gateTarget('t1', 'spec-review')],
     gateDecisions: [],
     gateAnswers: [
       {
-        gate: 'code-review',
+        gate: 'spec-review',
         choice: 'approve',
         at: '2026-11-17T10:50:00Z',
       },
@@ -206,20 +206,18 @@ test('answered gate does NOT reopen via either mechanism (conservative OR, D6)',
 // --- PMR-ZGPY fix round 2 — real-writer semantics for 'review' pins ---
 // Real writers: gate-target 'review' pins are journalled by /review
 // (review/review.ts); gate-decisions exist ONLY for 'deviation' targets
-// (tools/deviation.ts); gate-answers only carry 'spec-review' | 'code-review'
-// (flow/answer.ts GATE_JOURNAL). A 'review' pin therefore has NO closer and
-// must never derive an answer-gate — it is covered by the phase-derived
-// code-review gate rule instead.
+// (tools/deviation.ts); gate-answers only carry 'spec-review' since
+// PMR-V31Z 7.1 (flow/answer.ts GATE_JOURNAL). A 'review' pin therefore has
+// NO closer and must never derive an answer-gate. PMR-V31Z 7.2: the
+// phase-derived code-review gate that used to "cover" the same decision is
+// deleted, so the pin simply derives nothing.
 
-test('review pin during validate derives exactly ONE code-review gate, no answer-gate', () => {
+test('review pin during validate derives NO gates (no closer, no code-review gate anymore)', () => {
   const state = baseState({
     currentPhase: 'validate',
     gateTargets: [gateTarget('t1', 'review')],
   })
-  const gates = deriveRunGates([state])
-  assert.equal(gates.length, 1)
-  assert.equal(gates[0].kind, 'code-review')
-  assert.equal(gates[0].ref, 'PMR-1')
+  assert.deepEqual(deriveRunGates([state]), [])
 })
 
 test('review pin after validate completed derives NO gates', () => {
@@ -242,7 +240,7 @@ test('review pin with a REAL code-review gate-answer stays closed', () => {
   assert.deepEqual(deriveRunGates([state]), [])
 })
 
-test('a state emitting the code-review gate emits no answer-gates (suppression)', () => {
+test('a state with open gate targets in validate derives answer-gates (no suppression row; PMR-V31Z 7.2)', () => {
   const state = baseState({
     currentPhase: 'validate',
     gateTargets: [
@@ -251,8 +249,11 @@ test('a state emitting the code-review gate emits no answer-gates (suppression)'
     ],
   })
   const gates = deriveRunGates([state])
-  assert.equal(gates.length, 1)
-  assert.equal(gates[0].kind, 'code-review')
+  assert.equal(gates.length, 2)
+  assert.deepEqual(
+    gates.map((g) => g.kind),
+    ['answer-gate', 'answer-gate'],
+  )
 })
 
 // --- research-era / old projections without optional fields ---
@@ -275,7 +276,6 @@ test('paused loop alongside missing gate fields still derives only the paused ga
 test('multiple states produce gates in input order', () => {
   const states = [
     baseState({ ref: 'PMR-A', loop: loopState('paused') }),
-    baseState({ ref: 'PMR-B', currentPhase: 'validate' }),
     baseState({
       ref: 'PMR-C',
       gateTargets: [gateTarget('t1', 'spec-review')],
@@ -284,11 +284,11 @@ test('multiple states produce gates in input order', () => {
   const gates = deriveRunGates(states)
   assert.deepEqual(
     gates.map((g) => g.ref),
-    ['PMR-A', 'PMR-B', 'PMR-C'],
+    ['PMR-A', 'PMR-C'],
   )
   assert.deepEqual(
     gates.map((g) => g.kind),
-    ['flow-paused', 'code-review', 'answer-gate'],
+    ['flow-paused', 'answer-gate'],
   )
 })
 
@@ -401,11 +401,21 @@ test('collectOpenGates both sources empty/failing -> []', async () => {
 
 test('suppresses gates for refs whose aven status is terminal (done/canceled)', async () => {
   // Symptom refs: PMR-084C/5D1B/G68P/MR36/Z0M2 = done; TP-85GY = canceled
-  // (other project). None appear in the --open universe.
+  // (other project). None appear in the --open universe. The validate-phase
+  // states carry open spec-review targets (PMR-V31Z 7.2 deleted the
+  // code-review gate row they used to surface as).
   const deps = fakeDeps(
     [
-      baseState({ ref: 'PMR-084C', currentPhase: 'validate' }),
-      baseState({ ref: 'PMR-5D1B', currentPhase: 'validate' }),
+      baseState({
+        ref: 'PMR-084C',
+        currentPhase: 'validate',
+        gateTargets: [gateTarget('t1', 'spec-review')],
+      }),
+      baseState({
+        ref: 'PMR-5D1B',
+        currentPhase: 'validate',
+        gateTargets: [gateTarget('t1', 'spec-review')],
+      }),
       baseState({ ref: 'TP-85GY', loop: loopState('paused') }),
     ],
     [],
@@ -418,7 +428,13 @@ test('suppresses gates for refs with no aven record at all', async () => {
   // AA-QJZ3: ungrounded projection — an unanswerable gate must not render.
   // GONE-99 rides along to prove the plan-review source is filtered too.
   const deps = fakeDeps(
-    [baseState({ ref: 'AA-QJZ3', currentPhase: 'validate' })],
+    [
+      baseState({
+        ref: 'AA-QJZ3',
+        currentPhase: 'validate',
+        gateTargets: [gateTarget('t1', 'spec-review')],
+      }),
+    ],
     ['GONE-99'],
     ['PMR-384R'],
   )
@@ -428,7 +444,11 @@ test('suppresses gates for refs with no aven record at all', async () => {
 test('keeps gates for refs with a live (nonterminal) aven ticket', async () => {
   const deps = fakeDeps(
     [
-      baseState({ ref: 'PMR-384R', currentPhase: 'validate' }),
+      baseState({
+        ref: 'PMR-384R',
+        currentPhase: 'validate',
+        gateTargets: [gateTarget('t1', 'spec-review')],
+      }),
       baseState({ ref: 'PMR-YQPW', loop: loopState('paused') }),
     ],
     ['PMR-N0W6'],
@@ -438,7 +458,7 @@ test('keeps gates for refs with a live (nonterminal) aven ticket', async () => {
   assert.deepEqual(
     gates.map((g) => [g.ref, g.kind]),
     [
-      ['PMR-384R', 'code-review'],
+      ['PMR-384R', 'answer-gate'],
       ['PMR-YQPW', 'flow-paused'],
       ['PMR-N0W6', 'plan-review'],
     ],
@@ -447,21 +467,33 @@ test('keeps gates for refs with a live (nonterminal) aven ticket', async () => {
 
 test('aven truth unavailable (null) suppresses nothing (ISC-13 fail-closed)', async () => {
   const deps = fakeDeps(
-    [baseState({ ref: 'PMR-084C', currentPhase: 'validate' })],
+    [
+      baseState({
+        ref: 'PMR-084C',
+        currentPhase: 'validate',
+        gateTargets: [gateTarget('t1', 'spec-review')],
+      }),
+    ],
     [],
     new Error('aven down'),
   )
   const gates = await collectOpenGates(deps)
   assert.equal(gates.length, 1)
   assert.equal(gates[0]?.ref, 'PMR-084C')
-  assert.equal(gates[0]?.kind, 'code-review')
+  assert.equal(gates[0]?.kind, 'answer-gate')
 })
 
 test('empty universe (zero open tickets) suppresses every gate', async () => {
   // [] is a REAL aven answer ("nothing is open"), unlike null — it must
   // suppress. This pins the null-vs-[] distinction.
   const deps = fakeDeps(
-    [baseState({ ref: 'PMR-084C', currentPhase: 'validate' })],
+    [
+      baseState({
+        ref: 'PMR-084C',
+        currentPhase: 'validate',
+        gateTargets: [gateTarget('t1', 'spec-review')],
+      }),
+    ],
     [],
     [],
   )
@@ -475,7 +507,13 @@ test('case-variant journal/review refs still match the universe (fix round)', as
   // input). '/flow pmr-084c' + universe 'PMR-084C' must KEEP the live
   // gate, not silently suppress it.
   const deps = fakeDeps(
-    [baseState({ ref: 'pmr-084c', currentPhase: 'validate' })],
+    [
+      baseState({
+        ref: 'pmr-084c',
+        currentPhase: 'validate',
+        gateTargets: [gateTarget('t1', 'spec-review')],
+      }),
+    ],
     ['PMR-N0W6'],
     ['PMR-084C', 'pmr-n0w6'],
   )
@@ -483,7 +521,7 @@ test('case-variant journal/review refs still match the universe (fix round)', as
   assert.deepEqual(
     gates.map((g) => [g.ref, g.kind]),
     [
-      ['pmr-084c', 'code-review'],
+      ['pmr-084c', 'answer-gate'],
       ['PMR-N0W6', 'plan-review'],
     ],
   )

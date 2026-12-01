@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { chmodSync, writeFileSync } from 'node:fs'
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
-import type { ReceiptJournal } from '../run-state.ts'
 import { registerCodeReviewTool } from '../tools/code-review.ts'
 import {
   buildCodeReviewGatePrompt,
@@ -709,11 +708,15 @@ test('openTuicrReview: unresolvable merge-base fails closed', async () => {
 
 // --- ask routing ---
 
-test('routeReviewPass: dated note + landing instructions', () => {
+// PMR-V31Z 7.2 — ad-hoc record: the message names the aven note and no
+// further tool step; the old flow_phase_complete/flow_land routing is gone.
+test('routeReviewPass: dated note + ad-hoc record message', () => {
   const routing = routeReviewPass('PMR-ABC1', '2026-11-05')
   assert.equal(routing.avenNote, 'human code review passed, 2026-11-05')
-  assert.match(routing.message, /flow_phase_complete/)
-  assert.match(routing.message, /flow_land/)
+  assert.match(routing.message, /aven note/)
+  assert.match(routing.message, /ad hoc/)
+  assert.doesNotMatch(routing.message, /flow_phase_complete/)
+  assert.doesNotMatch(routing.message, /flow_land/)
 })
 
 test('routeReviewFail: comments become the findings note, routes to /implement', () => {
@@ -756,10 +759,15 @@ test('pickLatestSessionSlug: null on non-JSON or session-less output', () => {
 
 // --- gate prompt ---
 
-test('buildCodeReviewGatePrompt: instructs the code_review tool call', () => {
+// PMR-V31Z 7.2 — the prompt tells the agent to run an AD-HOC review whose
+// verdict lands as an aven note; it must not route any tool sequence.
+test('buildCodeReviewGatePrompt: instructs the ad-hoc code_review call', () => {
   const prompt = buildCodeReviewGatePrompt('PMR-ABC1')
   assert.match(prompt, /code_review/)
   assert.match(prompt, /PMR-ABC1/)
+  assert.match(prompt, /ad-hoc human code review/)
+  assert.doesNotMatch(prompt, /flow_land/)
+  assert.doesNotMatch(prompt, /outcome=/)
 })
 
 // --- registered execute: ask-unavailable fail-closed (PMR-R5VB phase 4) ---
@@ -795,18 +803,11 @@ type MockExec = (
   opts?: { cwd?: string },
 ) => Promise<{ code: number; stdout: string; stderr: string }>
 
-function codeReviewExecute(
-  exec?: MockExec,
-  deps?: {
-    receipts?: ReceiptJournal
-    resolveHead?: (cwd: string) => Promise<string | null>
-  },
-): {
+// PMR-V31Z 7.2 — the tool's only registration args are (pi, writer?): the
+// landingState / receipts / resolveHead seams are deleted with their
+// readers, so this harness needs nothing beyond the mock pi.
+function codeReviewExecute(exec?: MockExec): {
   execute: CodeReviewExecute
-  landingState: {
-    authorized: string | null
-    humanReviewPassed: { ref: string; headSha: string } | null
-  }
 } {
   let execute: CodeReviewExecute | undefined
   const mockPi = {
@@ -815,44 +816,11 @@ function codeReviewExecute(
     },
     exec: exec ?? (async () => ({ code: 0, stdout: '', stderr: '' })),
   }
-  const landingState = { authorized: null, humanReviewPassed: null }
   registerCodeReviewTool(
     mockPi as unknown as Parameters<typeof registerCodeReviewTool>[0],
-    landingState,
-    deps?.receipts,
-    deps?.resolveHead,
   )
   if (!execute) throw new Error('code_review tool not registered')
-  return { execute, landingState }
-}
-
-function fakeReceipts(): {
-  journal: ReceiptJournal
-  recorded: Array<{
-    ref: string
-    command: string
-    target: string
-    headSha?: string
-  }>
-} {
-  const recorded: Array<{
-    ref: string
-    command: string
-    target: string
-    headSha?: string
-  }> = []
-  const journal: ReceiptJournal = {
-    find: async () => null,
-    record: async (query) => {
-      recorded.push({
-        ref: query.ref,
-        command: query.command,
-        target: query.target,
-        headSha: query.headSha,
-      })
-    },
-  }
-  return { journal, recorded }
+  return { execute }
 }
 
 function ctxWith(
@@ -908,10 +876,14 @@ async function withGateEnv(fn: () => Promise<void>): Promise<void> {
   })
 }
 
-test('execute: ask_user_question unavailable fails closed (no marker, no note)', async () => {
+// PMR-V31Z 7.2 — fail-closed with NO durable fallback: the tool itself
+// records the verdict through the blocking ask, so an unavailable ask
+// surface means no verdict is recorded; the message must not point at the
+// deleted `/flow answer <ref> pass` route.
+test('execute: ask_user_question unavailable fails closed (no verdict recorded, no /flow answer pointer)', async () => {
   await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
-    const { execute, landingState } = codeReviewExecute(exec)
+    const { execute } = codeReviewExecute(exec)
     const result = await execute(
       't1',
       { ref: 'PMR-ABC1' },
@@ -920,10 +892,10 @@ test('execute: ask_user_question unavailable fails closed (no marker, no note)',
       ctxWith([]),
     )
     assert.equal(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, null)
     const text = result.content.map((c) => c.text).join('\n')
     assert.match(text, /agent-attested/)
-    assert.match(text, /\/flow answer PMR-ABC1/)
+    assert.match(text, /No verdict is recorded/)
+    assert.doesNotMatch(text, /\/flow answer/)
   })
 })
 
@@ -1015,12 +987,13 @@ function gateExec(tuicr: { listStdout: string; commentsStdout: string }): {
   return { exec, calls }
 }
 
-test('execute: pass via blocking ask records the head-shaped marker and note', async () => {
+// PMR-V31Z 7.2 — ad-hoc pass: the verdict is the aven note, full stop.
+// The deleted marker/receipt seams mean a pass can be asserted entirely
+// from the tool result.
+test('execute: pass via blocking ask records the aven note and says ad hoc', async () => {
   await withGateEnv(async () => {
     const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
-    const { execute, landingState } = codeReviewExecute(exec, {
-      resolveHead: async () => 'head789',
-    })
+    const { execute } = codeReviewExecute(exec)
     const result = await execute(
       't3',
       { ref: 'PMR-ABC1' },
@@ -1031,152 +1004,42 @@ test('execute: pass via blocking ask records the head-shaped marker and note', a
       ),
     )
     assert.notEqual(result.isError, true)
-    assert.deepEqual(landingState.humanReviewPassed, {
-      ref: 'PMR-ABC1',
-      headSha: 'head789',
-    })
-    assert.match(result.content.map((c) => c.text).join('\n'), /human PASS/)
-  })
-})
-
-// AIDEV-NOTE: PMR-XTQQ 5.1 — the durable humanReviewPassed twin: a pass
-// records a headSha-pinned code_review receipt. AIDEV-NOTE: PMR-5NZB 2.2 —
-// the in-memory marker is now head-shaped too and shares the receipt's ONE
-// resolveHead result; an unresolvable HEAD records NEITHER (fail-closed).
-test('execute: pass via blocking ask records code_review receipt with headSha', async () => {
-  await withGateEnv(async () => {
-    const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
-    const { journal, recorded } = fakeReceipts()
-    const { execute, landingState } = codeReviewExecute(exec, {
-      receipts: journal,
-      resolveHead: async () => 'head0123',
-    })
-    const result = await execute(
-      't3b',
-      { ref: 'PMR-ABC1' },
-      new AbortController().signal,
-      undefined,
-      ctxWith([{ name: 'ask_user_question' }], async () =>
-        askAnswer('User selected: pass (Recommended)'),
-      ),
-    )
-    assert.notEqual(result.isError, true)
-    assert.deepEqual(landingState.humanReviewPassed, {
-      ref: 'PMR-ABC1',
-      headSha: 'head0123',
-    })
-    assert.deepEqual(recorded, [
-      {
-        ref: 'PMR-ABC1',
-        command: 'code_review',
-        target: 'PMR-ABC1',
-        headSha: 'head0123',
-      },
-    ])
-  })
-})
-
-// AIDEV-NOTE: PMR-1TCN — the receipt must pin the HEAD of the RESOLVED
-// review worktree (the tree tuicr ran in), not landingSuiteCwd(): in the
-// no-binding path those differ and flow_land's exact-equality adoption
-// could accept across a moved HEAD elsewhere.
-test('execute: pass pins receipt headSha to the resolved review worktree HEAD', async () => {
-  await withGateEnv(async () => {
-    const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
-    const { journal, recorded } = fakeReceipts()
-    const seenCwds: string[] = []
-    const { execute, landingState } = codeReviewExecute(exec, {
-      receipts: journal,
-      resolveHead: async (cwd) => {
-        seenCwds.push(cwd)
-        if (cwd === CR_WT_DIR) return 'worktreeHeadSha'
-        return 'otherHeadSha'
-      },
-    })
-    const result = await execute(
-      't3e',
-      { ref: 'PMR-ABC1' },
-      new AbortController().signal,
-      undefined,
-      ctxWith([{ name: 'ask_user_question' }], async () =>
-        askAnswer('User selected: pass (Recommended)'),
-      ),
-    )
-    assert.notEqual(result.isError, true)
-    assert.deepEqual(landingState.humanReviewPassed, {
-      ref: 'PMR-ABC1',
-      headSha: 'worktreeHeadSha',
-    })
-    assert.deepEqual(seenCwds, [CR_WT_DIR])
-    assert.deepEqual(recorded, [
-      {
-        ref: 'PMR-ABC1',
-        command: 'code_review',
-        target: 'PMR-ABC1',
-        headSha: 'worktreeHeadSha',
-      },
-    ])
-  })
-})
-
-// AIDEV-NOTE: PMR-5NZB 2.2 — fail-closed pass recording: an unresolvable
-// HEAD records NOTHING (no marker, no receipt) and the result says so
-// honestly — the human's pane verdict survives as the aven note, only the
-// landing-usable record is missing; re-call after the git state is fixed.
-test('execute: pass with unresolvable HEAD records nothing and says so honestly', async () => {
-  await withGateEnv(async () => {
-    const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
-    const { journal, recorded } = fakeReceipts()
-    const { execute, landingState } = codeReviewExecute(exec, {
-      receipts: journal,
-      resolveHead: async () => null,
-    })
-    const result = await execute(
-      't3c',
-      { ref: 'PMR-ABC1' },
-      new AbortController().signal,
-      undefined,
-      ctxWith([{ name: 'ask_user_question' }], async () =>
-        askAnswer('User selected: pass (Recommended)'),
-      ),
-    )
-    assert.equal(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, null)
-    assert.deepEqual(recorded, [])
     const text = result.content.map((c) => c.text).join('\n')
-    assert.match(text, /could NOT be recorded/)
-    assert.match(text, /not lost/)
-    assert.match(text, /re-call code_review/)
+    assert.match(text, /human PASS recorded for PMR-ABC1/)
+    assert.match(text, /aven note/)
+    assert.match(text, /ad hoc/)
+    assert.doesNotMatch(text, /flow_phase_complete/)
+    assert.doesNotMatch(text, /flow_land/)
   })
 })
 
-test('execute: pass with a throwing resolveHead records nothing and says so honestly', async () => {
-  await withGateEnv(async () => {
-    const { exec } = gateExec({ listStdout: '[]', commentsStdout: '' })
-    const { journal, recorded } = fakeReceipts()
-    const { execute, landingState } = codeReviewExecute(exec, {
-      receipts: journal,
-      resolveHead: async () => {
-        throw new Error('git exploded')
-      },
-    })
-    const result = await execute(
-      't3d',
-      { ref: 'PMR-ABC1' },
-      new AbortController().signal,
-      undefined,
-      ctxWith([{ name: 'ask_user_question' }], async () =>
-        askAnswer('User selected: pass (Recommended)'),
-      ),
-    )
-    assert.equal(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, null)
-    assert.deepEqual(recorded, [])
-    const text = result.content.map((c) => c.text).join('\n')
-    assert.match(text, /could NOT be recorded/)
-    assert.match(text, /re-call code_review/)
-  })
+// PMR-V31Z 7.2 — structural pin for "no code_review pass receipt is
+// written": the write side (receipts.record call + humanReviewPassed
+// marker) is gone from the tool source, and the tool's registration seam
+// no longer even accepts a receipts journal or a landing-state handle.
+test('execute surface is ad-hoc: no receipt write, no marker, no head seam in the tool source', async () => {
+  const src = readFileSync(
+    new URL('../tools/code-review.ts', import.meta.url),
+    'utf8',
+  )
+  assert.ok(!src.includes('recordPassReceipt'))
+  assert.ok(!src.includes('humanReviewPassed'))
+  assert.ok(!src.includes('receipts.record'))
+  assert.ok(!src.includes('resolveHead'))
+  // The /flow answer route is deleted (7.1): the tool's user-facing strings
+  // must not point at it — check non-comment source only, so the historical
+  // comment naming the deleted gate stays legal.
+  const code = src
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n')
+  assert.ok(!code.includes('/flow answer'))
 })
+
+// AIDEV-NOTE: the durable receipt + head-pinning tests (PMR-XTQQ 5.1,
+// PMR-1TCN, PMR-5NZB 2.2) were REMOVED with the write side in PMR-V31Z 7.2:
+// no code_review pass receipt exists anymore, and the v2 harness below pins
+// that the writer seam carries no command-receipt event.
 
 test('execute: fail with tuicr comments routes back to /implement', async () => {
   await withGateEnv(async () => {
@@ -1186,7 +1049,7 @@ test('execute: fail with tuicr comments routes back to /implement', async () => 
       ]),
       commentsStdout: 'blocker: null deref in auth.ts',
     })
-    const { execute, landingState } = codeReviewExecute(exec)
+    const { execute } = codeReviewExecute(exec)
     const result = await execute(
       't4',
       { ref: 'PMR-ABC1' },
@@ -1197,7 +1060,6 @@ test('execute: fail with tuicr comments routes back to /implement', async () => 
       ),
     )
     assert.equal(result.isError, true)
-    assert.equal(landingState.humanReviewPassed, null)
     const text = result.content.map((c) => c.text).join('\n')
     assert.match(text, /human FAIL/)
     assert.match(text, /\/implement PMR-ABC1/)

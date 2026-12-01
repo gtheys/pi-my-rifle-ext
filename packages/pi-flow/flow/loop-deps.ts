@@ -155,8 +155,9 @@ export interface FlowLoopDeps {
     mode: 'work' | 'personal',
     worktree: FlowWorktree | undefined,
   ) => Promise<void>
-  // AIDEV-NOTE: PMR-VZEV — clears the landing state (authorized +
-  // humanReviewPassed) on every start so stale authorization from a
+  // AIDEV-NOTE: PMR-VZEV — clears the landing state (authorized;
+  // PMR-V31Z 7.2 deleted the humanReviewPassed marker it used to also
+  // clear) on every start so stale authorization from a
   // superseded/prior flow cannot authorize a later landing.
   resetLandingState?(): void
   /**

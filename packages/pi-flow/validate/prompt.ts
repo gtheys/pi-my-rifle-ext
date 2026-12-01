@@ -97,7 +97,9 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
 // hints only when the phase registry is non-empty: flow/step-output.ts:301-308):
 //   validate.review-tool = the review tool's blockers_count verdict (step 7/8
 //     below, BOTH modes and the yolo copy) — distinct from
-//     validate.code-review/H1, which is the HUMAN code_review gate;
+//     validate.code-review/H1 (RETIRED by PMR-V31Z: the human code_review
+//     gate is gone; the ad-hoc code_review tool still emits its own ask
+//     step events under that registry name — PMR-V31Z 7.2);
 //   validate.land = the flow_land authorization plus the landing command
 //     (work step 9 push/PR; personal mode journals its PR delivery in the
 //     feedback phase via flow_submit phase=feedback prUrl instead —
@@ -266,9 +268,10 @@ ends the validate phase`
   //   D2 = validate.aven-notes  (mine the why-input aven notes)
   //   D3 = validate.deviation   (the deviation_review tool boundary)
   //   H1 = validate.code-review is retired (PMR-V31Z 1.2): the human
-  //        code_review gate is deleted from the personal validate prompt;
-  //        the registry name stays for the tool's own step events until
-  //        phase 7 cleans up code_review internals.
+  //        code_review gate is deleted from the personal validate prompt.
+  //        PMR-V31Z 7.2 cleaned up the code_review internals (receipt +
+  //        marker deleted); the registry name stays because the ad-hoc
+  //        tool's own step events still use it.
   return `
 Deviation gate — run ONLY after the review gate returned blockers_count: 0,
 ${gateBefore}. Steps, in order:

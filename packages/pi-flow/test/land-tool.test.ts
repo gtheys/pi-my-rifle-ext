@@ -76,9 +76,10 @@ async function withFakeAven(fn: () => Promise<void>): Promise<void> {
   }
 }
 
+// PMR-V31Z 7.2 — the human-review marker is deleted outright; the test
+// name keeps the route-free pin.
 test('landing is authorized without any human-review marker (route-free)', async () => {
   const execute = landExecute()
-  landingState.humanReviewPassed = null
   await withFakeAven(async () => {
     const result = await execute('t4', { ref: 'PMR-ABC1' })
     assert.equal(result.isError, undefined)
@@ -490,7 +491,10 @@ test('receipt adoption: receipts and resolveHead are optional (defaults wired)',
   assert.equal(registered, true)
 })
 
-test('landing is unaffected by code_review receipts and the humanReviewPassed marker', async () => {
+// PMR-V31Z 7.2 — code_review receipts are dead history: the only writer
+// (the tool) was deleted, and the marker field no longer exists on
+// LandingState. flow_land must stay unaffected by such legacy journal rows.
+test('landing is unaffected by legacy code_review receipts', async () => {
   const receipts = memReceipts()
   receipts.entries.push({
     ref: 'PMR-ABC1',
@@ -499,7 +503,6 @@ test('landing is unaffected by code_review receipts and the humanReviewPassed ma
     headSha: 'aaa111',
   })
   const landing = createLandingState()
-  landing.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
   const harness = landHarness({ receipts, landing })
   await withFakeAven(async () => {
     const result = await harness.execute('h5', { ref: 'PMR-ABC1' })

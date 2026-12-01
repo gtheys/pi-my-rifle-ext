@@ -246,7 +246,7 @@ test('notifySummary: the grep-able "pi-flow <ref>: <state>"', () => {
 test('notifyBody: expected action first, then the closed reason', () => {
   assert.equal(
     notifyBody(WAITING_HUMAN),
-    '/flow answer PMR-ZV9Y pass|fail — reason: code_review_pending',
+    'answer the code_review ask (pass/fail in this session) — reason: code_review_pending',
   )
   assert.equal(
     notifyBody({ ...WAITING_HUMAN, reason: 'spec_approval_pending' }),
@@ -395,7 +395,7 @@ test('waiting_human through the fan-out notifies with the expected-action body',
   assert.deepEqual(fake.dispatched, [
     {
       summary: 'pi-flow PMR-ZV9Y: waiting_human',
-      body: '/flow answer PMR-ZV9Y pass|fail — reason: code_review_pending',
+      body: 'answer the code_review ask (pass/fail in this session) — reason: code_review_pending',
     },
   ])
   assert.deepEqual(

@@ -251,14 +251,10 @@ describe('effectDeclarationId determinism', () => {
 describe('PMR-VZEV: push one-shot clears only the push state; merges stay blocked', () => {
   const ref = 'PMR-ABC1'
 
-  it('a push allow clears authorized + humanReviewPassed', () => {
-    const state = {
-      authorized: ref as string | null,
-      humanReviewPassed: { ref, headSha: 'aaa111' } as {
-        ref: string
-        headSha: string
-      } | null,
-    }
+  // PMR-V31Z 7.2 — the marker the clear used to also reset is deleted;
+  // authorized is the only in-session landing state left.
+  it('a push allow clears authorized', () => {
+    const state = { authorized: ref as string | null }
     const push = landingIntercept(
       'git push origin flow-branch',
       ref,
@@ -267,10 +263,8 @@ describe('PMR-VZEV: push one-shot clears only the push state; merges stay blocke
     assert.deepEqual(push, { action: 'allow', clear: true })
     if (push.action === 'allow' && push.clear) {
       state.authorized = null
-      state.humanReviewPassed = null
     }
     assert.equal(state.authorized, null)
-    assert.equal(state.humanReviewPassed, null)
   })
 
   it('a merge stays blocked while the push is authorized (no merge escape hatch)', () => {

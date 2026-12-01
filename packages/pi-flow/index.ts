@@ -1170,7 +1170,6 @@ export default function (
     },
     resetLandingState: () => {
       landingState.authorized = null
-      landingState.humanReviewPassed = null
     },
     sendPrompt: (prompt) => {
       pi.sendUserMessage(prompt)
@@ -1487,7 +1486,6 @@ export default function (
     }
     if (decision.clear) {
       landingState.authorized = null
-      landingState.humanReviewPassed = null
     }
     const mergeDecision = mergeIntercept(event.input.command, loop.activeRef())
     if (mergeDecision.action === 'block') {
@@ -1598,10 +1596,11 @@ export default function (
     // daemon-safe by design (the projection folds in on the next full write).
     createEffectJournal(getAgentDir()),
   )
-  // AIDEV-NOTE: PMR-T8ZG — the human code-review gate (PMR-3ZY1): the
-  // code_review tool shares landingState with flow_land so a pass recorded
-  // here is visible to the later flow_land check (PMR-C6AK, not wired yet).
-  registerCodeReviewTool(pi, landingState, undefined, undefined, writer)
+  // AIDEV-NOTE: PMR-T8ZG — the ad-hoc human code-review tool (PMR-3ZY1;
+  // PMR-V31Z 7.2 made it standalone): it shares no state with the flow
+  // tools anymore — a verdict recorded here is an aven note on the ref, and
+  // the v2 wait emissions ride the wrapped writer.
+  registerCodeReviewTool(pi, writer)
   // AIDEV-NOTE: PMR-R9EN — the deviation gate is a registered tool so the
   // validate prompt can instruct the agent to CALL something (D3/D4) instead
   // of naming TS functions it cannot invoke.
@@ -2158,13 +2157,15 @@ export default function (
   syncTelemetryFlowEnv = telemetry.syncFlowEnv
   telemetryHandle = telemetry
 
-  // AIDEV-NOTE: PMR-T8ZG — human entry point of the code-review gate. The
-  // command resolves the ref and sends the gate prompt via sendUserMessage
-  // (phase-command pattern); the code_review tool owns everything else.
-  // Agents cannot invoke slash commands, which is exactly why the tool exists.
+  // AIDEV-NOTE: PMR-T8ZG — human entry point of the ad-hoc code review
+  // (PMR-V31Z 7.2: standalone utility, no flow gate behind it). The
+  // command resolves the ref and sends the ad-hoc prompt via
+  // sendUserMessage (phase-command pattern); the code_review tool owns
+  // everything else. Agents cannot invoke slash commands, which is exactly
+  // why the tool exists.
   pi.registerCommand('code-review', {
     description:
-      'Run the human code-review gate for a flow ref. Usage: /code-review <jira-id | aven-ref>',
+      'Run an ad-hoc human code review for a ref. Usage: /code-review <jira-id | aven-ref>',
     handler: async (args, ctx) => {
       const raw = args.trim()
       if (raw === '') {

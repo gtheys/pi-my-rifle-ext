@@ -172,7 +172,11 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
  */
 export const EXPECTED_ACTION: Readonly<Partial<Record<FlowReason, string>>> = {
   spec_approval_pending: '/flow answer {ref} approve',
-  code_review_pending: '/flow answer {ref} pass|fail',
+  // AIDEV-NOTE: PMR-V31Z 7.2 — the old '/flow answer {ref} pass|fail' action
+  // died with the review gate (7.1); code_review_pending is now only the
+  // AD-HOC code_review tool's in-session ask, so the action is prose like
+  // the other ask-owned waits.
+  code_review_pending: 'answer the code_review ask (pass/fail in this session)',
   escalation: 'intervene: /flow {ref} (or fix forward)',
   subagent_ask_pending: 'answer the subagent (its pane or answer_subagent)',
   human_ask_pending: 'answer the agent (the ask in this session)',

@@ -538,9 +538,10 @@ test('implement injection with open epic children forces the plan route', async 
   assert.match(h.sent[0], /Route: plan/)
 })
 
-// PMR-VZEV: start resets the landing state so stale authorization (or a
-// stale human code-review pass marker) cannot leak into a later flow.
-test('start: resets the landing state (authorized + humanReviewPassed)', async () => {
+// PMR-VZEV: start resets the landing state so stale authorization cannot
+// leak into a later flow (PMR-V31Z 7.2 deleted the human-review marker the
+// reset used to also clear).
+test('start: resets the landing state (authorized)', async () => {
   const h = makeHarness([])
   let resets = 0
   h.deps.resetLandingState = () => {

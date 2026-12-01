@@ -23,8 +23,8 @@ const gates: OpenGate[] = [
   { ref: 'PMR-BBB', kind: 'flow-paused', title: 'PMR-BBB · flow run paused' },
   {
     ref: 'PMR-CCC',
-    kind: 'code-review',
-    title: 'PMR-CCC · code review — no receipt yet',
+    kind: 'plan-review',
+    title: 'PMR-CCC · plan review — awaiting /flow answer approve',
   },
   {
     ref: 'PMR-DDD',
@@ -50,13 +50,14 @@ test('buildGateMenuOptions: values unique across distinct refs', () => {
 })
 
 // PMR-ZGPY fix round 2 — ref collision: deriveRunGates can emit two gates
-// with the SAME ref (code-review + answer-gate); composite values keep the
-// rows distinct and each pick resolves its own vocabulary.
+// with the SAME ref (flow-paused + answer-gate; PMR-V31Z 7.2 deleted the
+// code-review kind); composite values keep the rows distinct and each pick
+// resolves its own vocabulary.
 const colliding: OpenGate[] = [
   {
     ref: 'PMR-EEE',
-    kind: 'code-review',
-    title: 'PMR-EEE — validate phase awaiting code review',
+    kind: 'flow-paused',
+    title: 'PMR-EEE — flow run paused',
   },
   {
     ref: 'PMR-EEE',
@@ -72,14 +73,14 @@ test('same ref, two kinds → two menu options with distinct composite values', 
   assert.notEqual(options[0].value, options[1].value)
   assert.deepEqual(
     options.map((o) => o.value),
-    ['PMR-EEE|code-review', 'PMR-EEE|answer-gate'],
+    ['PMR-EEE|flow-paused', 'PMR-EEE|answer-gate'],
   )
 })
 
 test('splitGateValue: composite value splits into ref + kind', () => {
-  assert.deepEqual(splitGateValue('PMR-EEE|code-review'), {
+  assert.deepEqual(splitGateValue('PMR-EEE|flow-paused'), {
     ref: 'PMR-EEE',
-    kind: 'code-review',
+    kind: 'flow-paused',
   })
   assert.deepEqual(splitGateValue('PMR-1|answer-gate'), {
     ref: 'PMR-1',
@@ -146,14 +147,6 @@ test('gateChoices: flow-paused → approve/reject then escape', () => {
   )
 })
 
-test('gateChoices: code-review → pass/fail then escape', () => {
-  const choices = gateChoices(gates[2])
-  assert.deepEqual(
-    choices.map((c) => c.value),
-    ['pass', 'fail', '__command__'],
-  )
-})
-
 test('gateChoices: answer-gate → default approve/reject vocabulary then escape', () => {
   const choices = gateChoices(gates[3])
   assert.deepEqual(
@@ -172,8 +165,11 @@ test('buildGateFallbackLines: numbered title lines + answer-with line', () => {
   assert.equal(lines[1], '   answer with: /flow answer PMR-AAA approve|reject')
   assert.equal(lines[2], '2. PMR-BBB · flow run paused')
   assert.equal(lines[3], '   answer with: /flow answer PMR-BBB approve|reject')
-  assert.equal(lines[4], '3. PMR-CCC · code review — no receipt yet')
-  assert.equal(lines[5], '   answer with: /flow answer PMR-CCC pass|fail')
+  assert.equal(
+    lines[4],
+    '3. PMR-CCC · plan review — awaiting /flow answer approve',
+  )
+  assert.equal(lines[5], '   answer with: /flow answer PMR-CCC approve|reject')
   assert.equal(lines[6], '4. PMR-DDD · spec review gate')
   assert.equal(lines[7], '   answer with: /flow answer PMR-DDD approve|reject')
 })
@@ -264,7 +260,7 @@ test('planPickerOutcome: gate picked → choice-menu for that gate', () => {
   const plan = planPickerOutcome(true, gates, {
     stage: 'gate-picked',
     gateRef: 'PMR-CCC',
-    gateKind: 'code-review',
+    gateKind: 'plan-review',
   })
   assert.equal(plan.kind, 'choice-menu')
   if (plan.kind === 'choice-menu') {
@@ -279,7 +275,7 @@ test('planPickerOutcome: gate picked with unknown ref → empty', () => {
   const plan = planPickerOutcome(true, gates, {
     stage: 'gate-picked',
     gateRef: 'PMR-NOPE',
-    gateKind: 'code-review',
+    gateKind: 'plan-review',
   })
   assert.equal(plan.kind, 'empty')
 })

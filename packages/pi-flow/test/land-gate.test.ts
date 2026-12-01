@@ -171,7 +171,6 @@ describe('landingState clear-after-use (interceptor sequence)', () => {
   it('clears after the first allowed push and re-blocks the second', () => {
     const state = createLandingState()
     state.authorized = 'PMR-ABC1'
-    state.humanReviewPassed = { ref: 'PMR-ABC1', headSha: 'aaa111' }
     const first = landingIntercept(
       'git push origin main',
       'PMR-ABC1',
@@ -180,7 +179,6 @@ describe('landingState clear-after-use (interceptor sequence)', () => {
     assert.deepEqual(first, { action: 'allow', clear: true })
     if (first.action === 'allow' && first.clear) {
       state.authorized = null
-      state.humanReviewPassed = null
     }
     const second = landingIntercept(
       'git push origin main',
@@ -188,7 +186,7 @@ describe('landingState clear-after-use (interceptor sequence)', () => {
       state.authorized,
     )
     assert.equal(second.action, 'block')
-    assert.equal(state.humanReviewPassed, null)
+    assert.equal(state.authorized, null)
   })
 })
 

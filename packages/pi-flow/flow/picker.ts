@@ -24,7 +24,8 @@ export interface PickerOption {
 
 // AIDEV-NOTE (fix round 2): menu option values are the composite
 // `${ref}|${kind}` — deriveRunGates can emit two gates with the SAME ref
-// (code-review + answer-gate), and a bare ref value would make the menu
+// (e.g. flow-paused + answer-gate; PMR-V31Z 7.2 deleted the code-review
+// kind), and a bare ref value would make the menu
 // resolve first-match, presenting row B's vocabulary for row A. Refs cannot
 // contain '|' (runFileName charset), so '|' is an unambiguous separator.
 const GATE_VALUE_SEPARATOR = '|'
@@ -64,23 +65,13 @@ export const TICKET_ROW_OPTION: PickerOption = {
   value: TICKET_ROW_VALUE,
 }
 
-/** Choice vocabulary per gate kind (D5/D6): answer-gates default to approve/reject.
- * AIDEV-NOTE: PMR-V31Z 7.1 — the code-review leg still SUGGESTS pass/fail,
- * but `/flow answer` refuses both since the review gate was deleted: picking
- * one fails closed to print-command, and running the printed command yields
- * the usage refusal naming the spec gate. The suggestion (like the
- * gates.ts code-review gate itself) is orphaned until subtask 7.2 rewrites
- * the code_review tool's ad-hoc story; this module intentionally keeps the
- * row instead of inventing a new closure vocabulary for it. */
-function choiceValuesForKind(kind: OpenGate['kind']): string[] {
-  if (kind === 'code-review') {
-    return ['pass', 'fail']
-  }
-  // plan-review, flow-paused and answer-gate share the approve/reject
-  // answer vocabulary (flow-paused answers close the gate; resuming
-  // stays human-only).
-  return ['approve', 'reject']
-}
+// AIDEV-NOTE (D5/D6; PMR-V31Z 7.2): the one remaining choice vocabulary —
+// plan-review, flow-paused and answer-gate all answer with approve/reject
+// (flow-paused answers close the gate; resuming stays human-only). The
+// per-kind table died with the code-review leg: the ad-hoc code_review tool
+// records its verdict itself through the blocking ask, so there is no picker
+// vocabulary for it anymore.
+const GATE_CHOICE_VALUES: readonly string[] = ['approve', 'reject']
 
 /** One select option per gate; label is the gate's single-line title, value
  * the composite ref|kind (fix round 2 — same-ref rows stay distinct). */
@@ -98,9 +89,9 @@ export function buildGateMenuOptions(
 }
 
 /** Choice options for the second select (the answer step); escape option last. */
-export function gateChoices(gate: OpenGate): PickerOption[] {
+export function gateChoices(_gate: OpenGate): PickerOption[] {
   const choices: PickerOption[] = []
-  for (const value of choiceValuesForKind(gate.kind)) {
+  for (const value of GATE_CHOICE_VALUES) {
     choices.push({ label: value, value })
   }
   choices.push(COMMAND_ESCAPE_OPTION)
@@ -113,7 +104,7 @@ export function buildGateFallbackLines(gates: readonly OpenGate[]): string[] {
   for (let i = 0; i < gates.length; i++) {
     const gate = gates[i]
     lines.push(`${i + 1}. ${gate.title}`)
-    const values = choiceValuesForKind(gate.kind).join('|')
+    const values = GATE_CHOICE_VALUES.join('|')
     lines.push(`   answer with: /flow answer ${gate.ref} ${values}`)
   }
   return lines
@@ -207,7 +198,7 @@ export function planPickerOutcome(
     return {
       kind: 'print-command',
       ref: gate.ref,
-      choices: choiceValuesForKind(gate.kind),
+      choices: [...GATE_CHOICE_VALUES],
     }
   }
   if (
@@ -217,7 +208,7 @@ export function planPickerOutcome(
     return {
       kind: 'print-command',
       ref: gate.ref,
-      choices: choiceValuesForKind(gate.kind),
+      choices: [...GATE_CHOICE_VALUES],
     }
   }
   return { kind: 'answer', ref: gate.ref, choice: selection.choice }

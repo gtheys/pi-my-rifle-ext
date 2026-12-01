@@ -46,11 +46,14 @@ export type GateDecisionStatus =
 // resume seeding) and the attempt ledger is durable since 4.2 —
 // tools/run-attempt.ts reads/journals attempt-record events (the projection
 // half landed in phase 4) through the writer seam.
-// AIDEV-NOTE: PMR-XTQQ 5.1 — 'code_review' joins the receipt commands: the
-// code_review tool records a headSha-pinned receipt after a HUMAN pass —
-// the durable twin of LandingState.humanReviewPassed. (PMR-V31Z 4.1: the
-// flow_land reader of both died with the merge-main leg; code_review keeps
-// writing until phase 7 removes the surface.)
+// AIDEV-NOTE: PMR-XTQQ 5.1 — 'code_review' joined the receipt commands: the
+// code_review tool recorded a headSha-pinned receipt after a HUMAN pass —
+// the durable twin of the (since-deleted) humanReviewPassed marker.
+// AIDEV-NOTE: PMR-V31Z — 4.1 killed the flow_land reader of both; 7.2
+// deleted the code_review WRITE side and the marker too. 'code_review'
+// STAYS in the union: old run journals legitimately contain code_review
+// receipts and projections must keep validating them (receipts are
+// immutable history). No current writer produces them.
 // AIDEV-NOTE: PMR-CD46 — 'spec_approve' joins the receipt commands: the
 // spec_approve tool records a target='plan' receipt after a successful
 // approval and adopts it on duplicate calls (single-use dedup).

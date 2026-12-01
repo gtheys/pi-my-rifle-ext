@@ -1,20 +1,22 @@
 // AIDEV-NOTE (PMR-ZGPY 2.1, D4/D5/D6; fix round 2): pure open-gate derivation
 // over run projections — the shared data source for the flow-status widget and
 // the answer picker. No IO here beyond the GateDeps interface declaration (2.2
-// wires real IO); D4: the code-review gate is journal-derived (receipt
-// presence), no in-memory state. D6 anti-false-open, REAL-WRITER SEMANTICS
-// (fix round 2): closers exist only for spec-review/code-review kinds —
+// wires real IO); D6 anti-false-open, REAL-WRITER SEMANTICS
+// (fix round 2): closers exist only for the spec-review answer kind —
 // gate-decisions are written only by tools/deviation.ts (gate 'deviation'),
-// gate-answers only carry 'spec-review' | 'code-review' (flow/answer.ts
-// GATE_JOURNAL). 'review' pins (journalled by /review, review/review.ts) have
-// NO closer, so they are EXCLUDED from answer-gate derivation entirely — the
-// validate-phase code-review gate rule covers that same human decision and
-// genuinely closes when the human passes (receipt/answer lands) or when the
-// phase progresses. Suppression rule: a state that emits the code-review gate
-// emits NO answer-gates (one human decision per phase boundary; the
-// code-review decision subsumes them). Paused runs whose ref also has
-// plan-state=review are deduped in collectOpenGates (2.2), not here — no
-// aven knowledge in this module.
+// gate-answers only carry 'spec-review' since PMR-V31Z 7.1 (the code-review
+// journal kind belongs to the deleted review gate).
+// PMR-V31Z 7.2 — the phase-derived code-review gate is DELETED: its H1
+// consumer died with the personal validate prompt (phase 1) and its closure
+// vocabulary (code_review receipts, 'code-review' answers) had no flow
+// consumer left, so a validate-phase run derives NO gate rows. The ad-hoc
+// code_review tool still exists, but its verdict is an aven note — it never
+// journals a closure record, so there is nothing here to derive from.
+// 'review' pins (journalled by /review, review/review.ts) still have NO
+// closer, so they remain EXCLUDED from answer-gate derivation entirely — a
+// pin with no closer must never render as an answerable gate.
+// Paused runs whose ref also has plan-state=review are deduped in
+// collectOpenGates (2.2), not here — no aven knowledge in this module.
 
 import { readdir, readFile } from 'node:fs/promises'
 import { listOpenTicketRefs, listPlansAtReviewRefs } from '../aven/client.ts'
@@ -24,7 +26,9 @@ import { isFlowRunState, runsDir } from '../run-state.ts'
 /** One actionable gate the user can open or answer. */
 export interface OpenGate {
   ref: string
-  kind: 'plan-review' | 'flow-paused' | 'code-review' | 'answer-gate'
+  // AIDEV-NOTE: PMR-V31Z 7.2 — the 'code-review' kind is deleted with the
+  // phase-derived gate that emitted it.
+  kind: 'plan-review' | 'flow-paused' | 'answer-gate'
   /** Single-line, lead with the ref. */
   title: string
   /** Only for answer-gates; the choice itself is supplied by the picker menu. */
@@ -59,38 +63,6 @@ const nodeGateIo: GateIo = {
   readFile: (path) => readFile(path, 'utf8'),
 }
 
-function hasCodeReviewReceipt(state: FlowRunState): boolean {
-  const receipts = state.receipts ?? []
-  return receipts.some((r) => r.command === 'code_review')
-}
-
-// AIDEV-NOTE (fix round 2): the phase-derived code-review gate closes via the
-// conservative OR over every record mechanism a REAL writer can produce for
-// the code-review kind — a code_review command receipt, a gate-answer
-// ('code-review', from /flow answer pass|fail), or a gate-decision. Receipt
-// alone was the round-1 shape; the OR matches isAnswered's D6 semantics.
-// AIDEV-NOTE: PMR-YQPW — closure is deliberately PER-REF and PERMANENT for
-// the run's lifetime (single-closure semantics): a run that re-enters
-// validate (retryAfterBlockers after a blocked landing) never re-shows this
-// gate. Decision: re-entry rounds should NOT re-open it. (1) The common
-// blocked-landing cause is a red/flaky suite, not a changed diff — a forced
-// fresh human review after every retry is noise. (2) Integrity does not
-// depend on this gate re-firing: flow_land re-runs the suite and the
-// deviation gate re-checks the diff on every validate round. (3) The human
-// can always request a fresh round explicitly via the durable /flow answer
-// route, which writes a new record and re-closes the gate on the human's
-// terms. If a stale pass hiding changed code ever bites, re-open and key
-// closure on the pinned range sha (per-round gate identity, PMR-YQPW).
-function isCodeReviewGateClosed(state: FlowRunState): boolean {
-  const answers = state.gateAnswers ?? []
-  const decisions = state.gateDecisions ?? []
-  return (
-    hasCodeReviewReceipt(state) ||
-    answers.some((a) => a.gate === 'code-review') ||
-    decisions.some((d) => d.gate === 'code-review')
-  )
-}
-
 function isAnswered(
   state: FlowRunState,
   targetId: string,
@@ -118,23 +90,16 @@ export function deriveRunGates(states: readonly FlowRunState[]): OpenGate[] {
         title: `${state.ref} — flow run paused`,
       })
     }
-    const codeReviewGateOpen =
-      state.currentPhase === 'validate' && !isCodeReviewGateClosed(state)
-    if (codeReviewGateOpen) {
-      gates.push({
-        ref: state.ref,
-        kind: 'code-review',
-        title: `${state.ref} — validate phase awaiting code review`,
-      })
-    }
-    // Suppression (fix round 2): the code-review decision subsumes any
-    // answer-gates for this state — one human decision per phase boundary.
-    if (codeReviewGateOpen) continue
+    // AIDEV-NOTE: PMR-V31Z 7.2 — no phase-derived code-review gate is
+    // derived anymore (the gate concept is deleted; see the module note).
+    // The former suppression rule ("a state emitting the code-review gate
+    // emits NO answer-gates") dies with it: answer-gates now derive in
+    // every phase, including validate.
     const targets = state.gateTargets ?? []
     for (const target of targets) {
       // 'review' pins have no real closer (see module AIDEV-NOTE) — never
-      // derive an answer-gate for them; the code-review gate rule above owns
-      // that decision.
+      // derive an answer-gate for them; there is no code-review gate rule
+      // above that could own that decision anymore (PMR-V31Z 7.2).
       if (target.gate === 'review') continue
       if (!isAnswered(state, target.targetId, target.gate)) {
         gates.push({

@@ -1,8 +1,9 @@
 // AIDEV-NOTE: PMR-Y6YP — extracted from tools/code-review.ts to break the
-// land.ts <-> code-review.ts module cycle (code-review.ts imports
-// defaultResolveHead from land.ts; land.ts needs productionReviewDeps).
-// This module is a LEAF: it must never import from land.ts or
-// code-review.ts.
+// land.ts <-> code-review.ts module cycle (code-review.ts used to import
+// defaultResolveHead from land.ts; land.ts needs productionReviewDeps;
+// PMR-V31Z 7.2 removed the code_review -> land import, the extraction
+// stays for the shared wiring). This module is a LEAF: it must never
+// import from land.ts or code-review.ts.
 import { existsSync } from 'node:fs'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { getFlowWorktree } from '../flow/worktree-context.ts'

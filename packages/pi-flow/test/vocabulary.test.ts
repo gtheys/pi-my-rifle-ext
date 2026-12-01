@@ -108,10 +108,12 @@ test('expectedAction: waiting_human + spec_approval_pending is the approve comma
   )
 })
 
-test('expectedAction: waiting_human + code_review_pending is pass|fail', () => {
+// PMR-V31Z 7.2 — the ad-hoc code_review tool owns the wait; the action is
+// prose (the /flow answer pass|fail route died with the review gate, 7.1).
+test('expectedAction: waiting_human + code_review_pending is answer-the-ask prose', () => {
   assert.equal(
     expectedAction('waiting_human', 'code_review_pending', 'PMR-X'),
-    '/flow answer PMR-X pass|fail',
+    'answer the code_review ask (pass/fail in this session)',
   )
 })
 
