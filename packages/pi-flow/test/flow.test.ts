@@ -1148,7 +1148,7 @@ function appendJournalEvent(ref: string, event: Record<string, unknown>): void {
 }
 
 // AIDEV-NOTE: PMR-VE27 — the journaled gh-pr-create effect declaration the
-// work/personal-yolo close-out legs read (PMR-VDVJ shape; flow_land route=pr
+// work/personal-yolo close-out legs read (PMR-VDVJ shape; flow_land <ref>
 // declares it before authorizing).
 function seedPrEffect(ref: string): void {
   appendJournalEvent(ref, {

@@ -1082,7 +1082,7 @@ export default function (
   // closure shape: a readRunEvents pre-check distinguishes an unreadable
   // journal ({kind:'unreadable'}) from a readable journal without the
   // declaration ({kind:'missing'}), and found is the journaled
-  // gh-pr-create effect `flow_land route=pr` declares before authorizing
+  // gh-pr-create effect `flow_land <ref>` declares before authorizing
   // (PMR-VDVJ). Tri-state probe for lifecycle-policy.ts's PrEffectProbe;
   // fail-closed — no readable journal, no evidence. The same closure shape
   // serves the /flow all-labels terminal re-entry in the epic's phase 4.

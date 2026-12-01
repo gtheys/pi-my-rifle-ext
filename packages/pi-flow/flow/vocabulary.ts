@@ -150,7 +150,7 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   // absent — every mode verifies the same PR-effect leg now; the ancestry
   // leg PMR-VE27 also dispatched on is superseded). Nothing interactive to
   // answer; recovery is gathering the missing evidence (the gh-pr-create
-  // effect declared by flow_land route=pr during the feedback PR delivery)
+  // effect declared by flow_land <ref> during the feedback PR delivery)
   // and rerunning /flow <ref> — the label-ordered mapping re-derives the
   // phase from the labels.
   closeout_check_failed: 'machine',

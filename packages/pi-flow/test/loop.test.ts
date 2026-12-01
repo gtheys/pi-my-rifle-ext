@@ -1387,7 +1387,7 @@ test('PMR-VE27: a feedback settle after a label-ordered advance halts when the e
   assert.equal(h.sent.length, 2)
   assert.match(h.sent[1], /Feedback phase/)
 
-  // The journaled effect is missing (no flow_land route=pr ran) while the
+  // The journaled effect is missing (no flow_land <ref> ran) while the
   // done label is already present — the feedback settle's close-out
   // re-verification must now halt.
   h.prEffect = 'missing'

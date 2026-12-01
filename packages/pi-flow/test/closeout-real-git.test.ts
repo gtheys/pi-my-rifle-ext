@@ -559,7 +559,7 @@ test('real git + real journal: ordinary-personal close-out blocked before the ef
       )
 
       // --- The PR delivery itself: the ACTUAL journaled effect
-      // declaration (flow_land route=pr's shape, real fs journal).
+      // declaration (flow_land <ref>'s shape, real fs journal).
       await declarePrEffect(agentDir, REF, flowHead)
 
       // --- Seam 1 allowed: the tool's already-present path RE-VERIFIES on
