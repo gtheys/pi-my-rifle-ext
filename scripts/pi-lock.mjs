@@ -283,10 +283,22 @@ function agentDir() {
 	return join(homedir(), ".pi", "agent");
 }
 
-// settings.json .packages[] as string entries. Missing file → [] (every
-// per-package assertion then fails, which is the honest verdict for a machine
-// pi never ran on). A present-but-unparseable file is pushed as a violation so
-// the per-entry failures have a visible root cause.
+// settings.json .packages[] normalized to plain source strings. pi's settings
+// schema (dist/core/settings-schema.js:135-152, PackageSourceSchema) allows
+// two entry forms: the bare string and the object form { source, autoload,
+// extensions, skills, prompts, themes }. A LOCKED package configured in
+// object form still loads the same package, so verify judges the object's
+// `source` string exactly as the bare string — otherwise verify would report
+// a false "does not contain the pinned string" for a package pi loads fine.
+// Objects without a string .source (and every other non-string entry) are
+// ignored, same as non-strings today — verify never judges an entry it cannot
+// read a source from; the extra object fields (autoload/skills/...) are out
+// of scope. Missing file → [] (every per-package assertion then fails, which
+// is the honest verdict for a machine pi never ran on). A
+// present-but-unparseable file is pushed as a violation so the per-entry
+// failures have a visible root cause.
+// AIDEV-NOTE: the return value is ALWAYS plain strings — consumers
+// (verifyPackage's exact-match + fold checks) never see objects.
 function readSettingsPackages(dir, violations) {
 	let raw;
 	try {
@@ -297,7 +309,17 @@ function readSettingsPackages(dir, violations) {
 	try {
 		const parsed = JSON.parse(raw);
 		if (!Array.isArray(parsed.packages)) return [];
-		return parsed.packages.filter((entry) => typeof entry === "string");
+		const entries = [];
+		for (const entry of parsed.packages) {
+			if (typeof entry === "string") {
+				entries.push(entry);
+				continue;
+			}
+			if (entry !== null && typeof entry === "object" && typeof entry.source === "string") {
+				entries.push(entry.source);
+			}
+		}
+		return entries;
 	} catch {
 		violations.push(`settings.json at ${dir} is not valid JSON`);
 		return [];
