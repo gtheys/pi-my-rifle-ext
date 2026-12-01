@@ -20,7 +20,12 @@
   },
   "files": [
     "index.ts",
-    "README.md"
+    "README.md",
+    "doctor/types.ts",
+    "doctor/env.ts",
+    "doctor/checks.ts",
+    "doctor/engine.ts",
+    "doctor/render.ts"
   ],
   "pi": {
     "extensions": [
