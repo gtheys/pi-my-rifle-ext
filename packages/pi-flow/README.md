@@ -243,14 +243,18 @@ dead daemon is respawned by the next `/flow`.
 **Stale-code warning**: since PMR-7B8M the daemon records the git SHA of the
 checkout it was spawned from in `server.pid`. Sessions compare that SHA against
 the **main checkout's** HEAD — resolved from any worktree via `git worktree list
---porcelain` — and warn when the two differ (main moved on, or the daemon came
-from an unmerged branch) or when the pidfile carries no SHA at all (an older
-daemon): `kill <pid>`, the daemon is re-ensured at the next `/flow` start. A
-worktree's own commits never move main HEAD, so they never trigger this.
-The check is silent when the daemon was spawned from a different repository —
-the daemon is global and serves every repo's runs, so its recorded SHA says
-nothing about yours. Staleness only ever warns: a protocol-version mismatch
-remains the only condition that kills + respawns.
+--porcelain` — and flag a mismatch (main moved on, or the daemon came from an
+unmerged branch) or a pidfile with no SHA at all (an older daemon). Since
+PMR-5563 that verdict auto-restarts an **idle** daemon — killed and respawned
+with an info note, no manual step — at session start and at `/flow` start.
+A busy daemon (any live flow run on disk needs it) or a failed restart keeps
+the manual `kill <pid>` warning; after killing it yourself the daemon is
+re-ensured at the next `/flow` start. A worktree's own commits never move
+main HEAD, so they never trigger this. The check is silent when the daemon
+was spawned from a different repository — the daemon is global and serves
+every repo's runs, so its recorded SHA says nothing about yours. The
+protocol-version pin is unchanged and remains the other condition that kills
++ respawns.
 
 What it does: the daemon is the ONLY projection writer while alive — journal
 writers route journal-only through `server/writer.ts` (per-write liveness

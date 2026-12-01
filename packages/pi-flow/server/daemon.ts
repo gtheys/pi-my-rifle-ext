@@ -937,9 +937,9 @@ function main(): void {
   // unless it validates as 40-hex — and (rev 2) the ADVISORY gitRoot — the
   // spawning repo's main-worktree path, dropped unless it is a non-empty
   // absolute path. Later sessions compare both against their own repo before
-  // warning about a daemon running stale code; a daemon spawned from another
-  // repo is never judged (the daemon is global). Neither field influences this
-  // daemon's behavior.
+  // acting on staleness (PMR-5563: manual-kill warning when busy, auto-restart
+  // when idle); a daemon spawned from another repo is never judged (the
+  // daemon is global). Neither field influences this daemon's behavior.
   const pidPath = path.join(agentDir, 'pi-flow', PID_FILE_NAME)
   const gitSha = gitShaFromEnv(process.env)
   const gitRoot = gitRootFromEnv(process.env)
