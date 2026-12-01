@@ -162,7 +162,14 @@ else
   agents_summary="created symlink to $AGENTS_SOURCE"
 fi
 
-echo "==> 7/7 Bootstrap summary"
+echo "==> 7/8 Verifying the installation (doctor)"
+# AIDEV-NOTE: doctor is read-only. Drift rows are warn-only and never block
+# install; exit 1 (hard failures) aborts here, before the summary.
+if ! mise exec -- bun run doctor; then
+  die "doctor found problems (see the table above). Fix them and re-run ./install.sh."
+fi
+
+echo "==> 8/8 Bootstrap summary"
 cat <<EOF
 ┌────────────────────────────────────────────────────────────
 │ pi distro bootstrap complete
