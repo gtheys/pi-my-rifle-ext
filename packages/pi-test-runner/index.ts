@@ -31,6 +31,25 @@ import { Value } from '@sinclair/typebox/value'
 import { buildRunCommand, discoverTestScripts } from './discover.ts'
 import { startTestSubagent } from './subagent.ts'
 
+// AIDEV-NOTE: PMR-XQZM — pure subagent-child check, OR-pair convention
+// (pi-interactive-subagents index.ts:1155-1157): !!PI_SUBAGENT_SESSION ||
+// !!PI_SUBAGENT_ID, stamped exec-time on fresh spawns AND subagent_resume.
+// Gate on the OR-pair ONLY — resumed children lack PI_SUBAGENT_AGENT /
+// PI_DENY_TOOLS / PI_SUBAGENT_WORKTREE, and unstamped panes (manual open /
+// intercom handover) keep today's behavior. Set-but-empty counts as absent
+// (matches the !! semantics). Replicated per package on purpose: AGENTS.md
+// forbids cross-package runtime deps.
+export function isSubagentSession(
+  env: Record<string, string | undefined>,
+): boolean {
+  const session = env.PI_SUBAGENT_SESSION
+  if (typeof session === 'string' && session !== '') {
+    return true
+  }
+  const id = env.PI_SUBAGENT_ID
+  return typeof id === 'string' && id !== ''
+}
+
 // AIDEV-NOTE: TypeBox schema is the source of truth for config shape.
 // config.schema.json is generated/refreshed at startup when missing.
 const TestRunnerConfigSchema = Type.Object({
@@ -397,7 +416,18 @@ export default function (pi: ExtensionAPI) {
         selected = scripts.find((s) => s.key === params.script)
       }
 
-      if (!selected && scripts.length > 1 && ctx.hasUI) {
+      // AIDEV-NOTE: PMR-XQZM — subagent children never render the script
+      // picker: fall straight to the existing scripts[0] fallback (same
+      // outcome as the no-UI path), so a child's run_tests stays
+      // non-interactive. Gate key is the canonical OR-pair
+      // (PI_SUBAGENT_SESSION || PI_SUBAGENT_ID — see isSubagentSession);
+      // never the AGENT/DENY_TOOLS/WORKTREE stamps.
+      if (
+        !selected &&
+        scripts.length > 1 &&
+        ctx.hasUI &&
+        !isSubagentSession(process.env)
+      ) {
         const choices = scripts.map((s) => `${s.key}: ${s.command}`)
         const choice = await ctx.ui.select('Which test script to run?', choices)
         if (!choice) {
