@@ -5362,26 +5362,40 @@ describe('stall watchdog escalation wiring (PMR-YFRB phase 3)', () => {
         streamStallAfterMs: 60,
         quietStallAfterMs: 60,
       })
-      writeActivitySnapshot(dir, 'child-stall', Date.now())
+      // AIDEV-NOTE (PMR-SQTD): virtual clock. classifyTurnStall computes age
+      // purely as `now - lastActivityAtMs`, and lastActivityAtMs comes from
+      // the snapshot file's updatedAt (not the observation wall clock), so
+      // driving both sides from this mutable value makes ageMs 0 on EVERY
+      // tick by construction — including tick 1, where the PMR-6Q9Z lockstep
+      // still had to trust that the setup snapshot reached the first
+      // classification within 60ms of real time under parallel-suite load.
+      let now = Date.now()
+      writeActivitySnapshot(dir, 'child-stall', now)
       const running = fakeRunner(activityFile)
       // AIDEV-NOTE (PMR-6Q9Z): was a setInterval(10ms) writer racing the 60ms
       // stall threshold — under parallel suite load the interval slips past
-      // 60ms and the poll escalates a false stall. Write the fresh snapshot
-      // from isAlive instead: the poll runs liveness right before the stall
-      // check within the SAME tick (POLL_CHECK_ORDER), so the observed
-      // activity always advances in lockstep with the poll, no wall-clock
-      // race.
+      // 60ms and the poll escalates a false stall. First fix (PMR-6Q9Z) wrote
+      // the fresh snapshot from isAlive instead: the poll runs liveness right
+      // before the stall check within the SAME tick (POLL_CHECK_ORDER), so
+      // the observed activity advances in lockstep with the poll. PMR-SQTD
+      // completes the fix by injecting this virtual clock into makeCheckStall:
+      // isAlive advances `now` by 10ms BEFORE rewriting the snapshot, so the
+      // classified age stays 0 < 60 deterministically — no wall-clock race
+      // left for the setup snapshot or any later tick.
       await assert.rejects(
         pollForExit('w1:p1', AbortSignal.timeout(500), {
           interval: 5,
           sessionFile: join(dir, 's.jsonl'),
           isAlive: () => {
+            now += 10
             try {
-              writeActivitySnapshot(dir, 'child-stall', Date.now())
+              writeActivitySnapshot(dir, 'child-stall', now)
             } catch {}
             return true
           },
-          checkStall: subagentsModule.makeCheckStall(running),
+          checkStall: subagentsModule.makeCheckStall(running, {
+            now: () => now,
+          }),
         } as any),
         /Aborted/,
       )
