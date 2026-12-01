@@ -1,0 +1,60 @@
+import {
+  checkAgentsSymlink,
+  checkBinaries,
+  checkBun,
+  checkLockVerify,
+  checkPi,
+  checkRepoRegistration,
+} from './checks.ts'
+import type { Check, CheckResult, DoctorEnv, DoctorReport } from './types.ts'
+
+// AIDEV-NOTE: the registry is the doctor's only extension point — new checks
+// (phase 4: checkConfigs, checkDrift) are appended here and nowhere else;
+// runDoctor and renderTable stay generic over whatever the registry holds.
+export const CHECKS: Check[] = [
+  checkPi,
+  checkBun,
+  checkRepoRegistration,
+  checkAgentsSymlink,
+  checkLockVerify,
+  checkBinaries,
+]
+
+// AIDEV-NOTE: flat-maps every registered check's rows in registry order, so
+// row order is fully deterministic (engine.test.ts pins the sequence). The
+// exit-code contract (plan.md Failing Path, consumed by install.sh): exit 1
+// iff any hard failure — warns never affect the exit code. Counts are per
+// ROW, not per check, since one check may expand into several rows
+// (e.g. lock-verify emits one fail row per pi-lock violation).
+export function runDoctor(env: DoctorEnv): DoctorReport {
+  const results: CheckResult[] = CHECKS.flatMap((check) => check(env))
+
+  let passed = 0
+  let warnings = 0
+  let failures = 0
+  for (const result of results) {
+    if (result.status === 'pass') {
+      passed += 1
+    } else if (result.status === 'warn') {
+      warnings += 1
+    } else {
+      failures += 1
+    }
+  }
+
+  // exitCode = failures > 0 ? 1 : 0 — spelled out as if/else (no ternaries
+  // per repo convention).
+  let exitCode = 0
+  if (failures > 0) {
+    exitCode = 1
+  }
+
+  return {
+    repoRoot: env.repoRoot,
+    results,
+    passed,
+    warnings,
+    failures,
+    exitCode,
+  }
+}

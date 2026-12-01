@@ -11,7 +11,7 @@ import {
   checkRepoRegistration,
   readRifleLock,
 } from './checks.ts'
-import type { DoctorEnv, SpawnResult } from './types.ts'
+import type { DoctorEnv, Spawn, SpawnResult } from './types.ts'
 
 const lockJson = (pi: string, bun: string) =>
   `{"toolchain":{"pi":"${pi}","bun":"${bun}"}}`
@@ -52,7 +52,7 @@ function spawnReturning(results: Record<string, SpawnResult>) {
 async function withEnv(
   options: {
     files?: Record<string, string>
-    spawn?: (file: string) => SpawnResult
+    spawn?: Spawn
     pathDirs?: string[]
   },
   run: (env: DoctorEnv) => void,
