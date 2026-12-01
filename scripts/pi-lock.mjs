@@ -268,11 +268,23 @@ function specsMode(lock) {
 // verify mode (PMR-6SB7 subtask 2.2)
 // ---------------------------------------------------------------------------
 
-// AIDEV-NOTE: mirrors pi 1.7.0 getAgentDir (dist/config.js:517-530): read
-// PI_CODING_AGENT_DIR and expand a leading tilde, else ~/.pi/agent. Called per
-// use, never cached at module load — pi's own getAgentDir doc comment warns
-// that caching it silently keeps a stale dir when --agent-dir sets the env
-// var mid-boot.
+// AIDEV-NOTE: PMR-WKBW — mirrors pi 1.7.0 getAgentDir (dist/config.js:517-523):
+// read PI_CODING_AGENT_DIR, expand a leading tilde, else ~/.pi/agent. pi DOES
+// expand the tilde even though expandTildePath (dist/config.js:497-499) looks
+// like a no-op: it is `return normalizePath(path)` with NO options, and
+// normalizePath (dist/utils/paths.js:100) defaults expandTilde to true
+// (`options.expandTilde ?? true`) — `~` → homedir(), `~/x` →
+// join(homedir(), "x"). Runtime-verified against the installed 1.7.0
+// (PI_CODING_AGENT_DIR='~/fake-agent-dir' → <homedir>/fake-agent-dir); do NOT
+// "simplify" this into returning the env value as-is — verify would then judge
+// a literal '~/...' directory pi never reads. The empty-string check mirrors
+// pi's truthy `if (envDir)`. Unset/empty env falls back to
+// join(homedir(), ".pi", "agent") (getHomeAgentDir, dist/config.js:529-531;
+// CONFIG_DIR_NAME defaults to ".pi"). Deliberate non-mirrors (out of scope for
+// this POSIX-targeted script): pi's normalizePath also expands `~\` on win32
+// and rewrites `file://` URLs. Called per use, never cached at module load —
+// pi's getAgentDir doc comment warns that caching it silently keeps a stale
+// dir when --agent-dir sets the env var mid-boot.
 function agentDir() {
 	const envDir = process.env.PI_CODING_AGENT_DIR;
 	if (envDir !== undefined && envDir !== "") {
