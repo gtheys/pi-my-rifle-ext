@@ -794,7 +794,7 @@ export function watchdogThresholdsFromConfig(
  */
 export function makeCheckStall(
   running: RunningSubagent,
-  options?: { skipObserve?: boolean },
+  options?: { skipObserve?: boolean; now?: () => number },
 ): () => PollResult | null {
   // AIDEV-NOTE (PMR-617R): self-contained observation for standalone/test
   // callers. Production wiring (watchSubagent) passes skipObserve — pollForExit
@@ -802,6 +802,12 @@ export function makeCheckStall(
   // state is already fresh and a second observe would read the activity file
   // twice per child per second for nothing.
   const skipObserve = options?.skipObserve === true
+  // AIDEV-NOTE (PMR-SQTD): injectable clock seam for deterministic stall
+  // tests. Defaults to Date.now(), so omitted → production behavior is
+  // byte-identical. Tests drive a mutable virtual clock here to remove the
+  // tick-1 wall-clock race between a setup activity snapshot and the first
+  // classifyTurnStall call (see test (c) in test/test.ts).
+  const now = options?.now ?? (() => Date.now())
   return () => {
     if (running.interactive || running.cli === 'claude') return null
     if (!skipObserve) {
@@ -809,7 +815,7 @@ export function makeCheckStall(
     }
     const verdict = classifyTurnStall(
       running.statusState,
-      Date.now(),
+      now(),
       getWatchdogThresholds(),
     )
     if (!verdict.stalled) return null
