@@ -3,6 +3,10 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import { existsSync, lstatSync, readlinkSync, rmSync, symlinkSync } from 'fs'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
+import { runDoctor } from './doctor/engine.ts'
+import { defaultEnv } from './doctor/env.ts'
+import { renderTable } from './doctor/render.ts'
+import type { DoctorEnv, DoctorReport } from './doctor/types.ts'
 
 // AIDEV-NOTE: Symlinks agents/AGENTS.md → ~/.pi/agent/AGENTS.md on startup.
 // Silent once correctly linked. Repairs a dangling symlink; warns only if a
@@ -56,5 +60,61 @@ export default function (pi: ExtensionAPI) {
     } catch (e) {
       ctx.ui.notify(`Failed to install AGENTS.md: ${e}`, 'error')
     }
+  })
+
+  registerDoctorCommand(pi)
+}
+
+// Seams for the /doctor handler — tests inject fixture DoctorEnvs here
+// (index.test.ts); doctorCommandDeps is the real wiring.
+export interface DoctorCommandDeps {
+  defaultEnv: (options: { runDrift: boolean }) => DoctorEnv
+  runDoctor: (env: DoctorEnv) => DoctorReport
+  renderTable: (report: DoctorReport) => string
+}
+
+// AIDEV-NOTE: deliberately the same runDoctor/renderTable the CLI entry
+// consumes (doctor/cli.ts), so /doctor and `bun run doctor` can never drift;
+// the command adds only the output sink (ctx.ui.notify) and the notify level —
+// never an exit code.
+export const doctorCommandDeps: DoctorCommandDeps = {
+  defaultEnv,
+  runDoctor,
+  renderTable,
+}
+
+export function registerDoctorCommand(
+  pi: ExtensionAPI,
+  deps: DoctorCommandDeps = doctorCommandDeps,
+): void {
+  pi.registerCommand('doctor', {
+    description:
+      'Validate the rifle distro installation (toolchain, lock, registration, symlink, configs, drift)',
+    handler: async (_args, ctx) => {
+      // AIDEV-NOTE: repo-root discovery is import.meta.url-anchored inside
+      // defaultEnv (scout gotcha 6) — ctx.cwd is never read, so /doctor works
+      // from any launch directory. This command NEVER exits the process
+      // (unlike doctor/cli.ts): results surface solely via ctx.ui.notify,
+      // with the level carrying the worst row status (error > warning > info).
+      try {
+        const report = deps.runDoctor(deps.defaultEnv({ runDrift: true }))
+        const table = deps.renderTable(report)
+        let level: 'info' | 'warning' | 'error' = 'info'
+        if (report.failures > 0) {
+          level = 'error'
+        } else if (report.warnings > 0) {
+          level = 'warning'
+        }
+        ctx.ui.notify(table, level)
+      } catch (e) {
+        let message: string
+        if (e instanceof Error) {
+          message = e.message
+        } else {
+          message = String(e)
+        }
+        ctx.ui.notify(`doctor: ${message}`, 'error')
+      }
+    },
   })
 }
