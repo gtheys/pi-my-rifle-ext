@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type {
@@ -7,7 +15,12 @@ import type {
   ExtensionToolContext,
   ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
-import { loadConfig, readConfigFile } from './config.ts'
+import {
+  DEFAULT_ASK_USER_QUESTION_CONFIG,
+  loadConfig,
+  readConfigFile,
+  scaffoldGlobalConfig,
+} from './config.ts'
 import askUserQuestion, {
   type AskAnswer,
   BASE_PROMPT_GUIDELINES,
@@ -516,5 +529,147 @@ describe('config-driven prompt guidelines (PMR-0MGS)', () => {
     const tool = captureAskTool()
     expect(BASE_PROMPT_GUIDELINES).toHaveLength(7)
     expect(tool.promptGuidelines).toEqual([...BASE_PROMPT_GUIDELINES])
+  })
+})
+
+// AIDEV-NOTE (PMR-0MGS): scaffold contract — best-effort default write into
+// the global agent dir, never overwriting existing files, schema kept as a
+// machine mirror of the bundled config.schema.json, failures swallowed.
+// Each test isolates PI_CODING_AGENT_DIR to its own temp root.
+describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
+  function withAgentDir<T>(agentRoot: string, fn: () => T): T {
+    const previous = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_DIR = agentRoot
+    try {
+      return fn()
+    } finally {
+      if (previous === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previous
+      }
+    }
+  }
+
+  function bundledSchemaContent(): string {
+    return readFileSync(
+      new URL('./config.schema.json', import.meta.url),
+      'utf8',
+    )
+  }
+
+  it('creates the default config and schema when the global dir is missing', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
+    try {
+      withAgentDir(agentRoot, () => {
+        scaffoldGlobalConfig()
+        const configFile = path.join(
+          agentRoot,
+          'pi-ask-user-question',
+          'config.json',
+        )
+        expect(readFileSync(configFile, 'utf8')).toBe(
+          '{\n  "$schema": "config.schema.json",\n  "styleRules": []\n}\n',
+        )
+        const schemaFile = path.join(
+          agentRoot,
+          'pi-ask-user-question',
+          'config.schema.json',
+        )
+        expect(readFileSync(schemaFile, 'utf8')).toBe(bundledSchemaContent())
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('never overwrites an existing valid config', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
+    try {
+      withAgentDir(agentRoot, () => {
+        const dir = path.join(agentRoot, 'pi-ask-user-question')
+        mkdirSync(dir, { recursive: true })
+        const configFile = path.join(dir, 'config.json')
+        const custom = '{"styleRules":["keep me"]}'
+        writeFileSync(configFile, custom, 'utf8')
+        scaffoldGlobalConfig()
+        expect(readFileSync(configFile, 'utf8')).toBe(custom)
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves a malformed config untouched and loadConfig still throws naming the file', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
+    try {
+      withAgentDir(agentRoot, () => {
+        const dir = path.join(agentRoot, 'pi-ask-user-question')
+        mkdirSync(dir, { recursive: true })
+        const configFile = path.join(dir, 'config.json')
+        const broken = '{ not json'
+        writeFileSync(configFile, broken, 'utf8')
+        scaffoldGlobalConfig()
+        expect(readFileSync(configFile, 'utf8')).toBe(broken)
+        expect(() => loadConfig(agentRoot)).toThrow(/not valid JSON/)
+        expect(() => loadConfig(agentRoot)).toThrow(configFile)
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('refreshes a stale global schema from the bundled one', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
+    try {
+      withAgentDir(agentRoot, () => {
+        const dir = path.join(agentRoot, 'pi-ask-user-question')
+        mkdirSync(dir, { recursive: true })
+        const schemaFile = path.join(dir, 'config.schema.json')
+        writeFileSync(schemaFile, '{"stale": true}', 'utf8')
+        scaffoldGlobalConfig()
+        expect(readFileSync(schemaFile, 'utf8')).toBe(bundledSchemaContent())
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('a scaffold failure does not throw and the factory still registers neutrally', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
+    const dir = path.join(agentRoot, 'pi-ask-user-question')
+    mkdirSync(dir, { recursive: true })
+    chmodSync(dir, 0o555)
+    try {
+      withAgentDir(agentRoot, () => {
+        expect(() => scaffoldGlobalConfig()).not.toThrow()
+        expect(existsSync(path.join(dir, 'config.json'))).toBe(false)
+        const tool = captureAskTool()
+        expect(tool.promptGuidelines).toEqual([...BASE_PROMPT_GUIDELINES])
+      })
+    } finally {
+      chmodSync(dir, 0o755)
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('the factory scaffolds the default config on first registration', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
+    try {
+      withAgentDir(agentRoot, () => {
+        const configFile = path.join(
+          agentRoot,
+          'pi-ask-user-question',
+          'config.json',
+        )
+        expect(existsSync(configFile)).toBe(false)
+        captureAskTool()
+        expect(readFileSync(configFile, 'utf8')).toBe(
+          `${JSON.stringify(DEFAULT_ASK_USER_QUESTION_CONFIG, null, 2)}\n`,
+        )
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
   })
 })

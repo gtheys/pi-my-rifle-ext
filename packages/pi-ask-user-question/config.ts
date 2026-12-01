@@ -6,8 +6,17 @@
 // rules silently. Reads are synchronous by design: loadConfig runs ONCE in
 // the extension factory before pi.registerTool, and promptGuidelines must be
 // final by the time registerTool returns (the factory stays sync so the
-// existing test harness can call it without awaiting). Nothing is scaffolded
-// and nothing is ever overwritten — a missing file is just an empty config.
+// existing test harness can call it without awaiting).
+// Scaffold: the factory calls scaffoldGlobalConfig() once before loadConfig.
+// A missing global config.json is created with the default content
+// (DEFAULT_ASK_USER_QUESTION_CONFIG, pretty-printed, trailing newline); an
+// EXISTING config file — valid or malformed — is never overwritten, so the
+// strict parse contract still applies to it byte-for-byte. The schema copy
+// in the global dir is a machine mirror, not user config: created when
+// missing, refreshed from the bundled config.schema.json whenever its
+// content differs. Scaffold is best-effort convenience: any failure
+// (permissions, odd fs state) is swallowed so the extension still loads;
+// the parse contract stays strict regardless.
 // Global path: getAgentDir()/pi-ask-user-question/config.json.
 // Project override: <cwd>/CONFIG_DIR_NAME/pi-ask-user-question/config.json.
 // Its styleRules REPLACE the global list when present (even as an empty
@@ -15,7 +24,7 @@
 // A "$schema" key is tolerated: the schema has no additionalProperties
 // guard, mirroring pi-desktop-notify.
 
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent'
 import { type Static, Type } from '@sinclair/typebox'
@@ -41,6 +50,50 @@ export type AskUserQuestionConfig = Static<typeof AskUserQuestionConfigSchema>
 /** Normalized config: loadConfig/mergeConfig always resolve styleRules to an array. */
 export interface ResolvedAskUserQuestionConfig {
   styleRules: string[]
+}
+
+/** Exact content scaffolded into a missing global config.json. */
+export const DEFAULT_ASK_USER_QUESTION_CONFIG = {
+  $schema: 'config.schema.json',
+  styleRules: [] as string[],
+}
+
+/**
+ * Best-effort scaffold of the global config dir, called once by the
+ * extension factory before loadConfig. Existing config files are never
+ * touched; failures are swallowed (see header AIDEV-NOTE).
+ */
+export function scaffoldGlobalConfig(): void {
+  try {
+    const dir = path.join(getAgentDir(), 'pi-ask-user-question')
+    const configFile = path.join(dir, 'config.json')
+    if (!existsSync(configFile)) {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(
+        configFile,
+        `${JSON.stringify(DEFAULT_ASK_USER_QUESTION_CONFIG, null, 2)}\n`,
+        'utf8',
+      )
+    }
+    const bundledSchema = readFileSync(
+      new URL('./config.schema.json', import.meta.url),
+      'utf8',
+    )
+    const schemaFile = path.join(dir, 'config.schema.json')
+    let schemaUpToDate = false
+    try {
+      schemaUpToDate = readFileSync(schemaFile, 'utf8') === bundledSchema
+    } catch {
+      schemaUpToDate = false
+    }
+    if (!schemaUpToDate) {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(schemaFile, bundledSchema, 'utf8')
+    }
+  } catch {
+    // AIDEV-NOTE: scaffold is convenience only — never block extension load
+    // on it. The strict parse contract lives in readConfigFile/loadConfig.
+  }
 }
 
 export function readConfigFile(file: string): AskUserQuestionConfig {
