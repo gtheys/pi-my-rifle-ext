@@ -133,12 +133,16 @@ route check:
   branch the main checkout has checked out (fresh git probe). Unmerged →
   refusal with landing recovery; probe failure → fail-closed refusal.
 - **Work and personal-yolo runs**: a `gh-pr-create` effect journaled by
-  `flow_land route=pr` (missing vs unreadable journal are distinct,
+  `flow_land <ref>` (missing vs unreadable journal are distinct,
   fail-closed refusals).
-- **Mode provenance** is the run journal (`readRunMode` + `isYoloRun`,
-  fail-closed). An unreadable mode refuses close-out; at `flow_land` an
-  unverifiable mode keeps only the conservative `merge-main` route
-  (human-gated, never pushes).
+- **Mode provenance** is per-seam (PMR-Y8AD) and describes only what each
+  seam READS — `checkCloseout`'s mode/yolo inputs no longer dispatch.
+  The `flow_phase_complete` tool reads the run journal (`readRunMode` +
+  `isYoloRun`, fail-closed): an unreadable mode refuses close-out. The
+  settle gate reads in-memory loop state (`runState.promptInput`); the
+  `/flow` terminal re-entry reads the handler-resolved `resolveMode`.
+  `flow_land` reads no mode at all — the route parameter and the
+  `merge-main` leg are gone (PMR-V31Z: PR delivery is the only story).
 - **Terminal re-entry**: `/flow <ref>` with all labels present re-verifies
   the same evidence before the terminal treatment. Ordinary-personal
   unmerged → the run re-enters validate as a landing continuation; a

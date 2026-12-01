@@ -126,14 +126,20 @@ fail-safe default).
 | work | journaled `gh-pr-create` effect for ref | same journal evidence |
 | work yolo | n/a — start refused | n/a |
 
-Mode provenance everywhere is the run journal, never in-memory loop state:
-`readRunMode` (last `run-start` wins, fail-closed `null`) + the fail-closed
-`isYoloRun`. At the completion tool an unreadable mode refuses ("cannot
-determine the run mode for close-out verification") and journals no receipt;
-at `flow_land` an unverifiable mode keeps only merge-main (fail-safe, never
-pushes). Close-out evidence is ancestry/PR-effect only — never review
-freshness (PMR-5NZB: a sanctioned rebase with its lineage receipt still
-closes out without a new review).
+Mode provenance is per-seam (PMR-Y8AD) and describes only what each seam
+READS — `checkCloseout`'s mode/yolo inputs no longer dispatch anything
+(every mode verifies the journaled `gh-pr-create` effect). The completion
+tool (`flow_phase_complete`) reads the run journal: `readRunMode` (last
+`run-start` wins, fail-closed `null`) + fail-closed `isYoloRun`; an
+unreadable mode refuses ("cannot determine the run mode for close-out
+verification") and journals no receipt. The settle gate reads in-memory
+loop state (`runState.promptInput` mode/yolo). The `/flow` terminal
+re-entry reads the handler-resolved `resolveMode` + fail-closed
+`isYoloRun` (journal). `flow_land` reads no mode at all: the route
+parameter and the merge-main leg are gone (PMR-V31Z — PR delivery is the
+only story). Close-out evidence is the journaled PR effect only — never
+review freshness (PMR-5NZB: a sanctioned rebase with its lineage receipt
+still closes out without a new review).
 
 ---
 
