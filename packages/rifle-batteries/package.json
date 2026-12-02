@@ -27,6 +27,8 @@
   "files": [
     "README.md",
     "herdr-title/index.ts",
+    "shared/migrate.ts",
+    "shared/config-loader.ts",
     "bootstrap/index.ts",
     "bootstrap/doctor/types.ts",
     "bootstrap/doctor/env.ts",
