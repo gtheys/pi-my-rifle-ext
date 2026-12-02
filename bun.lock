@@ -49,14 +49,6 @@
         "@earendil-works/pi-coding-agent": "*",
       },
     },
-    "packages/pi-bootstrap": {
-      "name": "@gtheys/pi-bootstrap",
-      "version": "0.1.1",
-      "peerDependencies": {
-        "@earendil-works/pi-coding-agent": "*",
-        "typebox": "*",
-      },
-    },
     "packages/pi-desktop-notify": {
       "name": "@gtheys/pi-desktop-notify",
       "version": "0.1.1",
@@ -180,6 +172,7 @@
       "version": "0.1.0",
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
+        "typebox": "*",
       },
     },
   },
@@ -303,8 +296,6 @@
     "@gtheys/pi-ask-user-question": ["@gtheys/pi-ask-user-question@workspace:packages/pi-ask-user-question"],
 
     "@gtheys/pi-aven-context": ["@gtheys/pi-aven-context@workspace:packages/pi-aven-context"],
-
-    "@gtheys/pi-bootstrap": ["@gtheys/pi-bootstrap@workspace:packages/pi-bootstrap"],
 
     "@gtheys/pi-desktop-notify": ["@gtheys/pi-desktop-notify@workspace:packages/pi-desktop-notify"],
 

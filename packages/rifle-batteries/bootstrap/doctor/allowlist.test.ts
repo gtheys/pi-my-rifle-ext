@@ -17,19 +17,23 @@ import { fileURLToPath } from 'node:url'
 import {
   checkImportReachability,
   entryPoints,
-} from '../../../scripts/lib/package-reachability.mjs'
+} from '../../../../scripts/lib/package-reachability.mjs'
 
-const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const pkgRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+)
 
-// Literal filenames from plan 1.6 — `doctor/cli.ts` joins when it exists (2.1);
-// doctor tests are dev-only and never listed.
+// Literal filenames from plan 1.6 — `bootstrap/doctor/cli.ts` joins when it
+// exists (2.1); doctor tests are dev-only and never listed.
 const REQUIRED_DOCTOR_MODULES = [
-  'doctor/types.ts',
-  'doctor/env.ts',
-  'doctor/checks.ts',
-  'doctor/engine.ts',
-  'doctor/render.ts',
-  'doctor/cli.ts',
+  'bootstrap/doctor/types.ts',
+  'bootstrap/doctor/env.ts',
+  'bootstrap/doctor/checks.ts',
+  'bootstrap/doctor/engine.ts',
+  'bootstrap/doctor/render.ts',
+  'bootstrap/doctor/cli.ts',
 ]
 
 interface FixturePkg {
@@ -37,7 +41,7 @@ interface FixturePkg {
   pi: { extensions: string[] }
 }
 
-/** Fixture tree shaped like pi-bootstrap: index.ts imports ./doctor/engine.ts. */
+/** Fixture tree shaped like the bootstrap extension: index.ts imports ./doctor/engine.ts. */
 async function writeFixture(
   files: string[],
 ): Promise<{ pkgDir: string; pkg: FixturePkg }> {
@@ -84,20 +88,33 @@ test('files allowlist gate: unlisted reachable doctor module is reported (fixtur
   }
 })
 
-test('files allowlist gate: every reachable pi-bootstrap module is in the files allowlist (real tree)', async () => {
+test('files allowlist gate: every reachable rifle-batteries module is in the files allowlist (real tree)', async () => {
   const pkg = await readRealPkg()
   // Guard the guard — checkImportReachability's BFS starts from
   // entryPoints(pkg); if pi.extensions/exports ever drift to empty the walker
   // visits nothing and this gate would pass without enforcing `files`.
   assert.ok(
     entryPoints(pkg).length > 0,
-    'pi-bootstrap package.json yields zero entrypoints (pi.extensions/exports empty or unrecognized) — checkImportReachability would walk nothing and pass without enforcing the files allowlist',
+    'rifle-batteries package.json yields zero entrypoints (pi.extensions/exports empty or unrecognized) — checkImportReachability would walk nothing and pass without enforcing the files allowlist',
   )
   const findings = checkImportReachability(pkgRoot, pkg.files ?? [], pkg)
+  // PMR-FTAR tolerance, same seam as manifest.test.ts — exports targets
+  // declared ahead of their absorb (desktop-notify/notify.ts lands in 5.2)
+  // surface as "(from (entry)) does not exist" findings. Tolerate exactly
+  // those: the target is not yet in `files` (the manifest gate asserts its
+  // existence the moment the absorb lists it) and the finding names the entry
+  // itself, not a broken relative import from a real module — those still fail.
+  const pendingAbsorbs = findings.filter((f) => {
+    if (!f.includes('(from (entry))') || !f.includes('does not exist')) {
+      return false
+    }
+    const listed = (pkg.files ?? []).some((entry) => f.includes(`"${entry}"`))
+    return !listed
+  })
   assert.deepEqual(
-    findings,
+    findings.filter((f) => !pendingAbsorbs.includes(f)),
     [],
-    `reachable module(s) missing from the files allowlist — add them to packages/pi-bootstrap/package.json "files": ${findings.join('; ')}`,
+    `reachable module(s) missing from the files allowlist — add them to packages/rifle-batteries/package.json "files": ${findings.join('; ')}`,
   )
 })
 
@@ -109,6 +126,6 @@ test('files allowlist gate: every doctor module is explicitly listed in files (r
   assert.deepEqual(
     missing,
     [],
-    `doctor module(s) missing from the files allowlist — add them to packages/pi-bootstrap/package.json "files": ${missing.join(', ')}`,
+    `doctor module(s) missing from the files allowlist — add them to packages/rifle-batteries/package.json "files": ${missing.join(', ')}`,
   )
 })

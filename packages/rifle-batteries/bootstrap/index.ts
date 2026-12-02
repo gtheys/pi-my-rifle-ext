@@ -1,10 +1,10 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import { existsSync, lstatSync, readlinkSync, rmSync, symlinkSync } from 'fs'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { runDoctor } from './doctor/engine.ts'
-import { defaultEnv } from './doctor/env.ts'
+import { defaultEnv, resolveRepoRoot } from './doctor/env.ts'
 import { renderTable } from './doctor/render.ts'
 import type { DoctorEnv, DoctorReport } from './doctor/types.ts'
 
@@ -15,46 +15,54 @@ export default function (pi: ExtensionAPI) {
   pi.on('session_start', async (event, ctx) => {
     if (event.reason !== 'startup') return
 
-    const source = fileURLToPath(
-      new URL('../../agents/AGENTS.md', import.meta.url),
-    )
-    const target = join(getAgentDir(), 'AGENTS.md')
-
-    // Classify whatever currently sits at the target.
-    let isSymlink = false
-    let isFile = false
+    // AIDEV-NOTE: PMR-8YDK — AGENTS.md source is resolved via the doctor's
+    // rifle.lock.json walk-up (resolveRepoRoot), NOT a relative URL: the old
+    // '../../agents/AGENTS.md' hard-coded the package depth and broke the moment
+    // bootstrap moved into rifle-batteries. Source resolution sits inside the
+    // existing try/catch so an npm-standalone install (no rifle.lock.json above)
+    // degrades to the same caught warning as before.
     try {
-      const st = lstatSync(target)
-      isSymlink = st.isSymbolicLink()
-      isFile = !isSymlink
-    } catch {
-      // target absent
-    }
+      const source = join(
+        resolveRepoRoot(dirname(fileURLToPath(import.meta.url))),
+        'agents',
+        'AGENTS.md',
+      )
+      const target = join(getAgentDir(), 'AGENTS.md')
 
-    if (isSymlink) {
-      const pointsTo = readlinkSync(target)
-      // Already linked to our source → done, stay silent (idempotent).
-      if (pointsTo === source) return
-      // Valid symlink pointing elsewhere → respect the user's own link.
-      if (existsSync(target)) {
+      // Classify whatever currently sits at the target.
+      let isSymlink = false
+      let isFile = false
+      try {
+        const st = lstatSync(target)
+        isSymlink = st.isSymbolicLink()
+        isFile = !isSymlink
+      } catch {
+        // target absent
+      }
+
+      if (isSymlink) {
+        const pointsTo = readlinkSync(target)
+        // Already linked to our source → done, stay silent (idempotent).
+        if (pointsTo === source) return
+        // Valid symlink pointing elsewhere → respect the user's own link.
+        if (existsSync(target)) {
+          ctx.ui.notify(
+            `AGENTS.md at ${target} → ${pointsTo} — leaving existing link. Remove it manually to let this package manage it.`,
+            'warning',
+          )
+          return
+        }
+        // Dangling symlink → drop it so we can recreate it correctly below.
+        rmSync(target)
+      } else if (isFile) {
+        // A real file occupies the target — don't clobber it.
         ctx.ui.notify(
-          `AGENTS.md at ${target} → ${pointsTo} — leaving existing link. Remove it manually to let this package manage it.`,
+          `AGENTS.md already exists at ${target} — skipping install. Remove it manually to let this package manage it.`,
           'warning',
         )
         return
       }
-      // Dangling symlink → drop it so we can recreate it correctly below.
-      rmSync(target)
-    } else if (isFile) {
-      // A real file occupies the target — don't clobber it.
-      ctx.ui.notify(
-        `AGENTS.md already exists at ${target} — skipping install. Remove it manually to let this package manage it.`,
-        'warning',
-      )
-      return
-    }
 
-    try {
       symlinkSync(source, target)
       ctx.ui.notify(`AGENTS.md installed: ${target} → ${source}`, 'info')
     } catch (e) {

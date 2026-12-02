@@ -26,14 +26,23 @@
   },
   "files": [
     "README.md",
-    "herdr-title/index.ts"
+    "herdr-title/index.ts",
+    "bootstrap/index.ts",
+    "bootstrap/doctor/types.ts",
+    "bootstrap/doctor/env.ts",
+    "bootstrap/doctor/checks.ts",
+    "bootstrap/doctor/engine.ts",
+    "bootstrap/doctor/render.ts",
+    "bootstrap/doctor/cli.ts"
   ],
   "pi": {
     "extensions": [
+      "./bootstrap/index.ts",
       "./herdr-title/index.ts"
     ]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
   }
 }
