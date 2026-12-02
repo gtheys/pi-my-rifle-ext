@@ -1,0 +1,36 @@
+{
+  "name": "@gtheys/rifle-batteries",
+  "version": "0.1.0",
+  "description": "Rifle distro batteries — bootstrap, ask-user-question, prompt-snippets, tool-pills, desktop-notify, sudo, and herdr-title extensions in one package",
+  "type": "module",
+  "scripts": {
+    "test": "bun test"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gtheys/pi-my-rifle-ext.git",
+    "directory": "packages/rifle-batteries"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    "./notify": {
+      "types": "./desktop-notify/notify.ts",
+      "default": "./desktop-notify/notify.ts"
+    }
+  },
+  "files": [
+    "README.md"
+  ],
+  "pi": {
+    "extensions": []
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
