@@ -1,6 +1,6 @@
 {
   "name": "@gtheys/pi-pr-digest",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pi extension — digest of your outstanding GitHub PRs in an org: human comment/review status and reviewer-request table data",
   "type": "module",
   "scripts": {

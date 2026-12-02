@@ -1,6 +1,6 @@
 {
   "name": "@gtheys/pi-flow",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pi extension — PIV flow orchestrator (phase commands, gate tools, review/sonarqube/pr-quality, work-mode detection, run-state journal)",
   "type": "module",
   "keywords": [
