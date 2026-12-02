@@ -33,16 +33,20 @@
     "bootstrap/doctor/checks.ts",
     "bootstrap/doctor/engine.ts",
     "bootstrap/doctor/render.ts",
-    "bootstrap/doctor/cli.ts"
+    "bootstrap/doctor/cli.ts",
+    "prompt-snippets/index.ts",
+    "prompt-snippets/snippets/"
   ],
   "pi": {
     "extensions": [
       "./bootstrap/index.ts",
+      "./prompt-snippets/index.ts",
       "./herdr-title/index.ts"
     ]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   }
 }
