@@ -51,10 +51,13 @@ export function changedDirsFromDiff(
 
 // AIDEV-NOTE: transitive closure by fixpoint iteration — if A changes, B
 // (depends on A) joins, then C (depends on B) joins on the next sweep because
-// B's lockstep bump rewrites the pinned version spec C packs too. Only
-// publishable dirs can join; private packages are skipped even when they
-// depend on a changed package (they never ship). optionalDependencies count:
-// their pinned specs ship in the packed tarball as well.
+// applyBump (versions.ts) rewrites version fields AND pinned @gtheys/* specs
+// in one lockstep bump: B's new tarball pins A at the shipped version and C
+// packs that same pinned spec. Only publishable dirs can join; private
+// packages are skipped even when they depend on a changed package (they never
+// ship). optionalDependencies count: their pinned specs ship in the packed
+// tarball as well. Dependency-first publish order is still required — a
+// dependent's pin must exist on npm before the dependent installs.
 export function withDependencyClosure(
   changedDirs: readonly string[],
   depsByDir: ReadonlyMap<string, readonly string[]>,

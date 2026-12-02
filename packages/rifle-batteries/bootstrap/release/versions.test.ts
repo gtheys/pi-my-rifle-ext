@@ -88,6 +88,52 @@ async function withFixtureRepo(run: (root: string) => void): Promise<void> {
   }
 }
 
+// AIDEV-NOTE: pinned-deps fixture — mirrors the real repo's lockstep shape
+// where publishable manifests pin @gtheys/* dependencies/optionalDependencies
+// at the exact distro version (external ranges ride along as the untouched
+// control). Kept separate from makeFixtureRepo so the original suite's
+// assertions stay byte-for-byte unchanged.
+async function makePinnedFixtureRepo(): Promise<string> {
+  const root = await mkdtemp(path.join(tmpdir(), 'rifle-release-versions-'))
+  writeFileSync(
+    path.join(root, 'package.json'),
+    `${JSON.stringify(
+      { name: 'fixture-root', version: '0.1.0', private: true, type: 'module' },
+      null,
+      2,
+    )}\n`,
+  )
+  mkdirSync(path.join(root, 'packages', 'gamma'), { recursive: true })
+  writeFileSync(
+    path.join(root, 'packages', 'gamma', 'package.json'),
+    `${JSON.stringify(
+      {
+        name: '@fixture/gamma',
+        version: '0.1.0',
+        dependencies: {
+          '@gtheys/alpha': '0.1.0',
+          'external-pkg': '^2.0.0',
+        },
+        optionalDependencies: { '@gtheys/beta': '0.1.0' },
+      },
+      null,
+      2,
+    )}\n`,
+  )
+  return root
+}
+
+async function withPinnedFixtureRepo(
+  run: (root: string) => void,
+): Promise<void> {
+  const root = await makePinnedFixtureRepo()
+  try {
+    run(root)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
 describe('resolveRepoRoot', () => {
   it('finds the repo root containing rifle.lock.json from the release module dir', () => {
     const repoRoot = resolveRepoRoot(moduleDir)
@@ -207,6 +253,38 @@ describe('applyBump', () => {
       )
     })
   })
+
+  it('rewrites exact @gtheys/* pins to the new version and leaves other specs untouched', async () => {
+    await withPinnedFixtureRepo((root) => {
+      const written = applyBump(root, '0.2.0')
+      expect(written).toEqual([
+        path.join(root, 'package.json'),
+        path.join(root, 'packages', 'gamma', 'package.json'),
+      ])
+      const gamma = JSON.parse(readFileSync(written[1], 'utf8')) as Record<
+        string,
+        unknown
+      >
+      expect(gamma.version).toBe('0.2.0')
+      expect(gamma.dependencies).toEqual({
+        '@gtheys/alpha': '0.2.0',
+        'external-pkg': '^2.0.0',
+      })
+      expect(gamma.optionalDependencies).toEqual({
+        '@gtheys/beta': '0.2.0',
+      })
+    })
+  })
+
+  it('is idempotent with pins present: a re-run rewrites byte-identical files', async () => {
+    await withPinnedFixtureRepo((root) => {
+      const first = applyBump(root, '0.2.0')
+      const snapshot = first.map((file) => readFileSync(file, 'utf8'))
+      const second = applyBump(root, 'v0.2.0')
+      expect(second).toEqual(first)
+      expect(second.map((file) => readFileSync(file, 'utf8'))).toEqual(snapshot)
+    })
+  })
 })
 
 describe('verifyVersions', () => {
@@ -234,6 +312,42 @@ describe('verifyVersions', () => {
       expect(verifyVersions(root, 'v0.2.0')).toEqual([
         'package.json: 0.1.0 ≠ 0.2.0',
         'packages/beta/package.json: 0.1.0 ≠ 0.2.0',
+      ])
+    })
+  })
+
+  it('returns no violations on a pinned tree after a lockstep bump, with and without a tag', async () => {
+    await withPinnedFixtureRepo((root) => {
+      applyBump(root, '0.2.0')
+      expect(verifyVersions(root)).toEqual([])
+      expect(verifyVersions(root, 'v0.2.0')).toEqual([])
+    })
+  })
+
+  it('flags a stale @gtheys/* pin naming file, dependency, and versions', async () => {
+    await withPinnedFixtureRepo((root) => {
+      applyBump(root, '0.2.0')
+      // Simulate the pre-fix drift: one pin left at the old distro version.
+      const file = path.join(root, 'packages', 'gamma', 'package.json')
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+        dependencies: Record<string, string>
+      }
+      parsed.dependencies['@gtheys/alpha'] = '0.1.0'
+      writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`)
+      expect(verifyVersions(root)).toEqual([
+        'packages/gamma/package.json: dependency @gtheys/alpha 0.1.0 ≠ 0.2.0',
+      ])
+    })
+  })
+
+  it('the tag override drives the pin check: a 0.2.0 tree verified against 0.3.0 flags version and pins', async () => {
+    await withPinnedFixtureRepo((root) => {
+      applyBump(root, '0.2.0')
+      expect(verifyVersions(root, 'v0.3.0')).toEqual([
+        'package.json: 0.2.0 ≠ 0.3.0',
+        'packages/gamma/package.json: 0.2.0 ≠ 0.3.0',
+        'packages/gamma/package.json: dependency @gtheys/alpha 0.2.0 ≠ 0.3.0',
+        'packages/gamma/package.json: dependency @gtheys/beta 0.2.0 ≠ 0.3.0',
       ])
     })
   })
