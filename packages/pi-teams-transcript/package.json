@@ -1,6 +1,6 @@
 {
   "name": "@gtheys/pi-teams-transcript",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pi extension — list and download Microsoft Teams meeting transcripts via Microsoft Graph (app-only auth)",
   "type": "module",
   "scripts": {

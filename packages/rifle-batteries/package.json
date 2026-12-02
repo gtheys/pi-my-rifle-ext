@@ -1,6 +1,6 @@
 {
   "name": "@gtheys/rifle-batteries",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rifle distro batteries — bootstrap, ask-user-question, prompt-snippets, tool-pills, desktop-notify, sudo, and herdr-title extensions in one package",
   "type": "module",
   "scripts": {
