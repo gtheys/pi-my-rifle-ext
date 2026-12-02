@@ -71,7 +71,6 @@ This is a [bun](https://bun.sh) workspace monorepo. Each extension group lives u
 ```
 pi-my-rifle-ext/
 ├── packages/          # Workspace packages (each a pi extension group)
-│   ├── pi-bootstrap/        # Startup bootstrap (symlinks AGENTS.md)
 │   ├── pi-ask-user-question/ # ask_user_question tool (interactive TUI dialogs)
 │   ├── pi-prompt-snippets/  # one-shot prompt snippet toggles (alt+s / /snippets)
 │   ├── pi-test-runner/      # run_tests tool + /test-runner command
@@ -152,7 +151,6 @@ Before publishing, run `bun run audit:pack` (`scripts/package-audit.mjs`): it ch
 
 | Package | Description | Category |
 |---------|-------------|----------|
-| [`pi-bootstrap`](packages/pi-bootstrap/) | Startup bootstrap — symlinks `agents/AGENTS.md` to `~/.pi/agent/AGENTS.md` | Bootstrap |
 | [`pi-ask-user-question`](packages/pi-ask-user-question/) | `ask_user_question` tool — pauses execution for interactive text / single-select / multi-select questions with an Other free-text escape hatch | Interaction |
 | [`pi-prompt-snippets`](packages/pi-prompt-snippets/) | One-shot prompt snippets — alt+s / `/snippets` toggle menu, bodies prepended/appended to the next message, widget shows active set | Interaction |
 | [`pi-tool-pills`](packages/pi-tool-pills/) | Colored pill badges for tool headers + Shiki-powered syntax-highlighted diffs for write/edit | UI Enhancement |
@@ -165,7 +163,7 @@ Before publishing, run `bun run audit:pack` (`scripts/package-audit.mjs`): it ch
 | [`pi-pr-digest`](packages/pi-pr-digest/) | `pr_digest` tool + `/pr-digest` command — outstanding GitHub PRs in an org with human comment/review status (bots filtered) and reviewer-request table | Integrations |
 | [`pi-flow`](packages/pi-flow/) | PIV flow orchestrator — `/brainstorm /plan /implement /validate /feedback /flow` plus `/spec-review` / `/spec-publish` / `/review-spec`, gate tools (`flow_phase_complete`, `flow_land`, `flow_run_attempt`, `spec_approve`) that own lifecycle labels/landing/retry budget/spec approval, planning helpers (`resolve_spec_path`, `resolve_feature_path`, `resolve_notes_path`, `open_in_pane`, `jira_create_branch` — absorbed from the retired pi-planning package), review tooling (`/review` + `review` tool, `/sonarqube` + `sonarqube` tool, `/pr-quality` + `pr_quality` tool, `/pr-watch` — absorbed from the retired pi-review package), `worktree` tool (create/list/remove Herdr worktree workspaces — absorbed from the retired pi-worktree package), work-mode detection (`workRoots` config), durable run-state journal (`~/.pi/agent/pi-flow/runs/`), attribution env stamping (`PI_FLOW_REF/PHASE/TRACEPARENT/SUBTASK` — per-ticket/per-phase/per-subtask cost attribution, PMR-HFK1), per-ticket cost rollup (`/flow-cost <ref> [--push]` — journal + session files as offline ground truth, optional Pushgateway export, PMR-EA8X), optional OTLP telemetry (`telemetry/` — tool/generation spans to any OTLP/HTTP receiver, disabled by default, metadata-only, PMR-R8AG), and Herdr integration (`/herdr-sync`, `/flow-view`) — see [docs/herdr-flow-integration.md](docs/herdr-flow-integration.md) | Workflow |
 | [`pi-sudo`](packages/pi-sudo/) | `sudo_run` tool — root command execution behind an Allow/Deny confirmation + masked password prompt (password piped to `sudo -S`, never persisted) | System |
-| [`rifle-batteries`](packages/rifle-batteries/) | Rifle distro batteries — the distro's small single-purpose extensions consolidated into one installable package; currently provides the herdr pane-title extension (renames the current herdr pane to `Pi - <cwd>` on session start, so panes are identifiable in the workspace; no-op outside herdr) — the extension list grows one absorb at a time | UI Enhancement |
+| [`rifle-batteries`](packages/rifle-batteries/) | Rifle distro batteries — the distro's small single-purpose extensions consolidated into one installable package; currently provides the bootstrap extension (symlinks `agents/AGENTS.md` to `~/.pi/agent/AGENTS.md`; `/doctor` command + `bun run doctor` CLI validate the whole rifle installation) and the herdr pane-title extension (renames the current herdr pane to `Pi - <cwd>` on session start, so panes are identifiable in the workspace; no-op outside herdr) — the extension list grows one absorb at a time | UI Enhancement |
 
 #### Companion Packages (installed separately)
 

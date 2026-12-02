@@ -11,7 +11,7 @@ manifest grow with every absorb.
 
 | Extension | Description | Link |
 | --------- | ----------- | ---- |
-| bootstrap | Startup bootstrap — symlinks `agents/AGENTS.md` to `~/.pi/agent/AGENTS.md`, plus the repo's `doctor` health CLI | [./bootstrap/](./bootstrap/) |
+| bootstrap | Startup bootstrap — symlinks `agents/AGENTS.md` to `~/.pi/agent/AGENTS.md`; `/doctor` command + `bun run doctor` CLI validate the whole rifle installation | [./bootstrap/](./bootstrap/) |
 | ask-user-question | `ask_user_question` tool — pauses execution for interactive text / single-select / multi-select questions with an Other free-text escape hatch | [./ask-user-question/](./ask-user-question/) |
 | prompt-snippets | One-shot prompt snippets — alt+s / `/snippets` toggle menu, bodies prepended/appended to the next message, widget shows active set | [./prompt-snippets/](./prompt-snippets/) |
 | tool-pills | Colored pill badges for tool headers + Shiki-powered syntax-highlighted diffs for write/edit | [./tool-pills/](./tool-pills/) |
