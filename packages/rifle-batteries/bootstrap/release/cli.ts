@@ -1,5 +1,6 @@
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { changedPackages } from './changed.ts'
 import { changelogSection } from './notes.ts'
 import { resolveRepoRoot } from './repo.ts'
 import {
@@ -37,6 +38,10 @@ function main(): void {
   }
   if (mode === 'notes') {
     runNotes(repoRoot, args.slice(1))
+    return
+  }
+  if (mode === 'changed') {
+    runChanged(repoRoot, args.slice(1))
     return
   }
   failUsage()
@@ -87,6 +92,18 @@ function runNotes(repoRoot: string, rest: string[]): void {
     failUsage()
   }
   console.log(changelogSection(repoRoot, rest[0]))
+}
+
+// AIDEV-NOTE: stdout is a bare machine-readable list — one packages/<dir>
+// path per line, no header — so release scripts can pipe it (e.g. into the
+// pack/publish steps in release.yaml). Errors throw into the catch-all.
+function runChanged(repoRoot: string, rest: string[]): void {
+  if (rest.length !== 1) {
+    failUsage()
+  }
+  for (const pkgPath of changedPackages(repoRoot, rest[0])) {
+    console.log(pkgPath)
+  }
 }
 
 function failUsage(): never {
