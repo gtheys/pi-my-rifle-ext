@@ -218,6 +218,17 @@ These pi packages are not part of this repo. They load from user settings. `rifl
 | Package | What it gives you |
 |---------|-------------|
 | [ponytail](https://github.com/DietrichGebert/ponytail) | Forces the smallest change that works. Short diffs. Deletion over addition. |
+| [pi-openwiki](https://github.com/barvhaim/pi-openwiki) | The `/openwiki` docs system behind this repo's `openwiki/` documentation. |
+
+#### Manual Packages (installed by hand)
+
+These stay outside `rifle.lock.json`. Install them yourself with `pi install`:
+
+| Package | What it gives you |
+|---------|-------------|
+| [pi-web-access](https://www.npmjs.com/package/pi-web-access) | Web research tools — search, page fetch, source checks, content retrieval. |
+| [pi-codegraph](https://github.com/vndv/pi-codegraph) | Code intelligence — symbol search, callers, impact radius, project maps. |
+| `epimetheus` — local path `/home/geert/Code/personal/epimetheus` | Long-term memory — retain, recall, and reflect over past sessions. |
 
 ### Skills
 

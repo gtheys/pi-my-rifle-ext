@@ -21,7 +21,7 @@ When working in this repository, read the OpenWiki quickstart first, then follow
 - **`rifle.lock.json` (repo root) is the single source of truth** for the external pi packages this distro installs: npm entries pinned to exact versions, git entries to full 40-hex commit SHAs. Change the set by editing the lock — not `scripts/install-pi-packages.sh` (it only consumes the lock, via `scripts/pi-lock.mjs specs`) and never `~/.pi/agent/settings.json` `.packages[]` by hand (pi owns that file; it also holds provider/theme/auth).
 - **`scripts/pi-lock.mjs` has three modes**: `specs` (one pinned `<source>@<pin>` install spec per line, in lock order), `verify` (`bun run pi-lock:verify` — asserts settings strings, installed npm versions, git HEAD SHAs, and pi/bun versions equal the lock; exit 1 names every violation), and `check` (`bun run pi-lock:check` — upstream drift report that never installs; exit 1 only for a malformed lock or internal inconsistency).
 - **`mise.toml` stays the toolchain authority** — the lock mirrors its `[tools]` bun pin, and `check` enforces agreement with `package.json` `packageManager` too (seam: `miseBunPin`/`packageManagerPin` in `scripts/pi-lock.mjs`). The lock never governs `bun.lock`, `engines`, or mise `[tools]`.
-- The four manual global packages (`npm:pi-web-access`, `pi-codegraph`, `@firstpick/pi-extension-btw`, `jonjonrankin/pi-caveman`) and local repo paths stay outside the lock; `verify` and `check` ignore them.
+- The manual global packages (`npm:pi-web-access`, `pi-codegraph`) and local repo paths (e.g. `epimetheus`) stay outside the lock; `verify` and `check` ignore them.
 
 ## Per-package verification commands #verification
 

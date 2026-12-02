@@ -17,11 +17,13 @@ Source: `package.json:1`, `README.md:1`
 }
 ```
 
-Companion packages — the ponytail persona (ponytail) — are **installed separately**, not
-vendored here: they are pinned in `rifle.lock.json` (exact versions / commit
-SHAs, the single source of truth) and installed by `./install.sh`, which consumes
-the lock; change the set by editing the lock, not by hand-running `pi install`.
-See `README.md` "Companion Packages (installed separately)".
+Companion packages — the ponytail persona (ponytail) and the openwiki docs system
+(pi-openwiki) — are **installed separately**, not vendored here: they are pinned in
+`rifle.lock.json` (exact versions / commit SHAs, the single source of truth) and
+installed by `./install.sh`, which consumes the lock; change the set by editing the
+lock, not by hand-running `pi install`. Two manual globals (`pi-web-access`,
+`pi-codegraph`) and one local package (`epimetheus`) are installed by hand and stay
+outside the lock. See `README.md` "Companion Packages (installed separately)".
 
 Updating an existing checkout is one command: `git pull && mise run setup &&
 ./install.sh` — the installer is idempotent and ends with the doctor self-check.
