@@ -18,6 +18,9 @@ export const USAGE = `usage: bun run release <mode> [args]
   verify [tag]       assert root + package versions agree (and match <tag>)
   notes <version>    print the CHANGELOG.md section for <version> (X.Y.Z or
                      vX.Y.Z) — the body release jobs attach; exit 1 if absent
+  changed <tag>      print packages/<dir> paths (one per line, publish order)
+                     changed since the previous v* tag, dependents included;
+                     at the oldest tag it lists all publishable packages
 
 This CLI never publishes. Publishing is tag-driven: push dry-vX.Y.Z to rehearse,
 vX.Y.Z to publish (see openwiki/workflows/release.md).
