@@ -17,7 +17,7 @@ manifest grow with every absorb.
 | tool-pills | Colored pill badges for tool headers + Shiki-powered syntax-highlighted diffs for write/edit | [./tool-pills/](./tool-pills/) |
 | desktop-notify | `/notify` command — desktop notifications (notify-send) when pi finishes work after an idle period | [./desktop-notify/](./desktop-notify/) |
 | sudo | `sudo_run` tool — root command execution behind an Allow/Deny confirmation + masked password prompt (password piped to `sudo -S`, never persisted) | [./sudo/](./sudo/) |
-| herdr-title | Renames the current herdr pane to `Pi - <cwd>` on session start; no-op outside herdr | [./herdr-title/](./herdr-title/) |
+| herdr-title | Renames the current herdr pane to `Pi - <cwd>` on session start, so panes are identifiable in the workspace; no-op outside herdr | [./herdr-title/](./herdr-title/) |
 
 <!-- AIDEV-NOTE: PMR-8YDK — seed table: rows are pre-seeded pointing at the
 future in-package module dirs and become real as each absorb lands (one per
