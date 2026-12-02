@@ -27,7 +27,7 @@
     "README.md"
   ],
   "dependencies": {
-    "@gtheys/pi-interactive-subagents": "workspace:*"
+    "@gtheys/pi-interactive-subagents": "0.2.0"
   },
   "pi": {
     "extensions": [
