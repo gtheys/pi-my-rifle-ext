@@ -16,6 +16,8 @@ export const USAGE = `usage: bun run release <mode> [args]
   bump <version>     write <version> (X.Y.Z) into root + all publishable
                      packages/*/package.json — run before tagging
   verify [tag]       assert root + package versions agree (and match <tag>)
+  notes <version>    print the CHANGELOG.md section for <version> (X.Y.Z or
+                     vX.Y.Z) — the body release jobs attach; exit 1 if absent
 
 This CLI never publishes. Publishing is tag-driven: push dry-vX.Y.Z to rehearse,
 vX.Y.Z to publish (see openwiki/workflows/release.md).

@@ -1,5 +1,6 @@
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { changelogSection } from './notes.ts'
 import { resolveRepoRoot } from './repo.ts'
 import {
   applyBump,
@@ -32,6 +33,10 @@ function main(): void {
   }
   if (mode === 'verify') {
     runVerify(repoRoot, args.slice(1))
+    return
+  }
+  if (mode === 'notes') {
+    runNotes(repoRoot, args.slice(1))
     return
   }
   failUsage()
@@ -72,6 +77,16 @@ function runVerify(repoRoot: string, rest: string[]): void {
     line += ` (matches v${expected})`
   }
   console.log(line)
+}
+
+// Prints the whole-train CHANGELOG section for the requested version — this
+// output is the body the release workflow jobs attach (fail-closed: a missing
+// section throws into the catch-all below and exits 1).
+function runNotes(repoRoot: string, rest: string[]): void {
+  if (rest.length !== 1) {
+    failUsage()
+  }
+  console.log(changelogSection(repoRoot, rest[0]))
 }
 
 function failUsage(): never {
