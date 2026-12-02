@@ -36,8 +36,11 @@ representative tool registration.
 
 All packages are published to npm under `@gtheys/*` (e.g. `@gtheys/pi-sem`).
 Each `package.json` has a `files` allowlist shipping only TypeScript source —
-no build step, no `dist/`. Use `make release-dry-run` to verify tarballs before
-publishing.
+no build step, no `dist/`. Audit packaging with `bun run audit:pack` (allowlist
+coverage, secrets, import reachability); publishing itself happens only via the
+tag-driven release train (`bun run release`, CLI at
+`packages/rifle-batteries/bootstrap/release/cli.ts`) — runbook:
+`openwiki/workflows/release.md`.
 
 ```
 packages/
