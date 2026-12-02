@@ -16,7 +16,7 @@ manifest grow with every absorb.
 | prompt-snippets | One-shot prompt snippets — alt+s / `/snippets` toggle menu, bodies prepended/appended to the next message, widget shows active set | [./prompt-snippets/](./prompt-snippets/) |
 | tool-pills | Colored pill badges for tool headers + Shiki-powered syntax-highlighted diffs for write/edit | [./tool-pills/](./tool-pills/) |
 | desktop-notify | `/notify` command — desktop notifications (notify-send) when pi finishes work after an idle period, mirrored into herdr inside a herdr session, plus ntfy push; also pages on blocking prompts | [./desktop-notify/](./desktop-notify/) |
-| sudo | `sudo_run` tool — root command execution behind an Allow/Deny confirmation + masked password prompt (password piped to `sudo -S`, never persisted) | [./sudo/](./sudo/) |
+| sudo | `sudo_run` tool — root command execution behind an Allow/Deny confirmation + masked password prompt (password piped to `sudo -S`, never persisted); auto-denies after 60s of inactivity, and fires a best-effort attention alert (critical desktop notification + herdr `request` sound) while the prompt waits | [./sudo/](./sudo/) |
 | herdr-title | Renames the current herdr pane to `Pi - <cwd>` on session start, so panes are identifiable in the workspace; no-op outside herdr | [./herdr-title/](./herdr-title/) |
 
 <!-- AIDEV-NOTE: PMR-8YDK — seed table: rows are pre-seeded pointing at the

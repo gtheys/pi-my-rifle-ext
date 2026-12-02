@@ -41,9 +41,10 @@ mock.module('node:child_process', () => ({
     execCalls.push({ cmd, args })
     if (failingCommands.has(cmd)) {
       callback(new Error(`mock failure: ${cmd}`))
-      return
+      return { unref: () => {} }
     }
     callback(null, '', '')
+    return { unref: () => {} }
   },
 }))
 
