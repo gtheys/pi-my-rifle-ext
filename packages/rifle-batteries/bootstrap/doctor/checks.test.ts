@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   checkAgentsSymlink,
   checkBinaries,
@@ -910,9 +911,12 @@ describe('checkBinaries', () => {
 
 describe('checkConfigs', () => {
   // AIDEV-NOTE: matches what the checked-in schemas actually look like (e.g.
-  // packages/pi-desktop-notify/config.schema.json — a plain JSON Schema object,
-  // no TypeBox ~kind markers), so Value.Check is exercised against realistic
-  // schema files, not hand-waved shapes.
+  // packages/rifle-batteries/desktop-notify/config.schema.json — a plain JSON
+  // Schema object, no TypeBox ~kind markers), so Value.Check is exercised
+  // against realistic schema files, not hand-waved shapes.
+  // AIDEV-NOTE: the pi-desktop-notify fixture package was renamed to
+  // pi-notifier (PMR-8YDK 5.2): desktop-notify moved INTO rifle-batteries as
+  // a NESTED sub-schema, so the old name no longer models a flat package.
   const enabledSchema = JSON.stringify({
     type: 'object',
     properties: { enabled: { type: 'boolean' } },
@@ -1230,16 +1234,16 @@ describe('checkConfigs', () => {
     await withDirs(
       {
         repoFiles: () => ({
-          'packages/pi-desktop-notify/config.schema.json': enabledSchema,
+          'packages/pi-notifier/config.schema.json': enabledSchema,
         }),
         agentFiles: () => ({
-          'pi-desktop-notify/config.json': '{"enabled":true}',
+          'pi-notifier/config.json': '{"enabled":true}',
         }),
       },
       (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('pass')
-        expect(row.detail).toBe('pi-desktop-notify: valid')
+        expect(row.detail).toBe('pi-notifier: valid')
       },
     )
   })
@@ -1248,12 +1252,12 @@ describe('checkConfigs', () => {
     await withDirs(
       {
         repoFiles: () => ({
-          'packages/pi-desktop-notify/config.schema.json': enabledSchema,
+          'packages/pi-notifier/config.schema.json': enabledSchema,
           'packages/pi-interactive-subagents/config.schema.json': enabledSchema,
           'packages/pi-test-runner/config.schema.json': enabledSchema,
         }),
         agentFiles: () => ({
-          'pi-desktop-notify/config.json': '{"enabled":true}',
+          'pi-notifier/config.json': '{"enabled":true}',
           'pi-subagents/config.json': '{"enabled":true}',
           'test-runner/config.json': '{"enabled":true}',
         }),
@@ -1261,13 +1265,197 @@ describe('checkConfigs', () => {
       (env) => {
         const rows = checkConfigs(env)
         expect(rows).toHaveLength(3)
-        expect(rows[0]?.detail).toBe('pi-desktop-notify: valid')
-        expect(rows[1]?.detail).toBe(
+        expect(rows[0]?.detail).toBe(
           'pi-interactive-subagents (pi-subagents): valid',
         )
+        expect(rows[1]?.detail).toBe('pi-notifier: valid')
         expect(rows[2]?.detail).toBe('pi-test-runner (test-runner): valid')
       },
     )
+  })
+
+  // AIDEV-NOTE: PMR-8YDK 5.3 — nested sub-schema discovery (one level deep,
+  // key <pkg>/<sub>) and the unified pi-<pkg>/<sub> config dir, with the
+  // legacy pi-<sub> fallback for pre-migration machines. Fixtures use a
+  // made-up merged-package name (fixture-batteries) to pin the GENERAL
+  // <pkg>/<sub> → pi-<pkg>/<sub> rule; the real-tree test below pins the
+  // actual rifle-batteries/desktop-notify case.
+  it('discovers a one-level-deep schema and validates it at the unified pi-<pkg>/<sub> dir', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/fixture-batteries/sub-notify/config.schema.json':
+            enabledSchema,
+          'pi-fixture-batteries/sub-notify/config.json': '{"enabled":true}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.id).toBe('ext configs')
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe(
+          'fixture-batteries/sub-notify (pi-fixture-batteries/sub-notify): valid',
+        )
+      },
+    )
+  })
+
+  it('fails a nested-key package naming the unified dir and the offending property', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/fixture-batteries/sub-notify/config.schema.json':
+            enabledSchema,
+          'pi-fixture-batteries/sub-notify/config.json': '{"enabled":"yes"}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain(
+          'fixture-batteries/sub-notify (pi-fixture-batteries/sub-notify):',
+        )
+        expect(row.detail).toContain('/enabled')
+        expect(row.detail).toContain('must be boolean')
+      },
+    )
+  })
+
+  it('falls back to the legacy pi-<sub> dir when the unified config is absent (row names the legacy location)', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/fixture-batteries/sub-notify/config.schema.json':
+            enabledSchema,
+          'pi-sub-notify/config.json': '{"enabled":true}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe(
+          'fixture-batteries/sub-notify (pi-sub-notify): valid',
+        )
+      },
+    )
+  })
+
+  it('fails through the legacy dir when only the legacy config exists and it is invalid', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/fixture-batteries/sub-notify/config.schema.json':
+            enabledSchema,
+          'pi-sub-notify/config.json': '{"enabled":"yes"}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain(
+          'fixture-batteries/sub-notify (pi-sub-notify):',
+        )
+        expect(row.detail).toContain('must be boolean')
+      },
+    )
+  })
+
+  it('prefers the unified dir and never reads the legacy file when both exist', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/fixture-batteries/sub-notify/config.schema.json':
+            enabledSchema,
+          'pi-fixture-batteries/sub-notify/config.json': '{"enabled":true}',
+          // legacy INVALID on purpose — a fail row here would prove it was read
+          'pi-sub-notify/config.json': '{"enabled":"legacy-invalid"}',
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe(
+          'fixture-batteries/sub-notify (pi-fixture-batteries/sub-notify): valid',
+        )
+      },
+    )
+  })
+
+  it('skips a nested-key package when both the unified and legacy configs are absent', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/fixture-batteries/sub-notify/config.schema.json':
+            enabledSchema,
+        },
+      },
+      (env) => {
+        const row = expectSingleRow(checkConfigs(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe(
+          'no extension configs present (defaults in use)',
+        )
+      },
+    )
+  })
+
+  it('sorts full discovery keys (flat before nested, subs alphabetical) for deterministic rows', async () => {
+    await withEnv(
+      {
+        files: {
+          'packages/pi-b/config.schema.json': enabledSchema,
+          'packages/zz-batteries/sub/config.schema.json': enabledSchema,
+          'packages/zz-batteries/aaa/config.schema.json': enabledSchema,
+          'pi-b/config.json': '{"enabled":true}',
+          'pi-zz-batteries/sub/config.json': '{"enabled":true}',
+          'pi-zz-batteries/aaa/config.json': '{"enabled":true}',
+        },
+      },
+      (env) => {
+        const rows = checkConfigs(env)
+        expect(rows.map((row) => row.detail)).toEqual([
+          'pi-b: valid',
+          'zz-batteries/aaa (pi-zz-batteries/aaa): valid',
+          'zz-batteries/sub (pi-zz-batteries/sub): valid',
+        ])
+      },
+    )
+  })
+
+  // AIDEV-NOTE: real-tree case — repoRoot is the ACTUAL repo (the checked-in
+  // packages/rifle-batteries/desktop-notify/config.schema.json), agentDir a
+  // throwaway dir (never real user state) holding a minimal valid config at
+  // the unified path. Proves discovery + the unified dir mapping end to end
+  // against the real schema file.
+  it('discovers the real rifle-batteries/desktop-notify schema and validates the unified-dir config', async () => {
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '..',
+      '..',
+      '..',
+    )
+    const agentDir = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-agent-'))
+    try {
+      await writeFiles(agentDir, {
+        'pi-rifle-batteries/desktop-notify/config.json':
+          '{"notifyOnPrompt":true}',
+      })
+      const env: DoctorEnv = {
+        repoRoot,
+        agentDir,
+        spawn: spawnReturning({}),
+        pathDirs: [],
+        runDrift: false,
+      }
+      const row = expectSingleRow(checkConfigs(env))
+      expect(row.status).toBe('pass')
+      expect(row.detail).toBe(
+        'rifle-batteries/desktop-notify (pi-rifle-batteries/desktop-notify): valid',
+      )
+    } finally {
+      await rm(agentDir, { recursive: true, force: true })
+    }
   })
 })
 
