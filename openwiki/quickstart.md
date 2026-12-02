@@ -23,8 +23,7 @@ and session-to-session messaging (pi-intercom) — are **installed separately**,
 vendored here: all five are pinned in `rifle.lock.json` (exact versions / commit
 SHAs, the single source of truth) and installed by `./install.sh`, which consumes
 the lock; change the set by editing the lock, not by hand-running `pi install`.
-The lone manual install is `pi-per-commit-spend` (AI spend per git commit). See
-`README.md` "Companion Packages (installed separately)".
+See `README.md` "Companion Packages (installed separately)".
 
 Updating an existing checkout is one command: `git pull && mise run setup &&
 ./install.sh` — the installer is idempotent and ends with the doctor self-check.

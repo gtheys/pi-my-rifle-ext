@@ -56,7 +56,6 @@
   },
   "dependencies": {
     "@earendil-works/pi-server": "1.1.0",
-    "@gtheys/pi-per-commit-spend": "^0.2.6",
     "@shikijs/cli": "^4.6.0",
     "@sting8k/pi-vcc": "^0.7.3",
     "@tomooshi/caveman-milk-pi": "^0.2.0",

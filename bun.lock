@@ -6,7 +6,6 @@
       "name": "pi-my-rifle-ext",
       "dependencies": {
         "@earendil-works/pi-server": "1.1.0",
-        "@gtheys/pi-per-commit-spend": "^0.2.6",
         "@shikijs/cli": "^4.6.0",
         "@sting8k/pi-vcc": "^0.7.3",
         "@tomooshi/caveman-milk-pi": "^0.2.0",
@@ -257,8 +256,6 @@
     "@gtheys/pi-flow": ["@gtheys/pi-flow@workspace:packages/pi-flow"],
 
     "@gtheys/pi-interactive-subagents": ["@gtheys/pi-interactive-subagents@workspace:packages/pi-interactive-subagents"],
-
-    "@gtheys/pi-per-commit-spend": ["@gtheys/pi-per-commit-spend@0.2.6", "", { "peerDependencies": { "@mariozechner/pi-coding-agent": "*", "@mariozechner/pi-tui": "*" } }, "sha512-0+8P5DcK0MTeIh/wiz4wfOgD0qbfv/dT5rgokwHY6oTP2V40JWK7KrTjcWZLZcAFkU97SWoCt0Qa5bz/TPH4Pw=="],
 
     "@gtheys/pi-pr-digest": ["@gtheys/pi-pr-digest@workspace:packages/pi-pr-digest"],
 
