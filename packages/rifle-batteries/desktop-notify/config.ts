@@ -1,17 +1,18 @@
 // AIDEV-NOTE: TypeBox schema is the source of truth for config shape;
-// config.schema.json (checked in) mirrors it. Boundary parsing: JSON.parse ->
-// unknown -> Value.Check -> typed. A present-but-malformed config throws a
-// clear error — never silent defaults (AGENTS.md rule).
-// Global path: getAgentDir()/pi-desktop-notify/config.json.
-// Project override: <cwd>/CONFIG_DIR_NAME/pi-desktop-notify/config.json wins.
+// config.schema.json (checked in) mirrors it. Boundary parsing lives in the
+// shared loader (../shared/config-loader.ts): JSON.parse -> unknown ->
+// Value.Check -> typed. A present-but-malformed config throws a clear error —
+// never silent defaults (AGENTS.md rule). PMR-8YDK 5.2 unified the config
+// dirs: global path getAgentDir()/pi-rifle-batteries/desktop-notify/config.json,
+// migrated idempotently (never-destroy) from the legacy
+// getAgentDir()/pi-desktop-notify/ dir; project override
+// <cwd>/CONFIG_DIR_NAME/pi-rifle-batteries/desktop-notify/config.json wins,
+// migrated from <cwd>/CONFIG_DIR_NAME/pi-desktop-notify/ the same way.
 // The ntfy token may also come from the PI_NTFY_TOKEN env var, which wins
 // over the config value (secrets belong in env).
 
-import { promises as fs } from 'node:fs'
-import path from 'node:path'
-import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent'
 import { type Static, Type } from 'typebox'
-import { Value } from 'typebox/value'
+import { readLayered } from '../shared/config-loader.ts'
 
 export const DesktopNotifyConfigSchema = Type.Object({
   desktop: Type.Optional(
@@ -105,39 +106,6 @@ export const DEFAULT_NTFY_PRIORITY = 3
 export const DEFAULT_NTFY_TIMEOUT_MS = 5000
 export const DEFAULT_HERDR_SOUND = 'done'
 
-export async function readConfigFile(
-  file: string,
-): Promise<DesktopNotifyConfig> {
-  let raw: string
-  try {
-    raw = await fs.readFile(file, 'utf8')
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return {}
-    const msg = error instanceof Error ? error.message : String(error)
-    throw new Error(`Failed to read pi-desktop-notify config ${file}: ${msg}`)
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error)
-    throw new Error(
-      `pi-desktop-notify config ${file} is not valid JSON: ${msg}`,
-    )
-  }
-  if (!Value.Check(DesktopNotifyConfigSchema, parsed)) {
-    const errors = Value.Errors(DesktopNotifyConfigSchema, parsed)
-      .map((e) => {
-        let text = e.message
-        if (e.instancePath !== '/') text = `${e.instancePath}: ${text}`
-        return text
-      })
-      .join('; ')
-    throw new Error(`pi-desktop-notify config ${file} is invalid: ${errors}`)
-  }
-  return parsed as DesktopNotifyConfig
-}
-
 /**
  * Shallow merge of two configs with per-section merging so a project override
  * that only sets `ntfy` does not drop the global `desktop`/`herdr` sections.
@@ -165,20 +133,20 @@ export function mergeConfig(
   return merged
 }
 
+/**
+ * Async loader facade over the shared layered reader (PMR-8YDK 5.2). pi-flow
+ * awaits this through the ./notify subpath, so the signature stays async even
+ * though the underlying reads are synchronous. Errors keep the
+ * 'pi-desktop-notify config <file> …' label — the shared loader is called with
+ * that label so the message text is unchanged from the standalone package.
+ */
 export async function loadConfig(cwd: string): Promise<DesktopNotifyConfig> {
-  const globalPath = path.join(
-    getAgentDir(),
-    'pi-desktop-notify',
-    'config.json',
-  )
-  const projectPath = path.join(
+  const { global, project } = readLayered<DesktopNotifyConfig>(
     cwd,
-    CONFIG_DIR_NAME,
+    'desktop-notify',
+    DesktopNotifyConfigSchema,
     'pi-desktop-notify',
-    'config.json',
   )
-  const global = await readConfigFile(globalPath)
-  const project = await readConfigFile(projectPath)
   return mergeConfig(global, project)
 }
 

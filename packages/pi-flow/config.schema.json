@@ -93,16 +93,16 @@
     },
     "notify": {
       "type": "object",
-      "description": "Flow-state notifications (PMR-ZV9Y 5.2). The desktop channel pages on waiting_human / halted transitions through pi-desktop-notify; Grafana alerting is the independent second channel (paused/muted in Grafana).",
+      "description": "Flow-state notifications (PMR-ZV9Y 5.2). The desktop channel pages on waiting_human / halted transitions through the desktop-notify extension (rifle-batteries); Grafana alerting is the independent second channel (paused/muted in Grafana).",
       "properties": {
         "desktop": {
           "type": "object",
-          "description": "Desktop channel via @gtheys/pi-desktop-notify (optional dependency — absent package degrades to one journal note)",
+          "description": "Desktop channel via @gtheys/rifle-batteries/notify (optional dependency — absent package degrades to one journal note)",
           "properties": {
             "enabled": {
               "type": "boolean",
               "default": true,
-              "description": "Send a desktop notification on waiting_human / halted flow transitions through pi-desktop-notify. Default true (opt-out)"
+              "description": "Send a desktop notification on waiting_human / halted flow transitions through the desktop-notify extension (rifle-batteries). Default true (opt-out)"
             }
           },
           "additionalProperties": false

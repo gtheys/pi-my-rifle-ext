@@ -47,7 +47,20 @@ mock.module('node:child_process', () => ({
   },
 }))
 
-const notify = await import('./notify.ts')
+// AIDEV-NOTE (PMR-8YDK 5.2): the specifier is COMPUTED (query string) so bun
+// instantiates a FRESH notify.ts module here, while the cast's
+// `typeof import('./notify.ts')` keeps full typing for tsc (a literal query
+// specifier would fail module resolution at typecheck). Without the query,
+// this suite races the manifest gate: manifest.test.ts eagerly imports every
+// pi.extensions entry (desktop-notify/index.ts now among them), which caches
+// notify.ts with the REAL execFile bound at module load — the mock.module
+// above could no longer swap that instance's captured binding and the exec
+// ledger stayed empty (6 herdr/desktop cases failed under `bun test` at the
+// package root while the file passed alone). The query makes this file's
+// instance independent of any earlier import order; the mock is
+// process-global, so the fresh instance still binds the faked execFile.
+const notifySpecifier = './notify.ts' + '?manifest-gate-fresh'
+const notify = (await import(notifySpecifier)) as typeof import('./notify.ts')
 const { dispatchNotification, loadConfig } = notify
 
 interface FetchCall {
