@@ -9,6 +9,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+- The distro no longer installs the pruned external extensions via
+  `rifle.lock.json`/`./install.sh` — `pi-intercom`, `condensed-milk-pi`,
+  `caveman-milk-pi`, `pi-vcc`, `pi-tree`, `pi-inspect`, `pi-worktrunk`, and
+  `pi-model-modes` are removed from the lock and from the repo's dev
+  dependencies. The lock now pins only the `ponytail` and `pi-openwiki` git
+  sources. Install any of them manually if you still rely on one.
+
 ### Added
 - (nothing yet)
 

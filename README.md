@@ -217,11 +217,7 @@ These pi packages are not part of this repo. They load from user settings. `rifl
 
 | Package | What it gives you |
 |---------|-------------|
-| [@tomooshi/condensed-milk-pi](https://github.com/tomooshi/condensed-milk-pi) | Filters noisy bash output. Masks stale tool results. Cuts token use. |
-| [@sting8k/pi-vcc](https://www.npmjs.com/package/@sting8k/pi-vcc) | Compacts the conversation without LLM calls. Search old context with `vcc_recall`. |
-| [@tomooshi/caveman-milk-pi](https://www.npmjs.com/package/@tomooshi/caveman-milk-pi) | Adds terseness rules to the system prompt. Cache-safe. Opt-in. |
 | [ponytail](https://github.com/DietrichGebert/ponytail) | Forces the smallest change that works. Short diffs. Deletion over addition. |
-| [pi-intercom](https://www.npmjs.com/package/pi-intercom) | Message, ask, or hand over to other local pi sessions. |
 
 ### Skills
 

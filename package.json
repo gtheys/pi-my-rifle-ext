@@ -57,9 +57,6 @@
   "dependencies": {
     "@earendil-works/pi-server": "1.1.0",
     "@shikijs/cli": "^4.6.0",
-    "@sting8k/pi-vcc": "^0.7.3",
-    "@tomooshi/caveman-milk-pi": "^0.2.0",
-    "@tomooshi/condensed-milk-pi": "^1.13.0",
     "diff": "^9.0.0",
     "graphify-pi": "^0.3.0",
     "pi-session-switch": "^0.4.1",

@@ -7,9 +7,6 @@
       "dependencies": {
         "@earendil-works/pi-server": "1.1.0",
         "@shikijs/cli": "^4.6.0",
-        "@sting8k/pi-vcc": "^0.7.3",
-        "@tomooshi/caveman-milk-pi": "^0.2.0",
-        "@tomooshi/condensed-milk-pi": "^1.13.0",
         "diff": "^9.0.0",
         "graphify-pi": "^0.3.0",
         "pi-session-switch": "^0.4.1",
@@ -332,12 +329,6 @@
     "@smithy/util-utf8": ["@smithy/util-utf8@2.3.0", "", { "dependencies": { "@smithy/util-buffer-from": "^2.2.0", "tslib": "^2.6.2" } }, "sha512-R8Rdn8Hy72KKcebgLiv8jQcQkXoLMOGGv5uI1/k0l+snqkOzQ1R0ChUBCxWMlBsFMekWjq0wRudIweFs7sKT5A=="],
 
     "@stablelib/base64": ["@stablelib/base64@1.0.1", "", {}, "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ=="],
-
-    "@sting8k/pi-vcc": ["@sting8k/pi-vcc@0.7.3", "", { "peerDependencies": { "@earendil-works/pi-coding-agent": ">=0.74.0 <1.0.0", "typebox": ">=1.1.24 <2.0.0" } }, "sha512-my5WRSE6Pc4euRSgFNtq0rLJsjZg5Zj+l+1g4psL54vfhsaIDlwQjlcXHj+/kI8qRj3zzG08A8mlXj2gBcc9sA=="],
-
-    "@tomooshi/caveman-milk-pi": ["@tomooshi/caveman-milk-pi@0.2.0", "", { "peerDependencies": { "@mariozechner/pi-coding-agent": "*", "@sinclair/typebox": "*" } }, "sha512-rvyEHpA5M1yUQ2aDtAvHdEH4c2/CZqZJKI6+7Drye5Ni0ISdv7doFm+9ugs1kRPdC4Y85hpQtiJkUigOYzLIKg=="],
-
-    "@tomooshi/condensed-milk-pi": ["@tomooshi/condensed-milk-pi@1.13.0", "", {}, "sha512-p4gRmXGMFRxJIFEk3NJffrB1IL+G+3BI1zp9ELifu8ZE821/b9V0eU82yk0kr9msa/3hh4L03PiGrxOtJFlNmg=="],
 
     "@types/diff": ["@types/diff@8.0.0", "", { "dependencies": { "diff": "*" } }, "sha512-o7jqJM04gfaYrdCecCVMbZhNdG6T1MHg/oQoRFdERLV+4d+V7FijhiEAbFu0Usww84Yijk9yH58U4Jk4HbtzZw=="],
 
