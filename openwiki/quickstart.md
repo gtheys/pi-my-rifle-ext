@@ -43,9 +43,9 @@ make lint          # biome check only
 make test          # workspace tests
 make check         # lint + typecheck + test
 make fix           # lint:fix then format (both safe-fix passes)
-make release       # npm publish --workspaces --access public
-make release-dry-run  # dry run — shows what would be published
 ```
+
+Releasing is tag-driven, not a make target — see [Publishing to npm](#publishing-to-npm).
 
 **Via `mise run` or `npm run` (same scripts):**
 
@@ -68,13 +68,20 @@ All packages are published under the `@gtheys` scope on npm. Each package has:
 - A `"files"` allowlist (source `.ts` files + `README.md` + `config.schema.json` where applicable)
 - No build step — TypeScript source ships directly
 
+Publishing is the **release train**: one lockstep version for the whole distro
+(root `package.json` + every publishable package), a manually curated
+`CHANGELOG.md` section, and a tag-driven workflow that publishes exactly what
+the tag points at. Never `npm publish` by hand.
+
 ```bash
-make release          # publish all packages
-make release-dry-run  # verify tarballs before publishing
-npm publish -w packages/pi-sem --access public  # publish one package
+bun run release bump X.Y.Z   # write X.Y.Z into root + all publishable packages
+bun run release verify       # assert every version agrees (exit 1 names drift)
+git tag vX.Y.Z && git push origin vX.Y.Z   # the workflow checks, publishes, releases
 ```
 
-Bump versions manually in each `packages/*/package.json` before releasing.
+Push `dry-vX.Y.Z` first to rehearse — the workflow runs everything through
+`npm publish --dry-run` without publishing. Full happy path, `NPM_TOKEN`
+prerequisite, and recovery: [the release runbook](workflows/release.md).
 
 ## Repo layout
 
@@ -116,6 +123,8 @@ pi's own packages (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, 
 - [Testing & flake stress matrix](workflows/testing.md) — gate commands, the
   committed pi-flow stress harness, the runner scheduling model, and the
   classified flake evidence (C1–C4).
+- [Release runbook](workflows/release.md) — cutting a distro release:
+  lockstep versions, dry-v/v tags, publishing, recovery.
 - [Skills & prompts](domain/skills-and-prompts.md) — inventory of `SKILL.md` files and
   when the agent should use them.
 - [Glossary](domain/glossary.md) — project-specific terms (plan-state gate, phase,
