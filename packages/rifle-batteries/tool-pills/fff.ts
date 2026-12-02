@@ -12,8 +12,23 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import type { FileFinder, GrepMatch } from '@ff-labs/fff-node'
+import { migratedDir } from '../shared/migrate.ts'
 
 type FffModule = typeof import('@ff-labs/fff-node')
+
+// AIDEV-NOTE: PMR-8YDK — the fff LMDB dir follows the shared migration
+// contract: legacy `pi-tool-pills/fff` is recursively copied to
+// `pi-rifle-batteries/tool-pills/fff` on first use (idempotent, never
+// destroyed — the legacy dir stays for manual rollback; copy failure falls
+// back to reading the legacy dir, next session retries). The copy runs in
+// FffService.init() BEFORE FileFinder.create() opens the DBs, so LMDB files
+// are never held open while they are copied.
+export function resolveFffDbDir(agentDir: string): string {
+  return migratedDir(
+    join(agentDir, 'pi-tool-pills', 'fff'),
+    join(agentDir, 'pi-rifle-batteries', 'tool-pills', 'fff'),
+  )
+}
 
 export class FffService {
   finder: FileFinder | null = null
@@ -31,7 +46,7 @@ export class FffService {
     } catch {
       return
     }
-    const dbDir = join(getAgentDir(), 'pi-tool-pills', 'fff')
+    const dbDir = resolveFffDbDir(getAgentDir())
     try {
       mkdirSync(dbDir, { recursive: true })
     } catch {
