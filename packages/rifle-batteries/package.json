@@ -25,10 +25,13 @@
     }
   },
   "files": [
-    "README.md"
+    "README.md",
+    "herdr-title/index.ts"
   ],
   "pi": {
-    "extensions": []
+    "extensions": [
+      "./herdr-title/index.ts"
+    ]
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

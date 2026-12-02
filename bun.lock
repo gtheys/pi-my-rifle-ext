@@ -84,13 +84,6 @@
         "typebox": "*",
       },
     },
-    "packages/pi-herdr-title": {
-      "name": "@gtheys/pi-herdr-title",
-      "version": "0.1.0",
-      "peerDependencies": {
-        "@earendil-works/pi-coding-agent": "*",
-      },
-    },
     "packages/pi-interactive-subagents": {
       "name": "@gtheys/pi-interactive-subagents",
       "version": "3.7.2",
@@ -180,6 +173,13 @@
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
         "@earendil-works/pi-tui": "*",
+      },
+    },
+    "packages/rifle-batteries": {
+      "name": "@gtheys/rifle-batteries",
+      "version": "0.1.0",
+      "peerDependencies": {
+        "@earendil-works/pi-coding-agent": "*",
       },
     },
   },
@@ -310,8 +310,6 @@
 
     "@gtheys/pi-flow": ["@gtheys/pi-flow@workspace:packages/pi-flow"],
 
-    "@gtheys/pi-herdr-title": ["@gtheys/pi-herdr-title@workspace:packages/pi-herdr-title"],
-
     "@gtheys/pi-interactive-subagents": ["@gtheys/pi-interactive-subagents@workspace:packages/pi-interactive-subagents"],
 
     "@gtheys/pi-per-commit-spend": ["@gtheys/pi-per-commit-spend@0.2.6", "", { "peerDependencies": { "@mariozechner/pi-coding-agent": "*", "@mariozechner/pi-tui": "*" } }, "sha512-0+8P5DcK0MTeIh/wiz4wfOgD0qbfv/dT5rgokwHY6oTP2V40JWK7KrTjcWZLZcAFkU97SWoCt0Qa5bz/TPH4Pw=="],
@@ -329,6 +327,8 @@
     "@gtheys/pi-test-runner": ["@gtheys/pi-test-runner@workspace:packages/pi-test-runner"],
 
     "@gtheys/pi-tool-pills": ["@gtheys/pi-tool-pills@workspace:packages/pi-tool-pills"],
+
+    "@gtheys/rifle-batteries": ["@gtheys/rifle-batteries@workspace:packages/rifle-batteries"],
 
     "@isaacs/nonrecursive-glob-match": ["@isaacs/nonrecursive-glob-match@1.0.3", "", {}, "sha512-SI7kyKHq4XXDRozw+r9GlRZkia1ZkFrpLW98r2IC2Bpr8YkFGE3fvjzmxCG0x78A++69HmDNrDvSMYBZmHGpKA=="],
 
