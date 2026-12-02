@@ -191,7 +191,7 @@ path to registration, matching the repo's config rules (no implicit writes).
 The repo already had Herdr surface (title renamer, the subagents' verb layer
 with `herdrPreflight`/version gate, the desktop-notify Herdr channel). This
 integration adds the missing half — a pane the repo *owns* — and does not
-touch the existing pieces. `pi-herdr-title` renames Pi panes `Pi - <cwd>`;
+touch the existing pieces. rifle-batteries' herdr-title module renames Pi panes `Pi - <cwd>`;
 our viewer labels its own pane `flow · <ref>`; no overlap.
 
 ## 4. Design rules (stolen wholesale, on purpose)
@@ -271,7 +271,8 @@ journal-append-only within a run; pruning is whole-run deletion.
 pi-workflows shows a `Ctrl+Shift+R piw` hint inside its workflow widget.
 Equivalent: when `probe()` says Herdr is available and a run is active, show
 `/flow-view <ref>` on the session's status line. Needs a Pi widget API
-surface; investigate `pi-herdr-title`'s session hooks for the right event.
+surface; investigate the herdr-title module's session hooks (rifle-batteries)
+for the right event.
 
 ### 6.5 Workspace placement + multi-run dashboard (medium)
 

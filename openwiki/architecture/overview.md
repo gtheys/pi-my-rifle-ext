@@ -8,7 +8,7 @@ root `package.json` and loads each listed module directly with Bun/Node's ESM lo
 
 ```json
 "pi": {
-  "extensions": [ "./packages/pi-bootstrap/index.ts", "./packages/pi-interactive-subagents/pi-extension/subagents/index.ts", ... ],
+  "extensions": [ "./packages/rifle-batteries/bootstrap/index.ts", "./packages/pi-interactive-subagents/pi-extension/subagents/index.ts", ... ],
   "skills": ["./skills"],
   "prompts": ["./prompts"],
   "themes": ["./themes"]
@@ -23,7 +23,7 @@ that function it registers three kinds of things against the injected `pi` objec
 
 | Registration | Purpose | Example |
 |---|---|---|
-| `pi.on(eventName, handler)` | React to lifecycle events (`session_start`, `agent_start`, `agent_end`, `session_shutdown`) | `pi-bootstrap` symlinks AGENTS.md on `session_start` |
+| `pi.on(eventName, handler)` | React to lifecycle events (`session_start`, `agent_start`, `agent_end`, `session_shutdown`) | rifle-batteries' bootstrap module symlinks AGENTS.md on `session_start` |
 | `pi.registerTool({...})` | Expose a typed tool the LLM can call mid-conversation | `pi-sem`'s `sem_diff`, `sem_impact`, etc. |
 | `pi.registerCommand('name', {...})` | Expose a `/name` slash command a human types | `/review`, `/plan`, `/implement`, `/notify` |
 
@@ -41,36 +41,41 @@ publishing.
 
 ```
 packages/
-├── pi-bootstrap/             no deps — pure side effect on session_start
-├── pi-ask-user-question/     ask_user_question tool (interactive TUI dialogs), standalone
-├── pi-prompt-snippets/       one-shot prompt snippet toggles (alt+s / /snippets), standalone
-├── pi-desktop-notify/        /notify command, standalone
-├── pi-tool-pills/            wraps ls/read/find/grep/bash/write/edit tool RENDERING only
+├── rifle-batteries/          the distro's small single-purpose extensions, one
+│                             package since PMR-8YDK; per-module detail in
+│                             extensions.md. Modules:
+│   ├── bootstrap/            no deps — pure side effect on session_start
+│   ├── ask-user-question/    ask_user_question tool (interactive TUI dialogs), standalone
+│   ├── prompt-snippets/      one-shot prompt snippet toggles (alt+s / /snippets), standalone
+│   ├── desktop-notify/       /notify command, standalone (+ the ./notify subpath pi-flow pages through)
+│   ├── tool-pills/           wraps ls/read/find/grep/bash/write/edit tool RENDERING only
+│   ├── sudo/                 sudo_run tool — confirm dialog + masked password prompt
+│   └── herdr-title/          renames the herdr pane to `Pi - <cwd>` on session start
 ├── pi-interactive-subagents/ subagent tool + /plan dispatch; vendored, exports
 │                             programmatic launchSubagent/watchSubagent API
 ├── pi-test-runner/           run_tests tool, launches a test-runner agent via ↑
 ├── pi-sem/                   sem_* tools, wraps the external `sem` CLI (@ataraxy-labs/sem)
 ├── pi-teams-transcript/      teams_transcript tool + sync/summarize/weekly/push commands (MS Graph)
 ├── pi-pr-digest/             pr_digest tool + /pr-digest (gh CLI), standalone
-├── pi-sudo/                  sudo_run tool — confirm dialog + masked password prompt
 ├── pi-aven-context/          injects live aven workspace state at session_start
-├── pi-flow/                  PIV flow: /brainstorm /plan /implement /validate /feedback
-│                             + /flow orchestrator, gate tools (flow_phase_complete,
-│                             flow_land, flow_run_attempt, spec_approve, flow_submit),
-│                             flow-status widget, effect gate, run journal + durable
-│                             run server, /flow-diagram HTML renderer, /flow-cost
-│                             rollup + three-renderer observability (Prometheus v2
-│                             state gauges, Loki transition events, Tempo step spans —
-│                             PMR-ZV9Y), Herdr plugin;
-│                             also owns the absorbed plan-tools/, review/, sonarqube/,
-│                             pr-quality/, worktree/ modules (pi-planning, pi-review,
-│                             pi-worktree were retired into it)
-└── pi-herdr-title/           renames the herdr pane to `Pi - <cwd>` on session start
+└── pi-flow/                  PIV flow: /brainstorm /plan /implement /validate /feedback
+                              + /flow orchestrator, gate tools (flow_phase_complete,
+                              flow_land, flow_run_attempt, spec_approve, flow_submit),
+                              flow-status widget, effect gate, run journal + durable
+                              run server, /flow-diagram HTML renderer, /flow-cost
+                              rollup + three-renderer observability (Prometheus v2
+                              state gauges, Loki transition events, Tempo step spans —
+                              PMR-ZV9Y), Herdr plugin;
+                              also owns the absorbed plan-tools/, review/, sonarqube/,
+                              pr-quality/, worktree/ modules (pi-planning, pi-review,
+                              pi-worktree were retired into it)
 ```
 
 pi-flow internally shares code across its modules rather than being split into more
 packages — this is deliberate (see `README.md`: "Shared helpers are co-located with
-their only consumer"). Don't extract a new package for a helper used by exactly one
+their only consumer"). rifle-batteries does the same at package scale: the seven
+micro-extensions share `rifle-batteries/shared/` (config loader, migration, ui-lock)
+instead of being split back out. Don't extract a new package for a helper used by exactly one
 other file; keep them next to each other like `pi-flow/shared` does.
 
 ## Cross-package dependencies: exactly one, deliberately
@@ -98,10 +103,10 @@ for 3 exec calls).
 
 | Package | External binary/API | Why |
 |---|---|---|
-| `pi-bootstrap` | none (fs only) | symlink AGENTS.md |
+| `rifle-batteries/bootstrap` | none (fs only) | symlink AGENTS.md |
 | `pi-flow` (plan-tools) | `aven` (optional), `acli` + `git-town` (jira_create_branch) | planning state lives in aven; branch derivation for Jira tickets |
 | `pi-aven-context` | `aven` (`aven prime`) | inject live workspace state at session start |
-| `pi-sudo` | `sudo -S` | root command execution behind confirm + password overlay |
+| `rifle-batteries/sudo` | `sudo -S` | root command execution behind confirm + password overlay |
 | `pi-sem` | `sem` CLI (`@ataraxy-labs/sem`, optional dep) | entity-aware git diff/impact/context/blame |
 | `pi-flow/review` | `git`, `gh`, optional `ocr`, + reviewer agent & ocr scout via `pi-interactive-subagents` | checkout PRs, diff branches/commits, ocr second opinion |
 | `pi-flow/sonarqube` | SonarCloud REST API (`sonarFetch`) | coverage + issues |
@@ -111,7 +116,7 @@ for 3 exec calls).
 | `pi-pr-digest` | `gh` CLI | PR author/comment/review status across an org |
 | `pi-flow` | `aven`, `herdr`, `git`/`gh` (via gate tools), optional OTLP/HTTP + Pushgateway + Loki | PIV phases; aven labels as run state; herdr panes for flow-view/flow-view-replay/spec-review; the v2 state vocabulary (PMR-ZV9Y) renders to Prometheus/Loki/Tempo; telemetry + cost metrics are opt-in |
 | `pi-flow/worktree` | `herdr`, `git`, optional `acli`/`gh`/`git-town` + package manager | create/list/bind/remove/prune worktree workspaces |
-| `pi-desktop-notify` | `notify-send`, herdr, ntfy | desktop notification on idle-after-work; also exports the node-only `./notify` subpath (`dispatchNotification`) consumed by pi-flow's flow-state pages |
+| `rifle-batteries/desktop-notify` | `notify-send`, herdr, ntfy | desktop notification on idle-after-work; also exports the node-only `./notify` subpath (`dispatchNotification`) consumed by pi-flow's flow-state pages |
 
 ## Next
 

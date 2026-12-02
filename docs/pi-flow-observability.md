@@ -25,7 +25,7 @@ truth, and it has **three renderers** (the one design problem PMR-ZV9Y solved �
 | **Loki** | transition-event log lines | the live-session writer fan-out `telemetry/dispatch.ts` → `telemetry/loki.ts` (config-gated) | `<telemetry.loki.endpoint>/loki/api/v1/push` → Loki | per-run state timeline (what happened, when, why) |
 | **Tempo** | OTLP/HTTP JSON spans (phases + **step spans** since PMR-ZV9Y 4.1) | `telemetry/` (live, every pi process) | Caddy `:4478` → Tempo | trace tree: phase → step → tool/gen |
 
-A **desktop notification** (via `@gtheys/pi-desktop-notify`) hangs off the same Loki fan-out and fires on
+A **desktop notification** (via `@gtheys/rifle-batteries/notify`) hangs off the same Loki fan-out and fires on
 `waiting_human` / `halted` only (§7). Grafana alerting is the independent second channel (§6).
 
 **Prometheus is the after-the-fact rollup, re-rendered live.** Metrics are derived from the journal, not measured in
@@ -147,7 +147,7 @@ flowchart LR
         WRITER --> JOURNAL["run journal jsonl"]
         WRITER -->|state-change and step events| DISP["telemetry dispatcher"]
         DISP -->|JSON lines| LOKI["telemetry/loki.ts pusher"]
-        DISP -->|waiting_human or halted| DN["pi-desktop-notify notify"]
+        DISP -->|waiting_human or halted| DN["rifle-batteries notify"]
         DISP -->|stepStart and stepStop| TH["TelemetryHandle step spans"]
     end
     subgraph daemon["pi-flow daemon node-only"]
@@ -534,7 +534,7 @@ Body shape: `{"streams":[{"stream":{...labels},"values":[[<ns>, line]]}]}`.
 - **`/ready` 503 ≠ broken.** The endpoint answered `204` to four pushes and the streams were queryable as
   `{job="pi-flow"}` on 2026-11-25 even while its `/ready` returned `503` — do not gate a live check on `/ready`.
 
-## 7. Desktop notifications (pi-desktop-notify)
+## 7. Desktop notifications (rifle-batteries desktop-notify)
 
 The notify sink shares the fan-out handler bag and is guarded **separately** from the Loki push, so neither failure
 costs the other.
@@ -546,13 +546,13 @@ costs the other.
 - **Gate scope (PMR-5N7T):** the switch is **session-scoped** — re-read at `session_start` and `/flow` start only.
   A session started before a config flip keeps its previous in-memory gate until restart. The config → resolver →
   gate wiring is pinned end-to-end by `packages/pi-flow/test/notify-killswitch.test.ts`.
-- **Competing producers (PMR-5N7T):** pi-desktop-notify's own `ui_prompt_start` and `agent_end` hooks are independent
-  of this switch and use its config plus the persisted `/notify` toggle. A fully silent desktop check therefore needs
-  both pi-flow's `notify.desktop.enabled=false` and pi-desktop-notify's desktop channel, `notifyOnPrompt`, or master
+- **Competing producers (PMR-5N7T):** the desktop-notify module's own `ui_prompt_start` and `agent_end` hooks are independent
+  of this switch and use the module's own config plus the persisted `/notify` toggle. A fully silent desktop check therefore needs
+  both pi-flow's `notify.desktop.enabled=false` and the desktop-notify module's desktop channel, `notifyOnPrompt`, or master
   toggle off.
-- **Plumbing:** dynamic `import('@gtheys/pi-desktop-notify/notify')` (the **optional** subpath export — absent/broken
+- **Plumbing:** dynamic `import('@gtheys/rifle-batteries/notify')` (the **optional** subpath export — absent/broken
   package → one journal note, channel off for the session, never a load-time crash, never a throw into the loop).
-  pi-desktop-notify's OWN config then governs which channels (desktop / herdr / ntfy) actually fire; pi-flow only
+  The desktop-notify module's OWN config then governs which channels (desktop / herdr / ntfy) actually fire; pi-flow only
   decides whether a flow event pages at all (D3).
 - **Message** (`dispatchNotification(cfg, summary, body)`): summary `pi-flow <ref>: <state>`; body uses the same
   `expectedAction` map the board renders — `<expectedAction> — reason: <reason>` for `waiting_human`,
@@ -813,14 +813,14 @@ that morning was PMR-GY01, a different ref — not PMR-MSFG; no artificial halt 
 | `tools/{code-review,run-attempt,deviation}.ts` | v2 emissions at the gate boundaries through the writer seam (§4). |
 | `flow/ask-emitter.ts` | **Generic mid-turn ask emitter (PMR-0NRH; receives its writer, never constructs one):** `createAskEmitter(deps)` → `{onToolCall, onToolFinalized}`, wired in `index.ts` on the `tool_call` / `tool_result` / `tool_execution_end` hooks. Journals `state-change{waiting_human, human_ask_pending}` **before** a plain `ask_user_question` blocks and `state-change{running}` when the call finalizes — the one wait the settle-based loop emission cannot see (§4). Two-tier dedupe (`parentToolCallId` primary, journal-tail secondary) on the open; refcounted + reason-checked, Map-gated close (fail-open at open, fail-closed at close) — the secondary dedupe and the close read the tail through ONE module-local helper, `lastV2StateRecord`, so the close never demands more of the journal than the open did (finding P2-a). Heartbeat oracle for the loop's live-wait lease (PMR-422Q): while ANY tracked ask is in-flight — plain or nested — it pings `loop.renewLiveWaitLease(ref)` on an unref'd interval, in-process only, zero journal records (§4). |
 | `flow/step-output.ts` | `flow_submit` advisory registry hint (`isRegisteredStep`), never rejects. |
-| `telemetry/dispatch.ts` | **`createEventFanoutWriter`** (the one session-side fan-out) + `createTelemetryHandlers` + the **notify sink** (`shouldNotifyState`/`notifySummary`/`notifyBody`/`createNotifySink`, dynamic import of `@gtheys/pi-desktop-notify/notify`). |
+| `telemetry/dispatch.ts` | **`createEventFanoutWriter`** (the one session-side fan-out) + `createTelemetryHandlers` + the **notify sink** (`shouldNotifyState`/`notifySummary`/`notifyBody`/`createNotifySink`, dynamic import of `@gtheys/rifle-batteries/notify`). |
 | `telemetry/loki.ts` | **fail-silent Loki pusher** (§6) — `buildLokiStream`/`buildEventLokiLabels`/`pushLokiEvent`. |
 | `telemetry/index.ts` | **Tempo step spans** (§8) — `stepSpanId`, `stepStart`/`stepStop`, `closePhaseSteps`/`closeOpenSteps`. Plus the unchanged OTLP root/phase/session/adhoc spans. |
 | `telemetry/attributes.ts` / `content.ts` / `exporter.ts` | Env → attributes, opt-in content capture, OTLP/HTTP JSON POST (unchanged). |
 | `flow/cost.ts`, `flow/cost-rows.ts`, `flow/cost-rows-journal.ts`, `flow/cost-rows-push.ts`, `flow/cost-rows-rows.ts`, `flow/cost-command.ts`, `flow/cost-autopush.ts` | `/flow-cost` rollup, the `buildPushBody` cost family, push to `<url>/metrics/job/pi-flow/ref/<ref>` (unchanged). |
 | `flow/push.ts` | Node-only Pushgateway plumbing: `pushToGateway`, `fetchGroupBody`, `filterGroupLines` (the `#`-line drop behind the TYPE-line rule). |
 | `config.ts` / `config.schema.json` | The config boundary: `telemetry.loki` + `notify.desktop` blocks (TypeBox + checked-in schema mirror). |
-| `packages/pi-desktop-notify/notify.ts` | **`./notify` subpath** — node-only `dispatchNotification(config, summary, body)` + re-exported `loadConfig`, consumed dynamically by the fan-out. |
+| `packages/rifle-batteries/desktop-notify/notify.ts` | **`./notify` subpath** — node-only `dispatchNotification(config, summary, body)` + re-exported `loadConfig`, consumed dynamically by the fan-out. |
 | `index.ts` | Wiring: the one `createEventFanoutWriter` wrap at the session `EventWriter`, late-bound `lokiSettings` / `notifyDesktop` / `telemetryHandle`, and the three `ask-emitter` hook registrations (PMR-0NRH) which must receive that same wrapped writer. |
 | `packages/pi-interactive-subagents/.../flow-env.ts` | `applyFlowEnv`: copies the `PI_FLOW_*` stamp + `PI_SUBAGENT_NAME` into every spawned worker's env. |
 | tests | `test/vocabulary.test.ts`, `ask-emitter.test.ts`, `run-state-v2.test.ts`, `state-metrics.test.ts`, `run-health-v2.test.ts`, `reconcile-tombstone-v2.test.ts`, `run-liveness-pattern-v2.test.ts`, `telemetry-step-spans.test.ts`, `loki-pusher.test.ts`, `telemetry-dispatch.test.ts`, `notify-hook.test.ts`, `config-*.test.ts`. Run `bun test packages/pi-flow`; also `bunx @biomejs/biome check packages/pi-flow`, `bunx tsc -p tsconfig.json --noEmit`. |
@@ -901,7 +901,7 @@ Tempo's 14 d retention removes the traces.
   established mechanism; inspect the actual external pipeline before attributing the label to a producer.
 - ~~Desktop-notification negative leg FAILED on PMR-MSFG (2026-11-29).~~ **Resolved by PMR-5N7T:** the accepted ntfy
   evidence shows no pi-flow page for the flipped ask; the visible page is consistent with the pre-restart session's
-  earlier halt. See §7 for the timeline and the independent pi-desktop-notify switches. Per-event config reloading
+  earlier halt. See §7 for the timeline and the independent desktop-notify switches. Per-event config reloading
   remains a possible design change, not a fix required for the observed failure.
 
 ## Incident 2026-11-07 (evening): TP-1VFZ had no plan/implement/orchestrator cost

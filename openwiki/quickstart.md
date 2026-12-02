@@ -81,15 +81,17 @@ Bump versions manually in each `packages/*/package.json` before releasing.
 ```
 pi-my-rifle-ext/
 ├── packages/       # bun workspace packages — one per pi extension group
-│                   #   (ask-user-question, prompt-snippets, interactive-subagents,
-│                   #    test-runner, sem, tool-pills, desktop-notify,
-│                   #    teams-transcript, pr-digest, bootstrap, sudo, aven-context,
-│                   #    herdr-title, flow — flow absorbed the retired planning,
-│                   #    review and worktree packages)
+│                   #   (rifle-batteries, interactive-subagents, test-runner, sem,
+│                   #    teams-transcript, pr-digest, aven-context, flow — flow
+│                   #    absorbed the retired planning, review and worktree
+│                   #    packages; rifle-batteries (PMR-8YDK) absorbed the seven
+│                   #    micro-extensions: bootstrap, ask-user-question,
+│                   #    prompt-snippets, tool-pills, desktop-notify, sudo,
+│                   #    herdr-title)
 ├── skills/         # SKILL.md-driven agent skills (engineering/tools)
 ├── prompts/        # slash-command prompt templates
 ├── themes/         # theme JSON (tokyo-night)
-├── agents/AGENTS.md  # symlinked to ~/.pi/agent/AGENTS.md by pi-bootstrap on startup
+├── agents/AGENTS.md  # symlinked to ~/.pi/agent/AGENTS.md by rifle-batteries' bootstrap module on startup
 ├── mise.toml, biome.json, lefthook.yml, tsconfig.json
 ```
 
