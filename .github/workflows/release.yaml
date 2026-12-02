@@ -87,6 +87,8 @@ jobs:
         run: bun run audit:pack
       - name: Assert versions match the tag
         run: bun run release verify "${GITHUB_REF_NAME#v}"
+      - name: Assert CHANGELOG has a section for this version
+        run: bun run release notes "${GITHUB_REF_NAME#v}" > /dev/null
       # AIDEV-NOTE: dependency-first order comes from `release changed`
       # (PUBLISH_ORDER in packages/rifle-batteries/bootstrap/release/changed.ts) —
       # dependencies must be on npm before dependents, or dependents would
