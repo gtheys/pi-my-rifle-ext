@@ -53,3 +53,85 @@ jobs:
         run: bun run release notes "${GITHUB_REF_NAME#dry-v}" > /dev/null
       - name: Publish dry-run (nothing is published)
         run: npm publish --workspaces --access public --dry-run
+
+  publish:
+    name: Publish (v tag — npm)
+    if: ${{ !startsWith(github.ref_name, 'dry-v') && startsWith(github.ref_name, 'v') }}
+    runs-on: ubuntu-latest
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - name: Check out repository (full history for tag diffs)
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      # AIDEV-NOTE: bun pinned to match mise.toml; bump both together.
+      - name: Set up Bun (pinned in mise.toml)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      # AIDEV-NOTE: registry-url makes setup-node write the auth .npmrc so
+      # NODE_AUTH_TOKEN (the NPM_TOKEN secret) authenticates npm publish.
+      - name: Set up Node (pinned in mise.toml)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Install dependencies (fails on lockfile drift)
+        run: bun install --frozen-lockfile
+      - name: Run checks
+        run: bun run check
+      # AIDEV-NOTE: audit:pack is NOT part of `bun run check` — the release gate
+      # must invoke it explicitly (scout: package-audit only runs on demand).
+      - name: Audit package tarballs
+        run: bun run audit:pack
+      - name: Assert versions match the tag
+        run: bun run release verify "${GITHUB_REF_NAME#v}"
+      # AIDEV-NOTE: dependency-first order comes from `release changed`
+      # (PUBLISH_ORDER in packages/rifle-batteries/bootstrap/release/changed.ts) —
+      # dependencies must be on npm before dependents, or dependents would
+      # reference an unpublished version. The skip-if-published pre-check makes
+      # job re-runs idempotent after partial failures. pkgs is captured before
+      # the loop so a `release changed` failure fails the step (a plain
+      # `for x in $(...)` would swallow the CLI's exit code).
+      - name: Publish changed packages (dependency order, skip published)
+        run: |
+          pkgs="$(bun run release changed "${GITHUB_REF_NAME}")"
+          for pkg in $pkgs; do
+            name="$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).name)" "${pkg}/package.json")"
+            ver="$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).version)" "${pkg}/package.json")"
+            if npm view "${name}@${ver}" version >/dev/null 2>&1; then
+              echo "==> ${name}@${ver} already published — skipping"
+              continue
+            fi
+            echo "==> publishing ${pkg} (${name}@${ver})"
+            npm publish --workspace "$pkg" --access public
+          done
+
+  github-release:
+    name: GitHub release (v tag — changelog excerpt)
+    needs: publish
+    if: ${{ !startsWith(github.ref_name, 'dry-v') && startsWith(github.ref_name, 'v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository (default depth — release notes needs no history)
+        uses: actions/checkout@v6
+      # AIDEV-NOTE: bun pinned to match mise.toml; bump both together. No
+      # install step — the release CLI is dependency-free by design (Key
+      # Decision #2), so bun alone runs it from the checked-out tree.
+      - name: Set up Bun (pinned in mise.toml)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Render the changelog excerpt for this version
+        run: bun run release notes "${GITHUB_REF_NAME#v}" > release-notes.md
+      # AIDEV-NOTE: preinstalled gh CLI + the workflow token — no third-party
+      # release action and no PAT. The separate job lets a failed release be
+      # re-run without re-publishing. --verify-tag fails the release instead
+      # of silently pointing it at the wrong commit.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md --verify-tag
