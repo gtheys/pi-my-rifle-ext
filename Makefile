@@ -14,13 +14,12 @@ test:
 check:
 	npm run check
 
-# Release a new version
+# Release a new version via the release-train CLI (bump/verify/...)
+# AIDEV-NOTE: the old make targets published unversioned workspaces directly
+# (npm publish --workspaces); the tag-driven workflow in
+# openwiki/workflows/release.md is the only publish path now.
 release:
 	npm run release
-
-# Run a dry-run release
-release-dry-run:
-	npm run release:dry-run
 
 # Apply automatic fixes
 fix:
@@ -35,9 +34,8 @@ help:
 	@echo "  fix              Apply lint + format fixes"
 	@echo "  test             Run tests across all workspaces"
 	@echo "  check            lint + typecheck + test (full CI pass)"
-	@echo "  release          Publish all packages to npm"
-	@echo "  release-dry-run  Dry-run publish (shows tarball contents)"
+	@echo "  release          release-train CLI (bump/verify/…) — see openwiki/workflows/release.md"
 	@echo "  help             Show this message"
 	@echo ""
 
-.PHONY: fmt lint test check release release-dry-run fix help
+.PHONY: fmt lint test check release fix help

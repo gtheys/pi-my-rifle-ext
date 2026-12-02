@@ -21,8 +21,7 @@
     "audit:pack": "node scripts/package-audit.mjs",
     "pi-lock:check": "node scripts/pi-lock.mjs check",
     "pi-lock:verify": "node scripts/pi-lock.mjs verify",
-    "release": "npm publish --workspaces --access public",
-    "release:dry-run": "npm publish --workspaces --access public --dry-run"
+    "release": "bun packages/rifle-batteries/bootstrap/release/cli.ts"
   },
   "pi": {
     "extensions": [
