@@ -21,7 +21,8 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui'
-import { Type } from '@sinclair/typebox'
+import { Type } from 'typebox'
+import { withUILock } from '../shared/ui-lock.ts'
 import { loadConfig, scaffoldGlobalConfig } from './config.ts'
 
 interface AskOption {
@@ -759,47 +760,6 @@ async function askMultiChoiceDialog(
   return [{ type: 'other', label: trimmed, value: trimmed }]
 }
 
-// AIDEV-NOTE: Shared UI mutex. ctx.ui.custom()/editor can only handle one
-// active call at a time, so ALL pop-up-style tools (ask_user_question, quiz,
-// ...) must serialize against each other, not just against themselves. One
-// mutex lives on globalThis so separate extension files share it without
-// importing each other.
-interface SharedUiLock {
-  withLock<T>(fn: () => T | Promise<T>): Promise<T>
-}
-
-const SHARED_UI_LOCK_KEY = '__piSharedUiLock'
-
-type GlobalWithUiLock = typeof globalThis & {
-  __piSharedUiLock?: SharedUiLock
-}
-
-function createUiLock(): SharedUiLock {
-  let chain: Promise<void> = Promise.resolve()
-  return {
-    withLock<T>(fn: () => T | Promise<T>): Promise<T> {
-      const prev = chain
-      let release: () => void = () => {}
-      chain = new Promise<void>((resolve) => {
-        release = resolve
-      })
-      return prev.then(fn).finally(() => release())
-    },
-  }
-}
-
-function getSharedUiLock(): SharedUiLock {
-  const g = globalThis as GlobalWithUiLock
-  if (!g[SHARED_UI_LOCK_KEY]) {
-    g[SHARED_UI_LOCK_KEY] = createUiLock()
-  }
-  return g[SHARED_UI_LOCK_KEY]
-}
-
-function withUILock<T>(fn: () => Promise<T>): Promise<T> {
-  return getSharedUiLock().withLock(fn)
-}
-
 // AIDEV-NOTE: The 7 base prompt guidelines. styleRules from the config file
 // are appended AFTER these — never before, never interleaved.
 export const BASE_PROMPT_GUIDELINES: readonly string[] = [
@@ -814,7 +774,8 @@ export const BASE_PROMPT_GUIDELINES: readonly string[] = [
 
 export default function askUserQuestion(pi: ExtensionAPI) {
   // AIDEV-NOTE (PMR-0MGS): config-driven question style rules. styleRules
-  // from pi-ask-user-question/config.json (global file, optionally replaced
+  // from pi-rifle-batteries/ask-user-question/config.json (global file,
+  // migrated from the legacy pi-ask-user-question/config.json — optionally replaced
   // whole-list by the project override — see config.ts) are appended verbatim
   // after BASE_PROMPT_GUIDELINES at registration time, so the user's
   // question-style preferences sit in the model's system prompt whenever it
