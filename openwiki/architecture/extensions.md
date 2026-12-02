@@ -3,10 +3,24 @@
 Deep-dive on each `packages/*` extension: what it registers, key files, and
 non-obvious implementation decisions worth knowing before you touch it.
 
-## pi-bootstrap
+## rifle-batteries (PMR-8YDK)
 
-- **File:** `packages/pi-bootstrap/index.ts` (37 lines)
-- **Registers:** `session_start` handler (only on `reason === 'startup'`).
+The distro's seven small single-purpose extensions consolidated into one
+installable package (`@gtheys/rifle-batteries`) — one root-manifest entry loads
+all of them. Each module was absorbed from its standalone `pi-*` package, one
+absorb per commit; the standalone packages are retired (their stubs in this
+document point here). Shared helpers live in `rifle-batteries/shared/`
+(config loader, migration, ui-lock) instead of duplicated per module.
+
+### bootstrap/ (absorbed from pi-bootstrap)
+
+- **Files:** `packages/rifle-batteries/bootstrap/index.ts` (+ `doctor/` —
+  types, env, checks, engine, render, cli).
+- **Registers:** `session_start` handler (only on `reason === 'startup'`); the
+  `/doctor` command, backed by the `bun run doctor` CLI (`doctor/cli.ts`) that
+  validates the whole installation — toolchain pins, `rifle.lock.json`, settings
+  registration, the AGENTS.md symlink, extension configs (see
+  [Testing & flake stress matrix](../workflows/testing.md)).
 - **What:** Symlinks this repo's `agents/AGENTS.md` → `~/.pi/agent/AGENTS.md` so the
   global agent picks up this repo's rules automatically. If a file/symlink already
   exists at the target, it **warns and skips** rather than overwriting — the user's
@@ -72,31 +86,15 @@ non-obvious implementation decisions worth knowing before you touch it.
   `Symbol.for(...)` globals; a fresh module load aborts the previous load's
   poll controller (`POLL_ABORT_KEY`) so old closures can't keep polling.
 
-## pi-ask-user-question
+## pi-ask-user-question (retired)
 
-- **Files:** `packages/pi-ask-user-question/index.ts` (+ test)
-- **Registers:** `ask_user_question` tool.
-- **What:** Lets the agent pause and ask the user exactly one question through an
-  interactive TUI dialog — free-form text, single-select, or multi-select — always
-  with an **Other** free-text escape hatch. Esc cancels; the tool result carries a
-  structured `details` object with `status: answered | cancelled | unavailable`.
-  In subagent child sessions the tool short-circuits before any UI: the
-  OR-pair gate (`isSubagentSession`, PMR-XQZM `588e85d`) returns the same
-  `unavailable` result shape as the no-UI branch, with the message routing
-  questions to `ask_owner` instead.
-- **Concurrency:** all pop-ups share a global UI mutex (keyed on `globalThis`) so
-  concurrent calls — or races with other pop-up tools — serialize instead of
-  corrupting the TUI.
+Absorbed into rifle-batteries (PMR-8YDK) as `packages/rifle-batteries/ask-user-question/` —
+see [rifle-batteries → ask-user-question/](#ask-user-question--absorbed-from-pi-ask-user-question) below.
 
-## pi-prompt-snippets
+## pi-prompt-snippets (retired)
 
-- **Files:** `packages/pi-prompt-snippets/index.ts`, `snippets/*.md`
-- **Registers:** alt+s keybinding + `/snippets` command; a widget showing active snippets.
-- **What:** One-shot prompt rules — toggle snippets on, send a message, and the active
-  bodies are prepended/appended to it. Toggles reset to all-off after each send and at
-  session start (one-shot, not sticky). Snippet files are markdown with frontmatter
-  (`name`, `description`, `placement: prepend|append`, `order`); the directory is
-  created on session start if missing.
+Absorbed into rifle-batteries (PMR-8YDK) as `packages/rifle-batteries/prompt-snippets/` —
+see [rifle-batteries → prompt-snippets/](#prompt-snippets--absorbed-from-pi-prompt-snippets) below.
 
 ## pi-pr-digest
 
@@ -111,29 +109,15 @@ non-obvious implementation decisions worth knowing before you touch it.
 Absorbed into pi-flow (PMR-K0ZV) as `packages/pi-flow/worktree/` — see
 [pi-flow → worktree/](#worktree--absorbed-from-pi-worktree) below.
 
-## pi-desktop-notify
+## pi-desktop-notify (retired)
 
-- **File:** `packages/pi-desktop-notify/index.ts` (158 lines)
-- **Registers:** `session_start`, `agent_start`, `agent_end` handlers; `/notify` command.
-- **What:** Fires a `notify-send` desktop notification when the agent finishes work,
-  but only if the user has been idle for `idleThresholdMs` (default 30s) — avoids
-  spamming during rapid back-and-forth. State (`enabled`, `idleThresholdMs`) persists
-  across sessions via a custom entry type (`desktop-notify-state`), replayed by
-  scanning entries backward on `session_start`.
-- **Commands:** `/notify`, `/notify on|off`, `/notify idle [seconds]`.
+Absorbed into rifle-batteries (PMR-8YDK) as `packages/rifle-batteries/desktop-notify/` —
+see [rifle-batteries → desktop-notify/](#desktop-notify--absorbed-from-pi-desktop-notify) below.
 
-## pi-tool-pills
+## pi-tool-pills (retired)
 
-- **Files:** `packages/pi-tool-pills/index.ts`, `pill.ts`, `diff-renderer.ts`
-- **Registers:** re-registers `ls`, `read`, `find`, `grep`, `bash` (colored pill labels
-  + collapsed output, 15-line default) and `write`/`edit` (Shiki syntax-highlighted
-  diffs via `registerDiffTools`).
-- **What:** Pure **rendering** layer — it wraps the harness's own
-  `create*ToolDefinition` factories and only changes how results are displayed in the
-  TUI, not tool behavior/semantics. Diff theme config loads from
-  `~/.pi/agent/settings.json` (fixed in `e58efbdd`).
-- **Dependency note:** pulls in `shiki`/`@shikijs/cli` for highlighting — the only
-  package in this repo with a real third-party rendering dependency.
+Absorbed into rifle-batteries (PMR-8YDK) as `packages/rifle-batteries/tool-pills/` —
+see [rifle-batteries → tool-pills/](#tool-pills--absorbed-from-pi-tool-pills) below.
 
 ## pi-test-runner ⚠️ experimental/WIP
 
@@ -220,19 +204,10 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   A vault copy is treated as done regardless of summary state — push never
   overwrites an existing vault note, so that file is canonical.
 
-## pi-sudo
+## pi-sudo (retired)
 
-- **Files:** `packages/pi-sudo/index.ts` (+ test)
-- **Registers:** `sudo_run` tool.
-- **What:** Executes a shell command as root behind a two-stage overlay: an
-  Allow/Deny confirmation showing the command + the AI's stated reason, then an
-  inline masked password field (60s inactivity timeout auto-denies). The password
-  is piped to `sudo -S` on stdin — never written to disk, never in tool results
-  (fixed a leak into command stdin in `484faa8`). Requires TUI mode; every call
-  re-prompts (no PAM caching). In subagent child sessions the two-stage
-  overlay is refused before any UI: the OR-pair gate (`isSubagentSession`,
-  PMR-XQZM `8aca764`) returns an error with `errorKind: 'no-ui'` — the
-  same shape as the TUI-less branch — rather than prompting for a password.
+Absorbed into rifle-batteries (PMR-8YDK) as `packages/rifle-batteries/sudo/` —
+see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
 
 ## pi-aven-context
 
@@ -494,7 +469,7 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   transition stream. (3) **Tempo** — live OTLP/HTTP spans per pi process
   (opt-in, metadata-only by default) now carry **step spans** under the phase
   spans (`telemetry/index.ts`, deterministic ids, export-once). The fan-out also
-  fires a desktop notification (`@gtheys/pi-desktop-notify`, optional dep,
+  fires a desktop notification (`@gtheys/rifle-batteries`, optional dep,
   `notify.desktop.enabled`) on `waiting_human`/`halted`; Grafana alerting is the
   independent second channel. Full stack (Caddy/Tempo/Loki/Pushgateway/Grafana
   wiring, boards, traps, cutover) is documented in
@@ -638,6 +613,92 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   `herdr worktree list`, no agents attached) are closed; everything else is
   skipped with a per-workspace reason. Merge/push stay manual — removal only
   checks the result.
+
+### ask-user-question/ (absorbed from pi-ask-user-question)
+
+- **Files:** `packages/rifle-batteries/ask-user-question/index.ts` (+ test,
+  `config.ts` + `config.schema.json`).
+- **Registers:** `ask_user_question` tool.
+- **What:** Lets the agent pause and ask the user exactly one question through an
+  interactive TUI dialog — free-form text, single-select, or multi-select — always
+  with an **Other** free-text escape hatch. Esc cancels; the tool result carries a
+  structured `details` object with `status: answered | cancelled | unavailable`.
+  In subagent child sessions the tool short-circuits before any UI: the
+  OR-pair gate (`isSubagentSession`, PMR-XQZM `588e85d`) returns the same
+  `unavailable` result shape as the no-UI branch, with the message routing
+  questions to `ask_owner` instead.
+- **Concurrency:** all pop-ups share the package-wide UI mutex (`shared/ui-lock.ts`)
+  so concurrent calls — or races with other pop-up tools (sudo's password prompt)
+  — serialize instead of corrupting the TUI.
+- **Config:** `styleRules` prompt guidelines, global at
+  `~/.pi/agent/pi-rifle-batteries/ask-user-question/config.json` (legacy
+  `pi-ask-user-question/` migrated, never destroyed) — see the
+  [package README](../../packages/rifle-batteries/README.md).
+
+### prompt-snippets/ (absorbed from pi-prompt-snippets)
+
+- **Files:** `packages/rifle-batteries/prompt-snippets/index.ts`, `snippets/*.md`
+- **Registers:** alt+s keybinding + `/snippets` command; a widget showing active snippets.
+- **What:** One-shot prompt rules — toggle snippets on, send a message, and the active
+  bodies are prepended/appended to it. Toggles reset to all-off after each send and at
+  session start (one-shot, not sticky). Snippet files are markdown with frontmatter
+  (`name`, `description`, `placement: prepend|append`, `order`); the directory is
+  created on session start if missing.
+
+### desktop-notify/ (absorbed from pi-desktop-notify)
+
+- **Files:** `packages/rifle-batteries/desktop-notify/index.ts`, `notify.ts`
+  (the node-only `./notify` subpath), `config.ts` + `config.schema.json`.
+- **Registers:** `session_start`, `agent_start`, `agent_end` handlers; `/notify` command.
+- **What:** Fires a `notify-send` desktop notification when the agent finishes work,
+  but only if the user has been idle for `idleThresholdMs` (default 30s) — avoids
+  spamming during rapid back-and-forth. Mirrored into herdr inside a herdr session,
+  plus optional ntfy push and a `notifyOnPrompt` page on blocking prompts. State
+  (`enabled`, `idleThresholdMs`) persists across sessions via a custom entry type
+  (`desktop-notify-state`), replayed by scanning entries backward on `session_start`.
+- **Commands:** `/notify`, `/notify on|off`, `/notify idle [seconds]`.
+- **Config:** `~/.pi/agent/pi-rifle-batteries/desktop-notify/config.json` (legacy
+  `pi-desktop-notify/` migrated, never destroyed) — the same config the `./notify`
+  subpath consumers (pi-flow) page through.
+
+### tool-pills/ (absorbed from pi-tool-pills)
+
+- **Files:** `packages/rifle-batteries/tool-pills/index.ts`, `pill.ts`,
+  `diff-renderer.ts`, `icons.ts`, `fff.ts`
+- **Registers:** re-registers `ls`, `read`, `find`, `grep`, `bash` (colored pill labels
+  + collapsed output, 15-line default) and `write`/`edit` (Shiki syntax-highlighted
+  diffs via `registerDiffTools`).
+- **What:** Pure **rendering** layer — it wraps the harness's own
+  `create*ToolDefinition` factories and only changes how results are displayed in the
+  TUI, not tool behavior/semantics. Diff theme config loads from
+  `~/.pi/agent/settings.json` (fixed in `e58efbdd`).
+- **fff frecency index:** find/grep results are accelerated by the fff frecency
+  index of the session cwd (built-in SDK fallback); its database lives at
+  `~/.pi/agent/pi-rifle-batteries/tool-pills/fff/` (a legacy `pi-tool-pills/fff/`
+  dir is migrated there on first load, never destroyed).
+- **Dependency note:** pulls in `shiki`/`@shikijs/cli` for highlighting — the only
+  package in this repo with a real third-party rendering dependency.
+
+### sudo/ (absorbed from pi-sudo)
+
+- **Files:** `packages/rifle-batteries/sudo/index.ts` (+ test)
+- **Registers:** `sudo_run` tool.
+- **What:** Executes a shell command as root behind a two-stage overlay: an
+  Allow/Deny confirmation showing the command + the AI's stated reason, then an
+  inline masked password field (60s inactivity timeout auto-denies). The password
+  is piped to `sudo -S` on stdin — never written to disk, never in tool results
+  (fixed a leak into command stdin in `484faa8`). Requires TUI mode; every call
+  re-prompts (no PAM caching). In subagent child sessions the two-stage
+  overlay is refused before any UI: the OR-pair gate (`isSubagentSession`,
+  PMR-XQZM `8aca764`) returns an error with `errorKind: 'no-ui'` — the
+  same shape as the TUI-less branch — rather than prompting for a password.
+
+### herdr-title/ (absorbed from pi-herdr-title)
+
+- **Files:** `packages/rifle-batteries/herdr-title/index.ts`
+- **Registers:** `session_start` handler only.
+- **What:** Renames the current herdr pane to `Pi - <cwd>` on session start, so
+  panes are identifiable in the workspace; a no-op outside herdr.
 
 ## Next
 

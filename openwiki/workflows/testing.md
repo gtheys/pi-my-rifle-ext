@@ -15,7 +15,7 @@ post-fix matrix, gates, and honest report.
 | Lint/typecheck | `bun run check` (repo root) | Biome + tsc + mermaid |
 
 Above these per-package suites sits the machine-level gate: `bun run doctor`
-(`packages/pi-bootstrap/doctor/`) verifies the whole installation — toolchain pins,
+(`packages/rifle-batteries/bootstrap/doctor/`) verifies the whole installation — toolchain pins,
 `rifle.lock.json`, settings registration, the `AGENTS.md` symlink, extension configs,
 and upstream drift — and exits non-zero on any hard failure. It runs as step 7/8 of
 `./install.sh` and can be run anytime; warnings (optional binaries, drift) never flip

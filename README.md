@@ -78,7 +78,14 @@ pi-my-rifle-ext/
 │   ├── pi-pr-digest/        # pr_digest tool + /pr-digest command (gh CLI)
 │   ├── pi-aven-context/     # aven workspace state session-start context
 │   ├── pi-flow/             # PIV flow orchestrator (phases, gate tools, run-state journal, Herdr viewer, review/sonarqube/pr-quality)
-│   └── pi-herdr-title/      # renames the herdr pane to `Pi - <cwd>` on session start
+│   └── rifle-batteries/     # the distro's small single-purpose extensions, consolidated (PMR-8YDK)
+│       ├── bootstrap/         # symlinks agents/AGENTS.md; /doctor + `bun run doctor` validate the installation
+│       ├── ask-user-question/ # ask_user_question tool (interactive TUI dialogs)
+│       ├── prompt-snippets/   # one-shot prompt snippets (alt+s / /snippets)
+│       ├── tool-pills/        # pill badges + collapsed output + Shiki diffs for ls/read/find/grep/bash/write/edit
+│       ├── desktop-notify/    # /notify command + the ./notify subpath pi-flow pages through
+│       ├── sudo/              # sudo_run tool (Allow/Deny confirm + masked password prompt)
+│       └── herdr-title/       # renames the herdr pane to `Pi - <cwd>` on session start
 ├── skills/            # Skills (each in a subdirectory with SKILL.md)
 │   ├── engineering/
 │   └── tools/
