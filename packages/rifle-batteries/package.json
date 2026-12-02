@@ -37,6 +37,9 @@
     "bootstrap/doctor/engine.ts",
     "bootstrap/doctor/render.ts",
     "bootstrap/doctor/cli.ts",
+    "ask-user-question/index.ts",
+    "ask-user-question/config.ts",
+    "ask-user-question/config.schema.json",
     "prompt-snippets/index.ts",
     "prompt-snippets/snippets/",
     "desktop-notify/index.ts",
@@ -48,6 +51,7 @@
   "pi": {
     "extensions": [
       "./bootstrap/index.ts",
+      "./ask-user-question/index.ts",
       "./prompt-snippets/index.ts",
       "./desktop-notify/index.ts",
       "./sudo/index.ts",

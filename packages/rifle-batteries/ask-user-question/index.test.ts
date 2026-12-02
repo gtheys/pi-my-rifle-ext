@@ -33,12 +33,14 @@ import askUserQuestion, {
   sortAnswers,
 } from './index.ts'
 
-// AIDEV-NOTE (PMR-0MGS): file-scoped hermetic agent dir. askUserQuestion now
-// reads pi-ask-user-question/config.json under getAgentDir() at registration,
-// so every test in this file (including the pre-existing guard suites) must
-// resolve getAgentDir() into a throwaway dir — bun runs test files in
-// separate worker processes, so a file-scoped env override cannot leak into
-// sibling suites, and it is restored in afterAll for safety.
+// AIDEV-NOTE (PMR-0MGS): file-scoped hermetic agent dir. askUserQuestion
+// reads pi-rifle-batteries/ask-user-question/config.json under getAgentDir()
+// at registration (PMR-8YDK 7.1 — migrated from the legacy
+// pi-ask-user-question/ dir), so every test in this file (including the
+// pre-existing guard suites) must resolve getAgentDir() into a throwaway
+// dir — bun runs test files in separate worker processes, so a file-scoped
+// env override cannot leak into sibling suites, and it is restored in
+// afterAll for safety.
 const agentDir = mkdtempSync(path.join(tmpdir(), 'pi-auq-agent-'))
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR
 
@@ -55,16 +57,28 @@ afterAll(() => {
   rmSync(agentDir, { recursive: true, force: true })
 })
 
-function writeAgentConfig(content: string): string {
-  const dir = path.join(agentDir, 'pi-ask-user-question')
+function writeUnifiedConfigAt(agentRoot: string, content: string): string {
+  const dir = path.join(agentRoot, 'pi-rifle-batteries', 'ask-user-question')
   mkdirSync(dir, { recursive: true })
   const file = path.join(dir, 'config.json')
   writeFileSync(file, content)
   return file
 }
 
+function writeLegacyConfigAt(agentRoot: string, content: string): string {
+  const dir = path.join(agentRoot, 'pi-ask-user-question')
+  mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'config.json')
+  writeFileSync(file, content)
+  return file
+}
+
+function writeAgentConfig(content: string): string {
+  return writeUnifiedConfigAt(agentDir, content)
+}
+
 function removeAgentConfig(): void {
-  rmSync(path.join(agentDir, 'pi-ask-user-question'), {
+  rmSync(path.join(agentDir, 'pi-rifle-batteries', 'ask-user-question'), {
     recursive: true,
     force: true,
   })
@@ -461,25 +475,29 @@ describe('loadConfig (PMR-0MGS)', () => {
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR
     process.env.PI_CODING_AGENT_DIR = agentRoot
     try {
-      mkdirSync(path.join(agentRoot, 'pi-ask-user-question'), {
-        recursive: true,
-      })
-      writeFileSync(
-        path.join(agentRoot, 'pi-ask-user-question', 'config.json'),
+      writeUnifiedConfigAt(
+        agentRoot,
         JSON.stringify({ styleRules: ['global rule'] }),
       )
-      mkdirSync(path.join(project, '.pi', 'pi-ask-user-question'), {
-        recursive: true,
-      })
+      mkdirSync(
+        path.join(project, '.pi', 'pi-rifle-batteries', 'ask-user-question'),
+        {
+          recursive: true,
+        },
+      )
+      const projectConfig = path.join(
+        project,
+        '.pi',
+        'pi-rifle-batteries',
+        'ask-user-question',
+        'config.json',
+      )
       writeFileSync(
-        path.join(project, '.pi', 'pi-ask-user-question', 'config.json'),
+        projectConfig,
         JSON.stringify({ styleRules: ['project rule'] }),
       )
       expect(loadConfig(project)).toEqual({ styleRules: ['project rule'] })
-      writeFileSync(
-        path.join(project, '.pi', 'pi-ask-user-question', 'config.json'),
-        JSON.stringify({ styleRules: [] }),
-      )
+      writeFileSync(projectConfig, JSON.stringify({ styleRules: [] }))
       expect(loadConfig(project)).toEqual({ styleRules: [] })
     } finally {
       if (previousAgentDir === undefined) {
@@ -498,11 +516,8 @@ describe('loadConfig (PMR-0MGS)', () => {
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR
     process.env.PI_CODING_AGENT_DIR = agentRoot
     try {
-      mkdirSync(path.join(agentRoot, 'pi-ask-user-question'), {
-        recursive: true,
-      })
-      writeFileSync(
-        path.join(agentRoot, 'pi-ask-user-question', 'config.json'),
+      writeUnifiedConfigAt(
+        agentRoot,
         JSON.stringify({ styleRules: ['global rule'] }),
       )
       expect(loadConfig(project)).toEqual({ styleRules: ['global rule'] })
@@ -546,11 +561,20 @@ describe('config-driven prompt guidelines (PMR-0MGS)', () => {
     const project = mkdtempSync(path.join(tmpdir(), 'pi-auq-proj-'))
     const previousCwd = process.cwd()
     try {
-      mkdirSync(path.join(project, '.pi', 'pi-ask-user-question'), {
-        recursive: true,
-      })
+      mkdirSync(
+        path.join(project, '.pi', 'pi-rifle-batteries', 'ask-user-question'),
+        {
+          recursive: true,
+        },
+      )
       writeFileSync(
-        path.join(project, '.pi', 'pi-ask-user-question', 'config.json'),
+        path.join(
+          project,
+          '.pi',
+          'pi-rifle-batteries',
+          'ask-user-question',
+          'config.json',
+        ),
         JSON.stringify({ styleRules: ['project rule'] }),
       )
       process.chdir(project)
@@ -649,9 +673,10 @@ describe('config-driven prompt guidelines (PMR-0MGS)', () => {
 })
 
 // AIDEV-NOTE (PMR-0MGS): scaffold contract — best-effort default write into
-// the global agent dir, never overwriting existing files, schema kept as a
-// machine mirror of the bundled config.schema.json, failures swallowed.
-// Each test isolates PI_CODING_AGENT_DIR to its own temp root.
+// the unified global dir (pi-rifle-batteries/ask-user-question, PMR-8YDK
+// 7.1), never overwriting existing files, schema kept as a machine mirror of
+// the bundled config.schema.json, failures swallowed. Each test isolates
+// PI_CODING_AGENT_DIR to its own temp root.
 describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
   function withAgentDir<T>(agentRoot: string, fn: () => T): T {
     const previous = process.env.PI_CODING_AGENT_DIR
@@ -674,25 +699,36 @@ describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
     )
   }
 
-  it('creates the default config and schema when the global dir is missing', () => {
+  function unifiedSchemaFile(agentRoot: string): string {
+    return path.join(
+      agentRoot,
+      'pi-rifle-batteries',
+      'ask-user-question',
+      'config.schema.json',
+    )
+  }
+
+  function unifiedConfigFile(agentRoot: string): string {
+    return path.join(
+      agentRoot,
+      'pi-rifle-batteries',
+      'ask-user-question',
+      'config.json',
+    )
+  }
+
+  it('creates the default config and schema when neither config exists (PMR-8YDK)', () => {
     const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
     try {
       withAgentDir(agentRoot, () => {
         scaffoldGlobalConfig()
-        const configFile = path.join(
-          agentRoot,
-          'pi-ask-user-question',
-          'config.json',
-        )
+        const configFile = unifiedConfigFile(agentRoot)
         expect(readFileSync(configFile, 'utf8')).toBe(
           '{\n  "$schema": "config.schema.json",\n  "styleRules": []\n}\n',
         )
-        const schemaFile = path.join(
-          agentRoot,
-          'pi-ask-user-question',
-          'config.schema.json',
+        expect(readFileSync(unifiedSchemaFile(agentRoot), 'utf8')).toBe(
+          bundledSchemaContent(),
         )
-        expect(readFileSync(schemaFile, 'utf8')).toBe(bundledSchemaContent())
       })
     } finally {
       rmSync(agentRoot, { recursive: true, force: true })
@@ -703,13 +739,14 @@ describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
     const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
     try {
       withAgentDir(agentRoot, () => {
-        const dir = path.join(agentRoot, 'pi-ask-user-question')
-        mkdirSync(dir, { recursive: true })
-        const configFile = path.join(dir, 'config.json')
-        const custom = '{"styleRules":["keep me"]}'
-        writeFileSync(configFile, custom, 'utf8')
+        const configFile = writeUnifiedConfigAt(
+          agentRoot,
+          '{"styleRules":["keep me"]}',
+        )
         scaffoldGlobalConfig()
-        expect(readFileSync(configFile, 'utf8')).toBe(custom)
+        expect(readFileSync(configFile, 'utf8')).toBe(
+          '{"styleRules":["keep me"]}',
+        )
       })
     } finally {
       rmSync(agentRoot, { recursive: true, force: true })
@@ -720,13 +757,9 @@ describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
     const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
     try {
       withAgentDir(agentRoot, () => {
-        const dir = path.join(agentRoot, 'pi-ask-user-question')
-        mkdirSync(dir, { recursive: true })
-        const configFile = path.join(dir, 'config.json')
-        const broken = '{ not json'
-        writeFileSync(configFile, broken, 'utf8')
+        const configFile = writeUnifiedConfigAt(agentRoot, '{ not json')
         scaffoldGlobalConfig()
-        expect(readFileSync(configFile, 'utf8')).toBe(broken)
+        expect(readFileSync(configFile, 'utf8')).toBe('{ not json')
         expect(() => loadConfig(agentRoot)).toThrow(/not valid JSON/)
         expect(() => loadConfig(agentRoot)).toThrow(configFile)
       })
@@ -739,9 +772,8 @@ describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
     const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
     try {
       withAgentDir(agentRoot, () => {
-        const dir = path.join(agentRoot, 'pi-ask-user-question')
-        mkdirSync(dir, { recursive: true })
-        const schemaFile = path.join(dir, 'config.schema.json')
+        const schemaFile = unifiedSchemaFile(agentRoot)
+        mkdirSync(path.dirname(schemaFile), { recursive: true })
         writeFileSync(schemaFile, '{"stale": true}', 'utf8')
         scaffoldGlobalConfig()
         expect(readFileSync(schemaFile, 'utf8')).toBe(bundledSchemaContent())
@@ -753,18 +785,16 @@ describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
 
   it('a scaffold failure does not throw and the factory still registers neutrally', () => {
     const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
-    const dir = path.join(agentRoot, 'pi-ask-user-question')
-    mkdirSync(dir, { recursive: true })
-    chmodSync(dir, 0o555)
+    chmodSync(agentRoot, 0o555)
     try {
       withAgentDir(agentRoot, () => {
         expect(() => scaffoldGlobalConfig()).not.toThrow()
-        expect(existsSync(path.join(dir, 'config.json'))).toBe(false)
+        expect(existsSync(unifiedConfigFile(agentRoot))).toBe(false)
         const tool = captureAskTool()
         expect(tool.promptGuidelines).toEqual([...BASE_PROMPT_GUIDELINES])
       })
     } finally {
-      chmodSync(dir, 0o755)
+      chmodSync(agentRoot, 0o755)
       rmSync(agentRoot, { recursive: true, force: true })
     }
   })
@@ -773,16 +803,143 @@ describe('scaffoldGlobalConfig (PMR-0MGS)', () => {
     const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-scaf-'))
     try {
       withAgentDir(agentRoot, () => {
-        const configFile = path.join(
-          agentRoot,
-          'pi-ask-user-question',
-          'config.json',
-        )
-        expect(existsSync(configFile)).toBe(false)
+        expect(existsSync(unifiedConfigFile(agentRoot))).toBe(false)
         captureAskTool()
-        expect(readFileSync(configFile, 'utf8')).toBe(
+        expect(readFileSync(unifiedConfigFile(agentRoot), 'utf8')).toBe(
           `${JSON.stringify(DEFAULT_ASK_USER_QUESTION_CONFIG, null, 2)}\n`,
         )
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+})
+
+// AIDEV-NOTE: PMR-8YDK — the migration contract pinned end-to-end through
+// scaffoldGlobalConfig/loadConfig/the factory: a legacy
+// pi-ask-user-question/config.json is copied to the unified
+// pi-rifle-batteries/ask-user-question/ dir BEFORE any default scaffold (so
+// the user's real config is never shadowed), old bytes are never touched,
+// and a malformed migrated config still throws at the boundary while the
+// factory still degrades to the base guidelines (PMR-0WJ7).
+describe('legacy config migration (PMR-8YDK)', () => {
+  function withAgentDir<T>(agentRoot: string, fn: () => T): T {
+    const previous = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_DIR = agentRoot
+    try {
+      return fn()
+    } finally {
+      if (previous === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR
+      } else {
+        process.env.PI_CODING_AGENT_DIR = previous
+      }
+    }
+  }
+
+  it('legacy-only global config: values load, unified copy appears, old file byte-identical', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-mig-'))
+    try {
+      withAgentDir(agentRoot, () => {
+        const legacyBody = JSON.stringify({ styleRules: ['legacy rule'] })
+        const legacy = writeLegacyConfigAt(agentRoot, legacyBody)
+
+        expect(loadConfig(agentRoot)).toEqual({ styleRules: ['legacy rule'] })
+
+        const unified = path.join(
+          agentRoot,
+          'pi-rifle-batteries',
+          'ask-user-question',
+          'config.json',
+        )
+        expect(existsSync(unified)).toBe(true)
+        expect(readFileSync(unified, 'utf8')).toBe(legacyBody)
+        // Never-destroy: the legacy file survives byte-identical.
+        expect(readFileSync(legacy, 'utf8')).toBe(legacyBody)
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('scaffold migrates the legacy config instead of clobbering it with defaults', () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-mig-'))
+    try {
+      withAgentDir(agentRoot, () => {
+        const legacyBody = JSON.stringify({
+          styleRules: ['keep me via migration'],
+        })
+        writeLegacyConfigAt(agentRoot, legacyBody)
+
+        scaffoldGlobalConfig()
+
+        const unified = path.join(
+          agentRoot,
+          'pi-rifle-batteries',
+          'ask-user-question',
+          'config.json',
+        )
+        expect(readFileSync(unified, 'utf8')).toBe(legacyBody)
+        expect(readFileSync(unified, 'utf8')).not.toBe(
+          `${JSON.stringify(DEFAULT_ASK_USER_QUESTION_CONFIG, null, 2)}\n`,
+        )
+        // Schema mirror still lands at the unified dir.
+        expect(
+          readFileSync(
+            path.join(
+              agentRoot,
+              'pi-rifle-batteries',
+              'ask-user-question',
+              'config.schema.json',
+            ),
+            'utf8',
+          ),
+        ).toBe(
+          readFileSync(
+            new URL('./config.schema.json', import.meta.url),
+            'utf8',
+          ),
+        )
+      })
+    } finally {
+      rmSync(agentRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('malformed MIGRATED config still throws at the boundary and the factory still degrades (PMR-0WJ7)', async () => {
+    const agentRoot = mkdtempSync(path.join(tmpdir(), 'pi-auq-mig-'))
+    try {
+      await withAgentDir(agentRoot, async () => {
+        const legacyBody = '{ not json'
+        writeLegacyConfigAt(agentRoot, legacyBody)
+
+        const handlers = new Map<string, SessionStartHandler>()
+        const tool = captureAskTool(handlers)
+        expect(tool.promptGuidelines).toEqual([...BASE_PROMPT_GUIDELINES])
+
+        // The malformed bytes were migrated, not repaired or replaced.
+        const unified = path.join(
+          agentRoot,
+          'pi-rifle-batteries',
+          'ask-user-question',
+          'config.json',
+        )
+        expect(readFileSync(unified, 'utf8')).toBe(legacyBody)
+        expect(() => loadConfig(agentRoot)).toThrow(/not valid JSON/)
+
+        const sessionStart = handlers.get('session_start')
+        expect(sessionStart).toBeDefined()
+        const notifications: CapturedNotification[] = []
+        await sessionStart?.(
+          makeSessionStartEvent(),
+          makeSessionStartContext(notifications),
+        )
+        expect(notifications).toHaveLength(1)
+        expect(notifications[0]?.type).toBe('error')
+        expect(notifications[0]?.message).toContain('pi-ask-user-question')
+        expect(notifications[0]?.message).toContain(unified)
+        expect(notifications[0]?.message).toContain('not valid JSON')
+        expect(notifications[0]?.message).toContain('default')
       })
     } finally {
       rmSync(agentRoot, { recursive: true, force: true })

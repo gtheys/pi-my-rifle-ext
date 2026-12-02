@@ -26,6 +26,21 @@ arrive with their absorbs, not before. -->
 
 ## Configuration
 
+### ask-user-question
+
+Global config lives at `~/.pi/agent/pi-rifle-batteries/ask-user-question/config.json` (a legacy `~/.pi/agent/pi-ask-user-question/config.json` is migrated there on first load and never destroyed). A project override at `<cwd>/.pi/pi-rifle-batteries/ask-user-question/config.json` replaces the global `styleRules` list per project. Each `styleRules` entry is appended verbatim as a prompt guideline for `ask_user_question`, so your question-style preferences are in the model's context every time it asks a question (config changes need a session restart).
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `styleRules` | string[] | `[]` | Question-style rules, appended in order after the tool's 7 base guidelines |
+
+```json
+{
+  "$schema": "config.schema.json",
+  "styleRules": []
+}
+```
+
 ### desktop-notify
 
 Global config lives at `~/.pi/agent/pi-rifle-batteries/desktop-notify/config.json` (a legacy `~/.pi/agent/pi-desktop-notify/config.json` is migrated there on first load and never destroyed). A project override at `<cwd>/.pi/pi-rifle-batteries/desktop-notify/config.json` wins per-section. Create the file (and the `ntfy` section) to enable ntfy pushes — the channel is off while the section is absent.
