@@ -53,6 +53,7 @@ cd pi-my-rifle-ext
 | Document | Covers |
 |---|---|
 | [OpenWiki quickstart](openwiki/quickstart.md) | Repository overview, architecture, workflows, domain concepts, operations, testing — start here |
+| [Release runbook](openwiki/workflows/release.md) | Cutting a distro release: lockstep versions, dry-v/v tags, publishing, recovery |
 | [PIV flow guide](docs/piv-flow.md) | The flow itself: phases, gates, lifecycle labels, run journal |
 | [Flow mode map](docs/piv-flow-modes.md) | Work mode vs personal mode — what decides it, what changes |
 | [Personal flow](docs/piv-flow-personal.md) · [Work flow](docs/piv-flow-work.md) | Mode-specific phase guides |

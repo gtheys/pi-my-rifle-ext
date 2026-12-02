@@ -46,6 +46,20 @@ When working in this repository, read the OpenWiki quickstart first, then follow
 - Plan/subtask acceptance criteria and flow artifacts must print the `cd` form —
   see the `feature-plan-aven` and `implement-plan-aven` skills.
 
+## Release train #release-train
+
+- Releases are tag-driven: push `dry-vX.Y.Z` to rehearse (publish is a dry run,
+  no npm token needed), `vX.Y.Z` to publish. The tag is the publish truth —
+  the workflow asserts versions match the tag before anything ships.
+- Versions bump in lockstep (root `package.json` + every publishable
+  `packages/*/package.json`) via `bun run release bump X.Y.Z`; verify with
+  `bun run release verify`.
+- **NEVER `npm publish` locally.** The release CLI never publishes; the
+  tag-triggered workflow is the only publish path.
+- `CHANGELOG.md` is manually curated (Keep a Changelog, one whole-train
+  section per release) — a tag without a matching section fails the release.
+- Full runbook: [openwiki/workflows/release.md](openwiki/workflows/release.md).
+
 ## Style and code conventions
 
 - TypeScript is strict (`tsconfig.json`) and ESM (`type: module`). Keep explicit `.ts` suffixes on local imports.
