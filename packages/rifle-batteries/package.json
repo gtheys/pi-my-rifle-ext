@@ -37,12 +37,17 @@
     "bootstrap/doctor/render.ts",
     "bootstrap/doctor/cli.ts",
     "prompt-snippets/index.ts",
-    "prompt-snippets/snippets/"
+    "prompt-snippets/snippets/",
+    "desktop-notify/index.ts",
+    "desktop-notify/notify.ts",
+    "desktop-notify/config.ts",
+    "desktop-notify/config.schema.json"
   ],
   "pi": {
     "extensions": [
       "./bootstrap/index.ts",
       "./prompt-snippets/index.ts",
+      "./desktop-notify/index.ts",
       "./herdr-title/index.ts"
     ]
   },

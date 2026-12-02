@@ -15,8 +15,9 @@
  * - `/notify idle 60` — set idle threshold to 60 seconds
  * - `/notify test`    — send a test notification on every enabled channel
  *
- * Channel configuration lives in pi-desktop-notify/config.json (global +
- * project override); see config.ts and the README.
+ * Channel configuration lives in pi-rifle-batteries/desktop-notify/config.json
+ * (global + project override, migrated from the legacy pi-desktop-notify/ dir);
+ * see config.ts and the README.
  *
  * State persists across sessions via appendEntry.
  */
@@ -78,8 +79,9 @@ export default function (pi: ExtensionAPI) {
 
   // AIDEV-NOTE: PMR-ZV9Y 5.1 — the channel blocks lived here until 5.1 moved
   // them verbatim to notify.ts:dispatchNotification so pi-flow can reuse the
-  // user's channel config through the '@gtheys/pi-desktop-notify/notify'
-  // subpath. Behavior (best-effort per channel) is unchanged; `config` is
+  // user's channel config through the '@gtheys/rifle-batteries/notify'
+  // subpath (PMR-8YDK 5.2 renamed the carrying package; the subpath itself is
+  // unchanged). Behavior (best-effort per channel) is unchanged; `config` is
   // passed in rather than closed over.
   const dispatch = (summary: string, body: string): Promise<void> =>
     dispatchNotification(config, summary, body)

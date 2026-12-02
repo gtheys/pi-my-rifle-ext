@@ -3,8 +3,9 @@
 // `createNotifySink` plus its composition into
 // `createTelemetryHandlers().onStateChange`. The DYNAMIC IMPORT is injected (a
 // fake DesktopNotifyModule), so no test touches the real
-// '@gtheys/pi-desktop-notify/notify' package, its config file, or a desktop
-// notification daemon.
+// '@gtheys/rifle-batteries/notify' subpath (PMR-8YDK 5.2 renamed the carrying
+// package; was '@gtheys/pi-desktop-notify/notify'), its config file, or a
+// desktop notification daemon.
 //
 // What the suite locks down (the subtask's acceptance criteria):
 //   (1) notify fires EXACTLY on waiting_human / halted state-change events,
@@ -176,7 +177,7 @@ function notifyFake(opts: NotifyFakeOptions = {}): NotifyFake {
     fake.loads += 1
     if (opts.importFails === true) {
       return Promise.reject(
-        new Error("Cannot find package '@gtheys/pi-desktop-notify'"),
+        new Error("Cannot find package '@gtheys/rifle-batteries'"),
       )
     }
     if (opts.importHangs === true) {
@@ -369,8 +370,8 @@ test('sink: a throwing desktop getter is swallowed, notifies nothing, stays off'
 })
 
 test('sink: a module namespace without the consumed surface notes once', async () => {
-  // A wrong-version pi-desktop-notify: the import resolves but the members do
-  // not exist, so the TypeError is a channel failure (ONE line, then off).
+  // A wrong-version desktop-notify module: the import resolves but the members
+  // do not exist, so the TypeError is a channel failure (ONE line, then off).
   const fake = notifyFake({ brokenModule: true })
   const fanout = createEventFanoutWriter(probeWriter(), fake.handlers)
 
@@ -401,7 +402,7 @@ test('waiting_human through the fan-out notifies with the expected-action body',
   assert.deepEqual(
     fake.loadedCwds,
     [SESSION_CWD],
-    'pi-desktop-notify loads ITS OWN config with the session cwd',
+    'the desktop-notify module loads ITS OWN config with the session cwd',
   )
   assert.equal(fake.lokiBodies.length, 1, 'the Loki sink ran too')
 })
@@ -481,7 +482,7 @@ test('recordJournalOnly notifies too (one dispatcher, both seams)', async () => 
   assert.equal(fake.dispatched.length, 1)
 })
 
-test('missing/broken pi-desktop-notify → ONE warn note, channel off, never throws', async () => {
+test('missing/broken @gtheys/rifle-batteries notify → ONE warn note, channel off, never throws', async () => {
   const fake = notifyFake({ importFails: true })
   const fanout = createEventFanoutWriter(probeWriter(), fake.handlers)
 
@@ -496,7 +497,7 @@ test('missing/broken pi-desktop-notify → ONE warn note, channel off, never thr
 
   assert.deepEqual(fake.dispatched, [])
   assert.equal(fake.notes.length, 1, 'at most ONE warn line')
-  assert.match(fake.notes[0].error, /pi-desktop-notify/)
+  assert.match(fake.notes[0].error, /rifle-batteries/)
   assert.equal(fake.notes[0].ref, 'PMR-ZV9Y')
   assert.equal(fake.loads, 1, 'a failed import is not retried per event')
   assert.equal(fake.lokiBodies.length, 3, 'the Loki sink is unaffected')
@@ -615,30 +616,30 @@ test('index.ts wires the notify sink into the production handler bag', () => {
   )
 })
 
-test('pi-desktop-notify is an OPTIONAL workspace dependency (absence degrades)', () => {
+test('@gtheys/rifle-batteries is an OPTIONAL workspace dependency (absence degrades)', () => {
   const pkg = JSON.parse(sourceOf('package.json')) as {
     optionalDependencies?: Record<string, string>
     dependencies?: Record<string, string>
   }
   assert.equal(
-    pkg.optionalDependencies?.['@gtheys/pi-desktop-notify'],
+    pkg.optionalDependencies?.['@gtheys/rifle-batteries'],
     'workspace:*',
   )
   assert.equal(
-    pkg.dependencies?.['@gtheys/pi-desktop-notify'],
+    pkg.dependencies?.['@gtheys/rifle-batteries'],
     undefined,
     'a hard dependency would break installs without the notify package',
   )
 })
 
-test('dispatch.ts reaches pi-desktop-notify DYNAMICALLY only (no static edge)', () => {
+test('dispatch.ts reaches the notify subpath DYNAMICALLY only (no static edge)', () => {
   const dispatch = sourceOf('telemetry/dispatch.ts')
   const staticEdges = dispatch
     .split('\n')
     .filter(
       (line) =>
         line.trimStart().startsWith('import') &&
-        line.includes('@gtheys/pi-desktop-notify'),
+        line.includes('@gtheys/rifle-batteries'),
     )
   assert.deepEqual(
     staticEdges,
@@ -646,7 +647,7 @@ test('dispatch.ts reaches pi-desktop-notify DYNAMICALLY only (no static edge)', 
     'an optional dependency must never become a static import',
   )
   assert.ok(
-    dispatch.includes("'@gtheys/pi-desktop-notify/notify'"),
+    dispatch.includes("'@gtheys/rifle-batteries/notify'"),
     'the production loader references the 5.1 ./notify subpath',
   )
 })

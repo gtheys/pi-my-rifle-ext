@@ -49,14 +49,6 @@
         "@earendil-works/pi-coding-agent": "*",
       },
     },
-    "packages/pi-desktop-notify": {
-      "name": "@gtheys/pi-desktop-notify",
-      "version": "0.1.1",
-      "peerDependencies": {
-        "@earendil-works/pi-coding-agent": "*",
-        "typebox": "*",
-      },
-    },
     "packages/pi-flow": {
       "name": "@gtheys/pi-flow",
       "version": "0.1.0",
@@ -67,7 +59,7 @@
         "@mariozechner/pi-tui": "npm:@earendil-works/pi-tui@^1.7.0",
       },
       "optionalDependencies": {
-        "@gtheys/pi-desktop-notify": "workspace:*",
+        "@gtheys/rifle-batteries": "workspace:*",
       },
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
@@ -289,8 +281,6 @@
     "@gtheys/pi-ask-user-question": ["@gtheys/pi-ask-user-question@workspace:packages/pi-ask-user-question"],
 
     "@gtheys/pi-aven-context": ["@gtheys/pi-aven-context@workspace:packages/pi-aven-context"],
-
-    "@gtheys/pi-desktop-notify": ["@gtheys/pi-desktop-notify@workspace:packages/pi-desktop-notify"],
 
     "@gtheys/pi-flow": ["@gtheys/pi-flow@workspace:packages/pi-flow"],
 
