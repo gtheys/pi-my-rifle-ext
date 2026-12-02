@@ -192,19 +192,29 @@ function stderrSuffix(stderr: string): string {
 // AIDEV-NOTE: checkConfigs validates with the SAME mechanism the extensions
 // themselves use — TypeBox Value.Check at the config boundary (repo AGENTS.md
 // rule), mirroring packages/pi-flow/config.ts:325-343. Schemas are discovered
-// dynamically (every packages/<dir>/config.schema.json — sorted for a
-// deterministic row order), so new schema-carrying packages are covered
+// dynamically at two depths — packages/<dir>/config.schema.json (flat key
+// <dir>) and packages/<pkg>/<sub>/config.schema.json (nested key <pkg>/<sub>,
+// e.g. rifle-batteries/desktop-notify, PMR-8YDK) — full keys sorted for a
+// deterministic row order, so new schema-carrying packages are covered
 // without touching this file. The user config location mirrors the extension
 // convention <agentDir>/<packageDirName>/config.json (dir name = package dir
-// name, no npm scope) — verified at pi-flow/config.ts:303 and
-// pi-desktop-notify/config.ts:169-177 — EXCEPT where CONFIG_DIR_OVERRIDES
-// below maps a package to its real config dir. A missing packages/ dir yields
-// zero discoveries (repo-level breakage surfaces via the other checks).
+// name, no npm scope — pi-flow/config.ts) — EXCEPT where CONFIG_DIR_OVERRIDES
+// below maps a package to its real config dir, and for nested keys, whose
+// configs live in the UNIFIED dir pi-<pkg>/<sub> (loader seam:
+// rifle-batteries/shared/config-loader.ts BATTERIES_CONFIG_DIR). When the
+// unified config is absent, a nested key also checks its pre-consolidation
+// legacy dir pi-<sub> (e.g. pi-desktop-notify) and validates there instead —
+// never both — so pre-migration machines stay covered. A missing packages/
+// dir yields zero discoveries (repo-level breakage surfaces via the other
+// checks).
 // AIDEV-NOTE: real-machine sweep (PMR-RTFY 4.3) caught two schema packages
 // whose config dir deliberately differs from the package dir name — the
 // default-dir convention missed the user's actual configs entirely. Each
 // entry cites the extension's own loader; add an entry (with its source
-// seam) whenever a new package picks an odd config dir name.
+// seam) whenever a new package picks an odd config dir name. Nested
+// discovery keys (<pkg>/<sub>) deliberately stay OUT of this map — their
+// unified pi-<pkg>/<sub> dir is derived in configDirName below; an entry
+// here would still take precedence if a special case ever appears.
 const CONFIG_DIR_OVERRIDES: Record<string, string> = {
   // packages/pi-interactive-subagents/pi-extension/subagents/config.ts:11,93
   // (SUBAGENTS_CONFIG_DIR = 'pi-subagents'; join(agentDir, dir, 'config.json'))
@@ -214,12 +224,34 @@ const CONFIG_DIR_OVERRIDES: Record<string, string> = {
   'pi-test-runner': 'test-runner',
 }
 
+// AIDEV-NOTE: PMR-8YDK — nested discovery keys (<pkg>/<sub>) are the
+// rifle-batteries consolidation's sub-schemas; their user config lives in
+// the unified dir pi-<pkg>/<sub> (loader seam: rifle-batteries/shared/
+// config-loader.ts BATTERIES_CONFIG_DIR + <sub>). Flat keys keep the
+// dir-name convention (config dir == package dir name).
 function configDirName(packageDir: string): string {
   const override = CONFIG_DIR_OVERRIDES[packageDir]
   if (override !== undefined) return override
+  if (packageDir.includes('/')) return `pi-${packageDir}`
   return packageDir
 }
 
+// AIDEV-NOTE: PMR-8YDK — pre-consolidation config dir of a nested
+// sub-schema: the standalone <sub> package kept its config at
+// <agentDir>/pi-<sub>/ (e.g. pi-desktop-notify). checkConfigs consults this
+// only when the unified config is absent — never both locations.
+function legacyConfigDir(key: string): string | null {
+  const slash = key.indexOf('/')
+  if (slash === -1) return null
+  return `pi-${key.slice(slash + 1)}`
+}
+
+// AIDEV-NOTE: PMR-8YDK — discovery reads two levels: package-root schemas
+// (key <dir>) and one-level-deep sub-schemas (key <pkg>/<sub>, e.g.
+// rifle-batteries/desktop-notify). Full keys are sorted as plain strings
+// ('/' is just a character to the comparison) so row order stays
+// deterministic. Deeper nesting is deliberately not walked — no consumer
+// needs it yet.
 function discoverSchemaPackages(packagesDir: string): string[] {
   let entries: string[]
   try {
@@ -227,13 +259,24 @@ function discoverSchemaPackages(packagesDir: string): string[] {
   } catch {
     return []
   }
-  const dirs: string[] = []
-  for (const entry of entries.sort()) {
+  const keys: string[] = []
+  for (const entry of entries) {
     if (existsSync(join(packagesDir, entry, 'config.schema.json'))) {
-      dirs.push(entry)
+      keys.push(entry)
+    }
+    let subs: string[]
+    try {
+      subs = readdirSync(join(packagesDir, entry))
+    } catch {
+      continue
+    }
+    for (const sub of subs) {
+      if (existsSync(join(packagesDir, entry, sub, 'config.schema.json'))) {
+        keys.push(`${entry}/${sub}`)
+      }
     }
   }
-  return dirs
+  return keys.sort()
 }
 
 type SchemaRead = { ok: true; schema: TSchema } | { ok: false; error: string }
@@ -313,13 +356,26 @@ export function checkConfigs(env: DoctorEnv): CheckResult[] {
       rows.push(failRow('ext configs', schemaRead.error))
       continue
     }
+    // Unified config dir first. When the unified config is absent, a nested
+    // key falls back to its pre-consolidation legacy dir (a pre-migration
+    // machine still holds the config at pi-<sub>) — never both locations.
     const configDir = configDirName(dir)
+    const legacyDir = legacyConfigDir(dir)
+    let activeDir = configDir
+    if (
+      legacyDir !== null &&
+      !existsSync(join(env.agentDir, configDir, 'config.json')) &&
+      existsSync(join(env.agentDir, legacyDir, 'config.json'))
+    ) {
+      activeDir = legacyDir
+    }
     // Row prefix names the package dir first (stable identity users know);
-    // when the config lives under an overridden dir, surface it in parens so
-    // the surprising location is visible in the table.
+    // when the config lives under a different dir (override, unified, or
+    // legacy), surface it in parens so the surprising location is visible in
+    // the table.
     let prefix = dir
-    if (configDir !== dir) prefix = `${dir} (${configDir})`
-    const configPath = join(env.agentDir, configDir, 'config.json')
+    if (activeDir !== dir) prefix = `${dir} (${activeDir})`
+    const configPath = join(env.agentDir, activeDir, 'config.json')
     if (!existsSync(configPath)) continue
     const configRead = readConfig(configPath)
     if (!configRead.ok) {
