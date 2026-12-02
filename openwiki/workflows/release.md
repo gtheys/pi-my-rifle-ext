@@ -47,12 +47,25 @@ the pinned toolchain exists to prevent.
 1. Curate `CHANGELOG.md`: turn the `[Unreleased]` section into
    `## [X.Y.Z] - YYYY-MM-DD`.
 2. `bun run release bump X.Y.Z` — writes `X.Y.Z` into the root
-   `package.json` and every publishable `packages/*/package.json`. The diff
-   touches only version lines; re-running with the same version is a no-op.
-3. `bun run release verify` — asserts all versions agree. Exit 1 names every
-   drifting file (`FAIL packages/pi-sem/package.json: 0.1.1 ≠ 0.2.0`).
-4. Commit `chore(release): vX.Y.Z` — changelog + version bumps in one
-   commit.
+   `package.json` and every publishable `packages/*/package.json`, and
+   rewrites every `@gtheys/*` dependency/optionalDependency pin that exactly
+   matches the old distro version to `X.Y.Z` (ranges and other specs are
+   untouched); re-running with the same version is a no-op. Then run
+   `bun install` — it confirms the rewritten pins resolve against the
+   workspace packages and refreshes `node_modules` (a pin left at the old
+   version makes this fail loudly against the npm registry). `bun.lock`
+   needs no re-resolution here (workspace deps resolve by path), but its
+   workspace `version` snapshots still read the old distro version: bun
+   never rewrites them on install, and a from-scratch regen would churn
+   external resolutions — so hand-correct those few `"version"` lines
+   under `workspaces` to `X.Y.Z` instead.
+3. `bun run release verify` — asserts all versions agree and no `@gtheys/*`
+   pin has drifted from `X.Y.Z`. Exit 1 names every drifting file
+   (`FAIL packages/pi-sem/package.json: 0.1.1 ≠ 0.2.0`).
+4. Commit `chore(release): vX.Y.Z` — changelog + version bumps + the
+   corrected `bun.lock` in one commit, so the rehearsal and publish
+   contracts below install exactly what the manifests declare via
+   `bun install --frozen-lockfile`.
 5. Optional rehearsal (recommended for the first release and after any
    workflow change): `git tag dry-vX.Y.Z && git push origin dry-vX.Y.Z`,
    watch the workflow run green through the dry-run publish, then delete
@@ -115,14 +128,14 @@ without cancel-in-progress — a publish is never cancelled mid-flight).
 |---|---|
 | Publish job fails mid-run | Re-run the failed job. The publish loop skips every `name@version` already on npm, so the re-run continues where it stopped. |
 | Publishes succeeded, GitHub release failed | Re-run the release job, or create the release by hand: `bun run release notes X.Y.Z > notes.md` then `gh release create vX.Y.Z --title vX.Y.Z --notes-file notes.md --verify-tag`. |
-| Tag doesn't match the versions | `release verify` fails naming the files — nothing was published. Fix the versions (`bun run release bump X.Y.Z`, curate the changelog), commit, then move the tag: `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`, re-tag the fix commit, push the tag again. |
+| Tag doesn't match the versions | `release verify` fails naming the files — nothing was published. Fix the versions (`bun run release bump X.Y.Z`, curate the changelog), run `bun install` and hand-correct `bun.lock`'s workspace `version` snapshots (happy path step 2), commit, then move the tag: `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`, re-tag the fix commit, push the tag again. |
 | A bad version actually reached npm | npm versions are immutable — that version is burned. Fix forward: bump to a new version and cut a fresh release. |
 | dry-v tag left behind | Harmless (previous-tag lookups only consider `v*`); delete it with `git push origin :refs/tags/dry-vX.Y.Z`. |
 
 ## CLI quick reference
 
 ```bash
-bun run release bump X.Y.Z    # write the distro version into root + all publishable packages
+bun run release bump X.Y.Z    # write the distro version + rewrite @gtheys/* pins in root + all publishable packages
 bun run release verify [tag]  # assert all versions agree (and match the tag when given)
 bun run release notes X.Y.Z   # print the CHANGELOG.md section for a version (exit 1 if absent)
 bun run release               # usage
