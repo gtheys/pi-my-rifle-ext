@@ -4,8 +4,8 @@
 // boundary contract preserved: JSON.parse → unknown → Value.Check → typed;
 // present-but-malformed throws a clear error naming the file (never silent
 // defaults). ENOENT → {} (missing layer). typebox (v1.x, shipped by pi
-// itself) is THE typebox package for rifle-batteries — @sinclair/typebox is
-// retired here. Config dirs are UNIFIED: getAgentDir()/pi-rifle-batteries/<ext>/
+// itself) is THE typebox package for rifle-batteries — the legacy sinclair
+// package is retired here. Config dirs are UNIFIED: getAgentDir()/pi-rifle-batteries/<ext>/
 // with an idempotent never-destroy migration from the legacy pi-<ext>/ dir
 // (see shared/migrate.ts). Reads are synchronous; ask-user-question needs
 // the value before registerTool returns (sync factory), and desktop-notify

@@ -38,7 +38,7 @@
       "./packages/pi-pr-digest/index.ts",
       "./packages/pi-aven-context/index.ts",
       "./packages/pi-flow/index.ts",
-      "./packages/pi-sudo/index.ts",
+      "./packages/rifle-batteries/sudo/index.ts",
       "./packages/rifle-batteries/herdr-title/index.ts"
     ],
     "skills": [

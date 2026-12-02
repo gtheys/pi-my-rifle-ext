@@ -36,7 +36,8 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui'
-import { Type } from '@sinclair/typebox'
+import { Type } from 'typebox'
+import { withUILock } from '../shared/ui-lock.ts'
 
 const ROOT_PROMPT_TIMEOUT_MS = 60_000
 export const MAX_OUTPUT_BYTES = 50 * 1024
@@ -92,7 +93,11 @@ export function buildSudoShellCommand(command: string): string {
 // PI_DENY_TOOLS / PI_SUBAGENT_WORKTREE, and unstamped panes (manual open /
 // intercom handover) keep today's behavior. Set-but-empty counts as absent
 // (matches the !! semantics). Replicated per package on purpose: AGENTS.md
-// forbids cross-package runtime deps.
+// forbids cross-package runtime deps. In-package note (PMR-8YDK): sudo and
+// ask-user-question now share the rifle-batteries package, but this PMR-XQZM
+// helper is deliberately NOT deduped (consolidation plan, Out of scope) —
+// each module keeps its own copy and the cross-install rationale above still
+// holds for standalone npm installs.
 export function isSubagentSession(
   env: Record<string, string | undefined>,
 ): boolean {
@@ -190,38 +195,6 @@ function makeDetails(
     ...(reason?.trim() ? { reason: reason.trim() } : {}),
     ...fields,
   }
-}
-
-// ── Shared UI mutex ───────────────────────────────────────────────────────────
-// AIDEV-NOTE: same globalThis key as @gtheys/pi-ask-user-question so any
-// popup-style tool (ask_user_question, sudo_run, ...) serializes against the
-// others without a cross-package dependency.
-interface SharedUiLock {
-  withLock<T>(fn: () => T | Promise<T>): Promise<T>
-}
-const SHARED_UI_LOCK_KEY = '__piSharedUiLock'
-type GlobalWithUiLock = typeof globalThis & { __piSharedUiLock?: SharedUiLock }
-
-function getSharedUiLock(): SharedUiLock {
-  const g = globalThis as GlobalWithUiLock
-  if (!g[SHARED_UI_LOCK_KEY]) {
-    let chain: Promise<void> = Promise.resolve()
-    g[SHARED_UI_LOCK_KEY] = {
-      withLock<T>(fn: () => T | Promise<T>): Promise<T> {
-        const prev = chain
-        let release: () => void = () => {}
-        chain = new Promise<void>((resolve) => {
-          release = resolve
-        })
-        return prev.then(fn).finally(() => release())
-      },
-    }
-  }
-  return g[SHARED_UI_LOCK_KEY]
-}
-
-function withUILock<T>(fn: () => Promise<T>): Promise<T> {
-  return getSharedUiLock().withLock(fn)
 }
 
 // ── Confirm + masked password overlay ────────────────────────────────────────

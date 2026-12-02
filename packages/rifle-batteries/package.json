@@ -29,6 +29,7 @@
     "herdr-title/index.ts",
     "shared/migrate.ts",
     "shared/config-loader.ts",
+    "shared/ui-lock.ts",
     "bootstrap/index.ts",
     "bootstrap/doctor/types.ts",
     "bootstrap/doctor/env.ts",
@@ -41,13 +42,15 @@
     "desktop-notify/index.ts",
     "desktop-notify/notify.ts",
     "desktop-notify/config.ts",
-    "desktop-notify/config.schema.json"
+    "desktop-notify/config.schema.json",
+    "sudo/index.ts"
   ],
   "pi": {
     "extensions": [
       "./bootstrap/index.ts",
       "./prompt-snippets/index.ts",
       "./desktop-notify/index.ts",
+      "./sudo/index.ts",
       "./herdr-title/index.ts"
     ]
   },
