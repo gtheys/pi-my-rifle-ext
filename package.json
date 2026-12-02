@@ -32,7 +32,7 @@
       "./packages/pi-test-runner/index.ts",
       "./packages/pi-interactive-subagents/pi-extension/subagents/index.ts",
       "./packages/pi-sem/index.ts",
-      "./packages/pi-tool-pills/index.ts",
+      "./packages/rifle-batteries/tool-pills/index.ts",
       "./packages/rifle-batteries/desktop-notify/index.ts",
       "./packages/pi-teams-transcript/index.ts",
       "./packages/pi-pr-digest/index.ts",

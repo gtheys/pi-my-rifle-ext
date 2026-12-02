@@ -36,9 +36,9 @@ export function phaseAccent(currentPhase: string | null): ThemeColor {
  * carries emphasis. */
 
 // AIDEV-NOTE (PMR-X7BH): raw SGR styling constants — narrow resets only,
-// never \x1b[0m in content rows (pi-tool-pills/icons.ts precedent). The
-// frame border re-opens its color after each row, and frameRow pads AFTER
-// these closes, so underlines never bleed into padding.
+// never \x1b[0m in content rows (rifle-batteries/tool-pills/icons.ts
+// precedent). The frame border re-opens its color after each row, and
+// frameRow pads AFTER these closes, so underlines never bleed into padding.
 const BOLD = '\x1b[1m'
 const BOLD_RST = '\x1b[22m'
 const ITALIC = '\x1b[3m'

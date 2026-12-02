@@ -42,6 +42,11 @@
     "ask-user-question/config.schema.json",
     "prompt-snippets/index.ts",
     "prompt-snippets/snippets/",
+    "tool-pills/index.ts",
+    "tool-pills/diff-renderer.ts",
+    "tool-pills/fff.ts",
+    "tool-pills/icons.ts",
+    "tool-pills/pill.ts",
     "desktop-notify/index.ts",
     "desktop-notify/notify.ts",
     "desktop-notify/config.ts",
@@ -53,10 +58,20 @@
       "./bootstrap/index.ts",
       "./ask-user-question/index.ts",
       "./prompt-snippets/index.ts",
+      "./tool-pills/index.ts",
       "./desktop-notify/index.ts",
       "./sudo/index.ts",
       "./herdr-title/index.ts"
     ]
+  },
+  "dependencies": {
+    "@ff-labs/fff-node": "^0.11.0",
+    "@shikijs/cli": "^4.3.1",
+    "diff": "^9.0.0",
+    "shiki": "^4.3.1"
+  },
+  "devDependencies": {
+    "@types/diff": "latest"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

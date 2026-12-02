@@ -14,15 +14,17 @@ manifest grow with every absorb.
 | bootstrap | Startup bootstrap — symlinks `agents/AGENTS.md` to `~/.pi/agent/AGENTS.md`; `/doctor` command + `bun run doctor` CLI validate the whole rifle installation | [./bootstrap/](./bootstrap/) |
 | ask-user-question | `ask_user_question` tool — pauses execution for interactive text / single-select / multi-select questions with an Other free-text escape hatch | [./ask-user-question/](./ask-user-question/) |
 | prompt-snippets | One-shot prompt snippets — alt+s / `/snippets` toggle menu, bodies prepended/appended to the next message, widget shows active set | [./prompt-snippets/](./prompt-snippets/) |
-| tool-pills | Colored pill badges for tool headers + Shiki-powered syntax-highlighted diffs for write/edit | [./tool-pills/](./tool-pills/) |
+| tool-pills | Colored pill badges + collapsed output for ls/read/find/grep/bash, Nerd Font file icons (`ls` renders as a tree; `PI_TOOL_PILLS_ICONS=off` disables), find/grep accelerated by the [@ff-labs/fff-node](https://www.npmjs.com/package/@ff-labs/fff-node) frecency index of the session cwd (falls back to the built-in SDK tools when unavailable), and Shiki-powered syntax-highlighted diffs for write/edit; its fff database lives at `~/.pi/agent/pi-rifle-batteries/tool-pills/fff/` (a legacy `~/.pi/agent/pi-tool-pills/fff/` is migrated there on first load and never destroyed) | [./tool-pills/](./tool-pills/) |
 | desktop-notify | `/notify` command — desktop notifications (notify-send) when pi finishes work after an idle period, mirrored into herdr inside a herdr session, plus ntfy push; also pages on blocking prompts | [./desktop-notify/](./desktop-notify/) |
 | sudo | `sudo_run` tool — root command execution behind an Allow/Deny confirmation + masked password prompt (password piped to `sudo -S`, never persisted); auto-denies after 60s of inactivity, and fires a best-effort attention alert (critical desktop notification + herdr `request` sound) while the prompt waits | [./sudo/](./sudo/) |
 | herdr-title | Renames the current herdr pane to `Pi - <cwd>` on session start, so panes are identifiable in the workspace; no-op outside herdr | [./herdr-title/](./herdr-title/) |
 
-<!-- AIDEV-NOTE: PMR-8YDK — seed table: rows are pre-seeded pointing at the
-future in-package module dirs and become real as each absorb lands (one per
-commit; desktop-notify landed in 5.2). Per-extension Configuration sections
-arrive with their absorbs, not before. -->
+<!-- AIDEV-NOTE: PMR-8YDK — seed table: rows were pre-seeded pointing at the
+future in-package module dirs and became real as each absorb landed (one per
+commit; desktop-notify landed in 5.2, tool-pills completed the set in 8.1 —
+all seven rows are real now). Per-extension Configuration sections arrive
+with their absorbs, not before; tool-pills has no config.json (its knobs are
+PI_TOOL_PILLS_ICONS and the migrated fff DB dir, documented in its row). -->
 
 ## Configuration
 
