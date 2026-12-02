@@ -1,0 +1,55 @@
+# AIDEV-NOTE: PMR-VYCV tag-driven release train. dry-v* tags REHEARSE (check +
+# audit:pack + version assert + changelog assert + npm publish --dry-run — nothing
+# is published, no npm token needed); v* tags PUBLISH the changed package set and
+# cut the GitHub release with the CHANGELOG excerpt. What you tag is what
+# publishes: every job asserts root + package versions match the tag first.
+# Bun version is pinned to match mise.toml; bump both together (see check.yaml).
+# npm provenance is deliberately omitted in the first cut — no id-token: write.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'dry-v*'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: Rehearsal (dry-v tag — nothing published)
+    if: startsWith(github.ref_name, 'dry-v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository (full history for tag diffs)
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      # AIDEV-NOTE: bun pinned to match mise.toml; bump both together.
+      - name: Set up Bun (pinned in mise.toml)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - name: Set up Node (pinned in mise.toml)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install dependencies (fails on lockfile drift)
+        run: bun install --frozen-lockfile
+      - name: Run checks
+        run: bun run check
+      # AIDEV-NOTE: audit:pack is NOT part of `bun run check` — the release gate
+      # must invoke it explicitly (scout: package-audit only runs on demand).
+      - name: Audit package tarballs
+        run: bun run audit:pack
+      - name: Assert versions match the tag
+        run: bun run release verify "${GITHUB_REF_NAME#dry-v}"
+      - name: Assert CHANGELOG has a section for this version
+        run: bun run release notes "${GITHUB_REF_NAME#dry-v}" > /dev/null
+      - name: Publish dry-run (nothing is published)
+        run: npm publish --workspaces --access public --dry-run
