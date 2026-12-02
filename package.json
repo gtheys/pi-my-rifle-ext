@@ -28,7 +28,7 @@
     "extensions": [
       "./packages/rifle-batteries/bootstrap/index.ts",
       "./packages/pi-ask-user-question/index.ts",
-      "./packages/pi-prompt-snippets/index.ts",
+      "./packages/rifle-batteries/prompt-snippets/index.ts",
       "./packages/pi-test-runner/index.ts",
       "./packages/pi-interactive-subagents/pi-extension/subagents/index.ts",
       "./packages/pi-sem/index.ts",
