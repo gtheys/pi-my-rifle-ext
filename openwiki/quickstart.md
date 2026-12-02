@@ -26,6 +26,12 @@ the lock; change the set by editing the lock, not by hand-running `pi install`.
 The lone manual install is `pi-per-commit-spend` (AI spend per git commit). See
 `README.md` "Companion Packages (installed separately)".
 
+Updating an existing checkout is one command: `git pull && mise run setup &&
+./install.sh` — the installer is idempotent and ends with the doctor self-check.
+The `settings.json` registration above **is** the install, so pulling and
+re-running the installer is the whole update. See [the release
+runbook](workflows/release.md) for what a new distro version contains.
+
 ## Local dev setup
 
 For the full one-command distro bootstrap (including pi packages and settings), run `./install.sh`.

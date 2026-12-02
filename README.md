@@ -39,6 +39,8 @@ cd pi-my-rifle-ext
 
 `./install.sh` installs the pinned bun toolchain, repo npm deps, and the external pi packages pinned in `rifle.lock.json` into global `~/.pi/agent`, registers this repo, and links `AGENTS.md`. It is idempotent — re-run after editing the lock (the installer reads it via `scripts/pi-lock.mjs specs`). It ends with a doctor self-check that aborts on hard failures — run `bun run doctor` anytime to re-verify the installation.
 
+Updating an existing checkout is one command: `git pull && mise run setup && ./install.sh` — the installer is idempotent and ends with the doctor self-check.
+
 ## Features
 
 1. **`/flow` gated delivery** — the PIV flow (`/brainstorm /plan /implement /validate /feedback`) with lifecycle labels owned by gate tools, a landing gate before push/PR, and a 3-attempt retry budget. See [`pi-flow`](packages/pi-flow/README.md).
