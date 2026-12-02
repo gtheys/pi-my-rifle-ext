@@ -622,8 +622,9 @@ test('@gtheys/rifle-batteries is an OPTIONAL workspace dependency (absence degra
     dependencies?: Record<string, string>
   }
   assert.equal(
-    pkg.optionalDependencies?.['@gtheys/rifle-batteries'],
-    'workspace:*',
+    typeof pkg.optionalDependencies?.['@gtheys/rifle-batteries'],
+    'string',
+    'the optional dependency must exist (any pinned spec — bump-safe)',
   )
   assert.equal(
     pkg.dependencies?.['@gtheys/rifle-batteries'],

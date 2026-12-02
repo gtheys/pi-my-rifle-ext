@@ -10,9 +10,9 @@ const DEP_SECTIONS = ['dependencies', 'optionalDependencies'] as const
 // @gtheys/* dependencies change (changed.test.ts self-verifies it against the
 // real package.json graph: every @gtheys/* dep must sit at a smaller index
 // than its dependent, and the list must cover exactly the non-private
-// workspace dirs). Deps must publish before dependents because npm rewrites
-// workspace:* specs at pack time — a repacked dependent would embed a
-// version its dependency hasn't shipped yet.
+// workspace dirs). Deps must publish before dependents because dependents
+// pin concrete lockstep versions — a dependent's packed spec names a
+// version its dependency must already have shipped to npm.
 export const PUBLISH_ORDER: readonly string[] = [
   'pi-interactive-subagents',
   'rifle-batteries',
@@ -51,10 +51,10 @@ export function changedDirsFromDiff(
 
 // AIDEV-NOTE: transitive closure by fixpoint iteration — if A changes, B
 // (depends on A) joins, then C (depends on B) joins on the next sweep because
-// B's repacked tarball changes the workspace:* spec C packs too. Only
+// B's lockstep bump rewrites the pinned version spec C packs too. Only
 // publishable dirs can join; private packages are skipped even when they
 // depend on a changed package (they never ship). optionalDependencies count:
-// npm rewrites their workspace:* specs in the packed tarball as well.
+// their pinned specs ship in the packed tarball as well.
 export function withDependencyClosure(
   changedDirs: readonly string[],
   depsByDir: ReadonlyMap<string, readonly string[]>,
@@ -145,10 +145,11 @@ function listVersionTags(repoRoot: string): string[] {
 }
 
 // Reads each workspace package.json and maps dir → DIR NAMES of its
-// @gtheys/* dependencies + optionalDependencies (the dep kinds whose
-// workspace:* specs npm rewrites in the packed tarball; devDependencies don't
-// ship). Names that don't resolve to a workspace dir are ignored — they are
-// external packages and cannot join a publish-order closure.
+// @gtheys/* dependencies + optionalDependencies (the dep kinds that pin
+// concrete lockstep versions and therefore ship in the packed tarball;
+// devDependencies don't ship). Names that don't resolve to a workspace dir
+// are ignored — they are external packages and cannot join a publish-order
+// closure.
 function workspaceDepDirs(
   repoRoot: string,
   workspaces: readonly WorkspacePackage[],

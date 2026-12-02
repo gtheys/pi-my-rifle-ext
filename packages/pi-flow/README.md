@@ -14,7 +14,7 @@ Runtime:
 
 | Package | Why | Used by |
 |---|---|---|
-| `@gtheys/pi-interactive-subagents` (`workspace:*`) | Spawn-and-watch substrate: launches agent sessions into herdr panes, keeps durable assignment records, steers results back | `review/review.ts` (reviewer spawn), `spec-review/publish.ts` (publish worker), `index.ts` (`hasLiveAssignmentForParent` + `hasPendingAskForParent` for the flow loop) |
+| `@gtheys/pi-interactive-subagents` (pinned `0.2.0`, lockstep-bumped each release) | Spawn-and-watch substrate: launches agent sessions into herdr panes, keeps durable assignment records, steers results back | `review/review.ts` (reviewer spawn), `spec-review/publish.ts` (publish worker), `index.ts` (`hasLiveAssignmentForParent` + `hasPendingAskForParent` for the flow loop) |
 
 Peers: `@earendil-works/pi-coding-agent` (host API), `@earendil-works/pi-tui`
 (review UI), `typebox` (config schema validation).

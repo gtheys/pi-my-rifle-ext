@@ -91,8 +91,10 @@ A `vX.Y.Z` tag runs the same gates, then publishes:
 2. **Version assert.** `bun run release verify X.Y.Z` — if any version
    doesn't match the tag, the workflow fails **before any publish**.
 3. **Changed-set publish.** The packages changed since the previous `v*`
-   tag — dependents included, because a packed `workspace:*` spec resolves
-   to the newly published version, so dependencies must ship first — are
+   tag — dependents included, because dependents pin concrete lockstep
+   versions, so a dependent's new tarball is installable only once its
+   dependencies' new versions exist on npm and dependencies must ship
+   first — are
    published in dependency order. When no previous `v*` tag exists, the
    changed set is every publishable package. Each publish is preceded by an
    `npm view <name>@<version>` check and skipped when that exact version

@@ -199,9 +199,9 @@
     "@mariozechner/pi-tui": "npm:@earendil-works/pi-tui@^1.7.0"
   },
   "dependencies": {
-    "@gtheys/pi-interactive-subagents": "workspace:*"
+    "@gtheys/pi-interactive-subagents": "0.2.0"
   },
   "optionalDependencies": {
-    "@gtheys/rifle-batteries": "workspace:*"
+    "@gtheys/rifle-batteries": "0.2.0"
   }
 }

@@ -35,22 +35,22 @@
     },
     "packages/pi-aven-context": {
       "name": "@gtheys/pi-aven-context",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
       },
     },
     "packages/pi-flow": {
       "name": "@gtheys/pi-flow",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
-        "@gtheys/pi-interactive-subagents": "workspace:*",
+        "@gtheys/pi-interactive-subagents": "0.2.0",
       },
       "devDependencies": {
         "@mariozechner/pi-tui": "npm:@earendil-works/pi-tui@^1.7.0",
       },
       "optionalDependencies": {
-        "@gtheys/rifle-batteries": "workspace:*",
+        "@gtheys/rifle-batteries": "0.2.0",
       },
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
@@ -61,7 +61,7 @@
     },
     "packages/pi-interactive-subagents": {
       "name": "@gtheys/pi-interactive-subagents",
-      "version": "3.7.2",
+      "version": "0.2.0",
       "devDependencies": {
         "@mariozechner/pi-coding-agent": "npm:@earendil-works/pi-coding-agent@^1.7.0",
         "@mariozechner/pi-tui": "npm:@earendil-works/pi-tui@^1.7.0",
@@ -75,7 +75,7 @@
     },
     "packages/pi-pr-digest": {
       "name": "@gtheys/pi-pr-digest",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
         "@earendil-works/pi-tui": "*",
@@ -84,7 +84,7 @@
     },
     "packages/pi-sem": {
       "name": "@gtheys/pi-sem",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "optionalDependencies": {
         "@ataraxy-labs/sem": "^0.3.21",
       },
@@ -97,7 +97,7 @@
     },
     "packages/pi-teams-transcript": {
       "name": "@gtheys/pi-teams-transcript",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
         "@earendil-works/pi-tui": "*",
@@ -106,9 +106,9 @@
     },
     "packages/pi-test-runner": {
       "name": "@gtheys/pi-test-runner",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
-        "@gtheys/pi-interactive-subagents": "workspace:*",
+        "@gtheys/pi-interactive-subagents": "0.2.0",
       },
       "peerDependencies": {
         "@earendil-works/pi-coding-agent": "*",
@@ -118,7 +118,7 @@
     },
     "packages/rifle-batteries": {
       "name": "@gtheys/rifle-batteries",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@ff-labs/fff-node": "^0.11.0",
         "@shikijs/cli": "^4.3.1",
