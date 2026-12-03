@@ -171,7 +171,16 @@ checkout) instead of machine-wide.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `workRoots` | `string[]` | `[]` | Absolute path prefixes; a git toplevel under any prefix is `work` mode |
+| `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is `work` mode. Legacy alias: fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence. The first entry is also the parent of the sh-devctl repo (the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts`) |
+| `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5). Per mode: `roots`, `artifactRoot`, `features.plan` — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad `specPath`/`defaultMode` value is a config error naming the key path |
+| `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins |
+| `modes.<mode>.artifactRoot` | `string` | unset (repo-local fallback) | External root for this mode's flow documents (plans/specs/notes/brainstorm): `<artifactRoot>/<repo>/…`; absent = repo-local `<git-toplevel>/…` fallback. Read live by the resolver tools (they serve standalone use outside flows); `/flow` gates and prompts read the journaled feature snapshot instead, so a mid-flow edit can move only where the next file lands |
+| `modes.<mode>.features.plan.jiraRefs` | `boolean` | work `true`, personal `false` | `/flow` accepts Jira IDs (with the local-epic pull-in) and brainstorm classifies Jira-shaped topics as tickets |
+| `modes.<mode>.features.plan.avenDirectRead` | `boolean` | work `false`, personal `true` | Plan prompt fetches ticket context inline (`aven show` / `aven context --full`) vs skill-driven fetch |
+| `modes.<mode>.features.plan.epicCreation` | `boolean` | `true` (both modes) | Plan prompt creates an aven epic + phase/subtask tree via the skill vs the agent writing the plan artifact itself (still receipt-gated) |
+| `modes.<mode>.features.plan.oneshotRouting` | `boolean` | work `false`, personal `true` | Plan prompt routes through the classifySize + oneshot decision (and yolo composes its self-serve route only when this is on); the oneshot exemption legs in `flow_phase_complete` / `spec_approve` additionally require the journaled value to be on |
+| `modes.<mode>.features.plan.specPath` | `"jira-spec" \| "feature-plan"` | work `"jira-spec"`, personal `"feature-plan"` | Artifact layout the plan phase directs the agent to: `"jira-spec"` → `resolve_spec_path` (`<root>/<repo>/notes/specs/<JIRA>__<slug>.md`), `"feature-plan"` → `resolve_feature_path` (`<root>/<repo>/<date>-<slug>/plan.md`) |
+| `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no mode's `roots` match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 | `yolo` | `boolean` | `false` | Run `/flow` phases without confirmation gates. Only applies when the `--yolo` flag is absent on the invocation — an explicit flag wins over config |
 | `landTestCommand` | `string[]` | detected, else `["bun","run","test"]` | Argv of the test command `flow_land` runs itself before authorizing a landing — the gate never trusts a claimed-green suite. When unset, the command is detected from repo signals in a fixed order: `bun.lock`/`bunfig.toml` → `bun run test`, `Cargo.toml` → `cargo test`, `package-lock.json` → `npm test`, `pnpm-lock.yaml` → `pnpm test`. The summary of every run names the command and its source (config / detection / default) |
@@ -197,6 +206,33 @@ checkout) instead of machine-wide.
   "workRoots": [
     "/home/dev/Code/salaryhero"
   ],
+  "modes": {
+    "work": {
+      "roots": [],
+      "features": {
+        "plan": {
+          "jiraRefs": true,
+          "avenDirectRead": false,
+          "epicCreation": true,
+          "oneshotRouting": false,
+          "specPath": "jira-spec"
+        }
+      }
+    },
+    "personal": {
+      "roots": [],
+      "features": {
+        "plan": {
+          "jiraRefs": false,
+          "avenDirectRead": true,
+          "epicCreation": true,
+          "oneshotRouting": true,
+          "specPath": "feature-plan"
+        }
+      }
+    }
+  },
+  "defaultMode": "personal",
   "avenWorkspace": "personal",
   "yolo": false,
   "landTestCommand": ["bun", "run", "test"],
@@ -230,6 +266,12 @@ checkout) instead of machine-wide.
   }
 }
 ```
+
+The `modes` block above spells out the built-in defaults explicitly — omit
+the whole block (and `defaultMode`) and behavior is identical. Absent
+`modes.<mode>.artifactRoot` = repo-local fallback, so it has no value to
+show here; `workRoots` seeds `[]` when absent and fills
+`modes.work.roots` only when that block omits `roots`.
 
 ### Durable run server
 

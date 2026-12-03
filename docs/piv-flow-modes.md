@@ -15,66 +15,89 @@ Prose lives in the sibling docs. This page is the picture layer.
 | [`piv-flow-personal.md`](piv-flow-personal.md) | Personal-mode detail (aven, worktree, PR delivery) |
 | this page | Mode split, diagrams, "who acts" tables |
 
-Verified 2026-11-22 against `packages/pi-flow`. Every claim has a `file:line`.
+Verified 2026-12-03 against `packages/pi-flow`. Every claim has a `file:line`.
 
 ---
 
 ## 1. One rule splits the two modes
 
-pi-flow does not ask you for the mode. It derives it from the path.
+pi-flow does not ask you for the mode. It derives it from the path, against a **config-driven mode registry** (PMR-M4D5).
 
 ```mermaid
 flowchart TD
     A["you run a command"] --> B["git rev-parse --show-toplevel<br/>on ctx.cwd"]
-    B --> C{"toplevel under any<br/>workRoots prefix?"}
-    C -- "yes" --> D["mode = work"]
-    C -- "no" --> E["mode = personal"]
-    D --> F["MODE_PROFILE.work<br/>root LLM_NOTES_ROOT<br/>Jira refs allowed"]
-    E --> G["MODE_PROFILE.personal<br/>root PERSONAL_FEATURES<br/>Jira refs refused"]
-    F --> H["PI_FLOW_MODE stamped<br/>for workers and spans"]
-    G --> H
+    B --> C["mode registry: config modes / defaultMode<br/>merged over BUILTIN_MODES<br/>mode-registry.ts:179"]
+    C --> D{"toplevel under any<br/>configured mode's roots?"}
+    D -- "yes — first match<br/>in declaration order" --> E["mode = that mode"]
+    D -- "no" --> F["mode = defaultMode<br/>(built-in: personal)"]
+    E --> G["mode entry: artifactRoot +<br/>features.plan (five flags)<br/>+ legacy workRoots alias"]
+    F --> G
+    G --> H["PI_FLOW_MODE stamped<br/>for workers and spans"]
 ```
 
-- The rule: `modeForToplevel(toplevel, workRoots)` — `work-mode.ts:8-16`. The match is path-segment aware. `/foo/bar` matches `/foo/barbaz`. Equality also matches.
-- The wrapper: `resolveMode(pi, cwd)` — `config.ts:294-302`. It uses the **session cwd** (`ctx.cwd`), not `process.cwd()`.
-- Call sites: `/flow` start (`index.ts:1492`), phase commands (`flow/phase-command.ts:149`), review tool (`review/review.ts:2106`, lazy at `:2631-2639`).
-- **One site overrides the session mode.** The deviation gate ignores the model-supplied `mode` param and re-derives mode from the **flow worktree** toplevel — `tools/deviation.ts:157` (PMR-K74M). A failure there is a hard error. There is no silent fallback.
+- The rule: `modeForToplevel(toplevel, registry)` — `work-mode.ts:45`. The match is path-segment aware. `/foo/bar` does not match `/foo/barbaz`. Equality also matches. Entries are probed in registry order (config-declared keys in declaration order first, then undeclared built-ins), each entry's roots in array order; no match → `registry.defaultMode` (`work-mode.ts:22-31`).
+- The registry: `resolveModeRegistry(config)` — `mode-registry.ts:179`. It merges validated config per-key over `BUILTIN_MODES` (`mode-registry.ts:96`), applies the legacy `workRoots` alias to `modes.work.roots`, and throws naming both paths when `workRoots` and `modes.work.roots` are set with different values (`describeWorkRootsConflict`, `mode-registry.ts:153`). Absent `modes` block = built-in defaults, which reproduce the old work-vs-personal split exactly.
+- The wrapper: `resolveModeWithRegistry(pi, cwd)` — `config.ts:758`. It uses the **session cwd** (`ctx.cwd`), not `process.cwd()`; `resolveMode` (`config.ts:771`) stays the thin mode-only wrapper.
+- Call sites: `/flow` start (`index.ts:2486`), phase commands (`flow/phase-command.ts:174`), review tool (`review/review.ts:2184`, lazy at `:2704-2712`).
+- **One site overrides the session mode.** The deviation gate ignores the model-supplied `mode` param and re-derives mode from the **flow worktree** toplevel — `deriveGateMode`, `tools/deviation.ts:158` (PMR-K74M). A failure there is a hard error. There is no silent fallback.
+- **Non-work fallback semantics:** unmigrated `mode === 'work'` sites (yolo work refusal, personal branch ref-injection, OCR-scout skip, tracking/metrics layout) treat any non-work mode as personal-like until their phases migrate to feature flags (`work-mode.ts:33` AIDEV anchor).
 
 > **ADHD note:** mode = folder. Move the checkout, and you change mode. Nothing else about "work" vs "personal" is a switch you flip.
 
 ---
 
-## 2. The mode table (the single source of truth)
+## 2. Where mode-keyed data lives now
 
-`mode-profile.ts:41-57`. Every mode-keyed **value** lives here. Prose stays in the prompt modules.
+Two homes, one rule: **config-owned values live in the mode registry; the not-yet-migrated mode rows stay in `MODE_PROFILE`** (`mode-profile.ts:41`). Prose stays in the prompt modules.
+
+### 2.1 The mode registry (config-owned)
+
+Built-ins: `BUILTIN_MODES` (`mode-registry.ts:96-124`) + `DEFAULT_MODE` (`mode-registry.ts:126`). Every field is optional per key in config (`modes.<mode>.…` and `defaultMode`, `config.ts:154-175`) and merges per-key over the built-ins (`resolveModeRegistry`, `mode-registry.ts:179`). Unknown mode keys, unknown phase keys, unknown feature keys, and bad `specPath`/`defaultMode` values are **config errors naming the key path** (strict blocks, `config.ts:465+` — deliberately stricter than the tolerated top level). `workRoots` (`config.ts:140`) is the optional legacy alias for `modes.work.roots`.
+
+| Field | work (built-in) | personal (built-in) | Where it is used |
+| --- | --- | --- | --- |
+| `roots` | `[]` — filled by the legacy `workRoots` alias | `[]` | mode detection (`work-mode.ts:45`) |
+| `artifactRoot` | unset = repo-local fallback | unset = repo-local fallback | artifact resolvers (`plan-tools/helpers.ts:105`), brainstorm dir (`brainstorm/paths.ts:16`), publish candidates (`spec-review/publish.ts:35`) |
+| `features.plan.jiraRefs` | `true` | `false` | `/flow` entry Jira gate (`index.ts:2491`), brainstorm classify (`brainstorm/refs.ts:34`) |
+| `features.plan.avenDirectRead` | `false` | `true` | plan prompt inline ticket-context steps (`plan/prompt.ts:176`, composed at `:442`) |
+| `features.plan.epicCreation` | `true` | `true` | plan prompt tree (skill) vs write-the-plan-yourself branch (`plan/prompt.ts:470`) |
+| `features.plan.oneshotRouting` | `false` | `true` | plan prompt route section (`plan/prompt.ts:442`), oneshot exemption legs (`tools/phase-complete.ts:385-441`, `tools/spec-approve.ts:195-230`) |
+| `features.plan.specPath` | `'jira-spec'` | `'feature-plan'` | plan prompt artifact-layout section (`plan/prompt.ts:269`) |
+| `defaultMode` | — | `'personal'` | detection fallback when no roots match |
+
+The plan feature set is **frozen into the run journal at `/flow` start** (run-start `features` snapshot — omitted when it equals the built-in defaults for the mode, so default runs journal byte-identical events and old journals stay valid; readers fail closed: `readRunFeatures`, `run-state.ts:1504`). Gates and flow-driven prompts read the journaled set — a mid-flow config edit never flips a live flow. Resolvers are the documented exception: they read **live config** (standalone tool use has no journal), so a mid-flow `artifactRoot` edit can move only where the next file lands.
+
+### 2.2 The still-hard-coded rows (`MODE_PROFILE`, `mode-profile.ts:41`)
 
 | Field | work | personal | Where it is used |
 | --- | --- | --- | --- |
-| `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | `tools/deviation.ts:190`, `validate/prompt.ts:60`, `review/review.ts:386`, `shared/stable-range.ts` |
-| `artifactRootEnv` | `LLM_NOTES_ROOT` | `PERSONAL_FEATURES` | `brainstorm/paths.ts:26` |
-| `acceptsJiraRefs` | `true` | `false` | `index.ts:1495`, `brainstorm/refs.ts:37` |
-| `branchRule` | `jira_create_branch` | `ref-prefixed-slug` | `worktree/branch.ts:184` |
-| `phases` | plan, implement, validate, feedback | plan, implement, validate, feedback | `flow/orchestrate.ts:34` |
+| `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | `tools/deviation.ts:192`, `validate/prompt.ts:60`, `review/review.ts:388`, `shared/stable-range.ts` |
+| `branchRule` | `jira_create_branch` | `ref-prefixed-slug` | **data without a code consumer** — see the drift note below |
+| `phases` | plan, implement, validate, feedback | plan, implement, validate, feedback | `nextPhase` (`flow/orchestrate.ts:36`) |
 
 Both modes run all four phases. Personal `feedback` delivers the PR and
 then wraps up (PMR-81SX; delivery is PMR-V31Z). The `landingRoute` row left
 the table in PMR-V31Z 1.1 — both modes land through a GitHub PR; only the
-owning phase differs (work: validate; personal: feedback).
+owning phase differs (work: validate; personal: feedback). PMR-M4D5 removed
+the `acceptsJiraRefs` and `artifactRootEnv` rows: they migrated into the
+registry as `features.plan.jiraRefs` and `modes.<mode>.artifactRoot`.
 
-Mode-keyed decisions that are **not** in the table (they are prose or branch code):
+> **branchRule has no code consumer (verified 2026-12-03).** Only `mode-profile.ts` defines the row; nothing reads `MODE_PROFILE[mode].branchRule`. The actual branch behavior is prose + tool choice + the entry gate: `implement/prompt.ts` `BRANCH_RULES` (`:46-56`) tells the agent to use `jira_create_branch` (work) vs a ref-prefixed conventional branch (personal); the personal ref injection itself lives in the worktree create path (`worktree/index.ts:176-178`, PMR-902B); and which refs reach the work path at all is the `jiraRefs` entry gate (`index.ts:2491`). The row stays as a placeholder until the implement-phase feature migration (an earlier version of this table cited `worktree/branch.ts:184` as its consumer — that citation was wrong).
+
+Mode-keyed decisions that are **not** in either table (they are prose or branch code):
 
 | Site | Decision |
 | --- | --- |
-| `flow/loop.ts:246-252` | `--yolo` is refused in work mode |
-| `plan/prompt.ts:69,82-83` | work delegates the whole skill; personal adds the size check and the oneshot escape |
-| `implement/prompt.ts:45-53` | branch derivation + commit-subject ref rule |
-| `validate/prompt.ts:114,220,436-518` | review gate + deviation gate appended to both modes; the work branch keeps its landing step (flow_land → push → PR), the personal branch ends at the deviation gate and names flow_land nowhere (PMR-V31Z 1.2 deleted the personal code-review gate) |
-| `validate/review-gate.ts:124` | work-mode review gate |
-| `feedback/prompt.ts:43,95,174-181` | work PR gate vs personal PR-delivery + wrap-up (`personalPrDeliverySection`, ONE section for yolo and non-yolo) |
-| `index.ts:1608` | work-only read of the epic `jira-ref` metadata |
-| `worktree/index.ts:168-175` | flow ref injected into the personal branch name |
-| `flow/cost.ts:704` | `/mode/work` cost routing |
-| `run-state.ts:891`, `telemetry/index.ts:362` | mode validation; work-only telemetry attribute |
+| `flow/loop.ts:251` | `--yolo` is refused in work mode |
+| `plan/prompt.ts:418-475` | the plan prompt composes from the journaled feature set: no route gate when `oneshotRouting` is off (work default), no inline aven steps when `avenDirectRead` is off |
+| `implement/prompt.ts:46-56` | branch derivation + commit-subject ref rule (the prose behind the `branchRule` row) |
+| `validate/prompt.ts:114,220,436+` | review gate + deviation gate appended to both modes; the work branch keeps its landing step (flow_land → push → PR), the personal branch ends at the deviation gate and names flow_land nowhere (PMR-V31Z 1.2 deleted the personal code-review gate) |
+| `validate/review-gate.ts:28` | the `blockers_count` contract the review gate parses (mode-agnostic) |
+| `feedback/prompt.ts:86,165-169` | work PR gate vs personal PR-delivery + wrap-up (`personalPrDeliverySection`, ONE section for yolo and non-yolo) |
+| `index.ts:2728,2745` | work-only read of the epic `jira-ref` metadata |
+| `worktree/index.ts:176-178` | flow ref injected into the personal branch name |
+| `run-state.ts:1086,1229` | mode validation on the run-start event (the union stays pinned to work/personal) |
+| `telemetry/index.ts:462-467` | work-only `flow.url` Jira link on spans (`jiraBaseUrl`) |
 
 ---
 
@@ -91,21 +114,24 @@ flowchart LR
     C["layer 3 (wins)<br/>project<br/>ctx.cwd / CONFIG_DIR_NAME / pi-flow / config.json"] --> D
 ```
 
-- Loader: `loadConfigWithOrigins` — `config.ts:266-286`. Worktree detection uses `git rev-parse --git-common-dir` (`config.ts:207`).
-- Provenance per key is recorded (`config.ts:250-282`), so `flow_land` can name the file that won.
-- Validation: missing file = empty layer. Unreadable file, bad JSON, or a TypeBox failure = **throw**. No silent defaults (`config.ts:154-180`).
-- Only `workRoots` is required (`config.schema.json`). When all layers are absent, it defaults to `[]` (`config.ts:275`), which makes every repo personal.
+- Loader: `loadConfigWithOrigins` — `config.ts:717`. Worktree detection uses `git rev-parse --git-common-dir` (`config.ts:566`).
+- Provenance per key is recorded (`config.ts:704-713`), so `flow_land` can name the file that won.
+- Validation: missing file = empty layer. Unreadable file, bad JSON, or a TypeBox failure = **throw**. No silent defaults (`readConfigFile`, `config.ts:465`; the `workRoots`/`modes.work.roots` conflict check at `:520`). Inside the new `modes`/`features` blocks unknown keys throw too — the top level still tolerates them.
+- No key is required. `workRoots` — formerly the one required key — is optional since PMR-M4D5 (the mode registry supersedes it). When all layers are absent the loader still seeds `workRoots: []` (`config.ts:726`), so every repo resolves through the built-in defaults: no configured roots match → `defaultMode` = `personal`.
 
 ### 3.2 Config keys and their mode effect
 
 | Key | Type | Default | Effect | Mode link |
 | --- | --- | --- | --- | --- |
-| `workRoots` | `string[]` | `[]` | Prefixes that define work mode | **defines** mode |
+| `workRoots` | `string[]` (optional legacy alias) | seeded `[]` (`config.ts:726`) | Fills `modes.work.roots` when that block omits `roots`; both set with different values is a config error naming both paths. First entry is also the devctl-scripts parent | **defines** mode (alias) |
+| `modes` | `object` — `work` / `personal` blocks | built-in defaults (`BUILTIN_MODES`, `mode-registry.ts:96`) | Per mode: `roots` (detection prefixes), `artifactRoot` (external flow-doc root), `features.plan` (five flags). Strict: unknown mode/phase/feature keys are config errors naming the key path | **defines** mode + plan behavior |
+| `modes.<mode>.artifactRoot` | `string` | unset = repo-local fallback | External root for the mode's flow documents: `<artifactRoot>/<repo>/…` | resolvers + brainstorm + publish |
+| `defaultMode` | `"work" \| "personal"` | `"personal"` (`mode-registry.ts:126`) | Fallback mode when no configured roots match the git toplevel | **defines** mode fallback |
 | `avenWorkspace` | `string` | unset | Forces the workspace on every aven call | personal + work |
-| `yolo` | `boolean` | unset | Runs without confirmation gates | **personal only** — `--yolo` in work mode refuses the run (`loop.ts:246`) |
+| `yolo` | `boolean` | unset | Runs without confirmation gates | **personal only** — `--yolo` in work mode refuses the run (`loop.ts:251`) |
 | `landTestCommand` | `string[]` | `["bun","run","test"]` | Command `flow_land` runs before it authorizes a landing | both modes |
 | `viewerPlacement` | enum | `right` | Pane placement for `/flow-view` | both |
-| `telemetry.*` | object | disabled | OTLP export; `jiraBaseUrl` adds ticket links to spans | `jiraBaseUrl` is work-only in effect (`telemetry/index.ts:362`) |
+| `telemetry.*` | object | disabled | OTLP export; `jiraBaseUrl` adds ticket links to spans | `jiraBaseUrl` is work-only in effect (`telemetry/index.ts:467`) |
 | `runServer.enabled` | `boolean` | `true` | Kill switch for the durable run daemon | both |
 
 Precedence per setting:
@@ -115,7 +141,7 @@ Precedence per setting:
 | Any config key | worktree project > main checkout > global |
 | Aven workspace | explicit `--workspace` flag > config `avenWorkspace` > per-ref memoized resolution |
 | Yolo | explicit `--yolo` flag > config `yolo` (work mode refuses both) |
-| Artifact root | mode picks the env var; env unset = repo-local fallback |
+| Artifact root | the current mode's configured `artifactRoot` (live config read); absent = repo-local fallback |
 | Gate mode | the flow worktree toplevel, never the model-supplied param |
 | Ref kind | `aven:` / `jira:` prefix > registered aven project prefix > letter-digit heuristic |
 
@@ -126,42 +152,37 @@ Two groups. They never fall back to each other.
 | Group | Vars | Who sets them |
 | --- | --- | --- |
 | Stamped by pi-flow (cleared on terminal transitions) | `PI_FLOW_REF`, `PI_FLOW_PHASE`, `PI_FLOW_MODE`, `PI_FLOW_TRACK_REF`, `PI_FLOW_TRACEPARENT`, `PI_FLOW_YOLO`, `PI_FLOW_SUBTASK` | `flow/attribution.ts:19-33,76,102` (`stampFlowStart`, `stampPhase`, `clearFlowEnv`) |
-| Set by you or CI | `LLM_NOTES_ROOT`, `PERSONAL_FEATURES`, `PI_FLOW_PUSHGATEWAY_URL`, `PI_FLOW_PUSHGATEWAY_TOKEN`, `PI_FLOW_OTLP_TOKEN`, `HERDR_ENV`, `HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`, `SONARQUBE_TOKEN`, `SONAR_PROJECT_KEY`, `SONAR_ORGANIZATION`, `SONAR_BASE_URL`, `PI_CODING_AGENT_DIR` | your shell, herdr, CI |
+| Set by you or CI | `PI_FLOW_PUSHGATEWAY_URL`, `PI_FLOW_PUSHGATEWAY_TOKEN`, `PI_FLOW_OTLP_TOKEN`, `HERDR_ENV`, `HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`, `SONARQUBE_TOKEN`, `SONAR_PROJECT_KEY`, `SONAR_ORGANIZATION`, `SONAR_BASE_URL`, `PI_CODING_AGENT_DIR` | your shell, herdr, CI |
 
-> Presence is the switch for the artifact roots. **No config key sets notes or plan paths.**
+> Artifact roots are config, not env: `modes.<mode>.artifactRoot` (repo `AGENTS.md` #paths). The two root env vars this flow used to read — `LLM_NOTES_ROOT` / `PERSONAL_FEATURES` — are retired (PMR-M4D5); setting them today has no effect.
 
-### 3.4 Path ladder per mode
+### 3.4 Path ladder (mode registry → resolver)
 
 ```mermaid
 flowchart TD
-    A["resolver called"] --> B{"mode"}
-    B -- work --> C["read LLM_NOTES_ROOT"]
-    C --> D{"set?"}
-    D -- yes --> E["LLM_NOTES_ROOT / repo / notes / ..."]
-    D -- no --> F["git toplevel / notes / ..."]
-    B -- personal --> G["read PERSONAL_FEATURES"]
-    G --> H{"set?"}
-    H -- yes --> I["PERSONAL_FEATURES / repo / date-slug / plan.md"]
-    H -- no --> J["git toplevel / .pi / plans / date-slug / plan.md"]
-    E --> K{"repo name known?"}
-    I --> K
-    K -- "origin remote basename, .git stripped" --> L["ok"]
-    K -- "no remote" --> M["git toplevel basename"] --> L
-    K -- "unknown with env set" --> N["throw — no silent unknown dir"]
-    F --> O{"inside a git repo?"}
-    J --> O
-    O -- no --> P["throw"]
-    O -- yes --> L
+    A["resolver called"] --> B["git rev-parse --show-toplevel<br/>(outside a repo: throw — no relative path)" ]
+    B --> C["3-layer config → resolveModeRegistry<br/>mode = modeForToplevel(toplevel)" ]
+    C --> D{"the current mode's artifactRoot<br/>set?"}
+    D -- "yes" --> E["artifactRoot / repo / …<br/>layout suffix per resolver"]
+    E --> G{"repo name known?"}
+    G -- "origin remote basename, .git stripped" --> L["ok"]
+    G -- "no remote" --> M["git toplevel basename"] --> L
+    G -- "unknown" --> N["throw — no silent unknown dir"]
+    D -- "no (repo-local fallback)" --> F["git toplevel / …<br/>layout suffix per resolver"]
+    F --> H{"inside a git repo?"}
+    H -- "no" --> P["throw"]
+    H -- "yes" --> L
 ```
 
-Concrete shapes:
+Concrete shapes — the layout follows the resolver, and the resolver follows the mode; the old per-mode env columns are gone:
 
-| What | work | personal | Source |
+| What | With `artifactRoot` set | Repo-local fallback | Source |
 | --- | --- | --- | --- |
-| Main doc | `LLM_NOTES_ROOT/<repo>/notes/specs/<JIRA>__<slug>.md` (fallback `<toplevel>/notes/specs/…`) | `$PERSONAL_FEATURES/<repo>/<YYYY-MM-DD>-<slug>/plan.md` (fallback `<toplevel>/.pi/plans/<date>-<slug>/plan.md`) | `plan-tools/helpers.ts:83-105`, `:155-177` |
+| Jira spec (`specPath: 'jira-spec'`) | `<artifactRoot>/<repo>/notes/specs/<JIRA>__<slug>.md` | `<toplevel>/notes/specs/…` | `plan-tools/helpers.ts:132` |
+| Feature plan (`specPath: 'feature-plan'`) | `<artifactRoot>/<repo>/<YYYY-MM-DD>-<slug>/plan.md` | `<toplevel>/.pi/plans/<date>-<slug>/plan.md` | `plan-tools/helpers.ts:207` |
 | Extra files | — | `scout-context.md`, `review.md` in the plan.md directory | repo `AGENTS.md` flow-doc section |
-| Brainstorm | `<root>/<repo>/notes/brainstorm/` — root is mode-keyed | same rule, personal root | `brainstorm/paths.ts:26-45` |
-| Generic notes | `<root>/<repo>/notes[/<subdir>]` — subdir allowlist: `""`, `prs`, `specs`, `research`, `tickets` | same, repo-local | `helpers.ts:112-118`, `:125-147` |
+| Brainstorm | `<artifactRoot>/<repo>/notes/brainstorm/` | `<toplevel>/notes/brainstorm/` | `brainstorm/paths.ts:16` |
+| Generic notes | `<artifactRoot>/<repo>/notes[/<subdir>]` — subdir allowlist: `""`, `prs`, `specs`, `research`, `tickets` | `<toplevel>/notes[/<subdir>]` | `helpers.ts:176` |
 
 ---
 
@@ -186,7 +207,7 @@ stateDiagram-v2
 
 | Phase | Completion label | Who writes it | Gate that must pass first |
 | --- | --- | --- | --- |
-| plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt (PMR-N0D5: bound to the current plan revision; stale answer refuses with a re-answer recovery) · personal oneshot: exempt (run-start snapshot when a journal exists, live label standalone, OR — PMR-AYMZ — an epoch-current ok=true `plan.route-confirmed` step-output journaled in this run together with the live `oneshot` label; a mid-run label alone refuses with the re-run `/flow <ref>` recovery, never the approve answer) |
+| plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt (PMR-N0D5: bound to the current plan revision; stale answer refuses with a re-answer recovery) · personal oneshot: exempt (run-start snapshot when a journal exists, live label standalone, OR — PMR-AYMZ — an epoch-current ok=true `plan.route-confirmed` step-output journaled in this run together with the live `oneshot` label; a mid-run label alone refuses with the re-run `/flow <ref>` recovery, never the approve answer) — and both exemption legs additionally require the journaled plan feature set to have `oneshotRouting` on (PMR-M4D5; an absent journal `features` key resolves to the built-in defaults for the journaled mode) |
 | implement | `active` | `flow_phase_complete(phase=implement)` | all subtask work green and committed; retry budget 3 not exhausted |
 | validate | `review-passed` | `flow_phase_complete(phase=validate)` | mode gate chain (section 5 and 6) |
 | feedback | `done` | `flow_phase_complete(phase=feedback)` | every finding fixed or ticketed (work) · PR delivered + outcome summary exists (personal) |
@@ -194,9 +215,9 @@ stateDiagram-v2
 Rules that hold in both modes:
 
 - Direct edits of lifecycle labels are blocked in bash (`flow/label-gate.ts`). `flow_phase_complete` is the only writer.
-- Labels are created at session start, best effort (`index.ts:632`, `aven/client.ts:819-845`): `planned, active, review-passed, done` + types `bug, oneshot, plan` (`phase-state.ts:15-18`).
+- Labels are created at session start, best effort (`index.ts:1294`, `aven/client.ts:962`): `planned, active, review-passed, done` + types `bug, oneshot, plan` (`phase-state.ts:13-17`).
 - Kill the session at any point. Re-run `/flow <ref>`. It resumes at the first missing label. That is also why a completed phase is never re-run.
-- On any halt, the loop writes the aven note `flow halted at <phase>: <reason>` and leaves labels untouched (`flow/loop.ts:341`).
+- On any halt, the loop writes the aven note `flow halted at <phase>: <reason>` and leaves labels untouched (`flow/loop.ts:345`).
 - A validate fail path writes a note with `reviewed-at: <sha>` and stops. The loop sees that marker and re-runs implement (bounded). The route-back is **code**, not an agent decision (`PMR-69V8`, `validate/prompt.ts` AIDEV note).
 
 ---
@@ -252,17 +273,17 @@ sequenceDiagram
 
 | Phase | Gate | You or agent | Source |
 | --- | --- | --- | --- |
-| plan | size check | none — work has no size check | `plan/prompt.ts:82-88` |
-| plan | spec approval | **you**: `/flow answer <ref> approve` | `plan/prompt.ts:40-65` |
+| plan | size check | none — the built-in work feature set has `oneshotRouting: false`, so no route section composes | `plan/prompt.ts:442` |
+| plan | spec approval | **you**: `/flow answer <ref> approve` | `planApprovalProse` (`plan/prompt.ts:296`); receipt read at `tools/phase-complete.ts:468` |
 | implement | retry budget | agent reports every attempt; 3 total, then **you** | `implement/prompt.ts:20-27`, `tools/run-attempt.ts` |
-| validate 1 | minikube running | agent, bounded poll | `validate/prompt.ts:468-472` |
-| validate 2 | `test-services-connectivity.sh` exit 0 | agent | `:473` |
-| validate 3 | `add-sqs-queues.sh` exit 0 | agent | `:474` |
-| validate 4 | devctl deploy of affected services | agent (devctl skill) | `:475-476` |
-| validate 5 | manual test checks | **you** answer pass/fail | `:477-479` |
-| validate 6 | Jira evidence comment | agent via acli — the phase is not complete until it lands | `:480-486` |
-| validate 7 | review blockers `blockers_count == 0` | reviewer subagent; **you** if it fails twice | `buildReviewGateSection` (`validate/prompt.ts:100`) |
-| validate 8 | spec deviation `deviations_count == 0` | reviewer subagent; **you** accept or fix | `buildDeviationGateSection` (`validate/prompt.ts:230`) |
+| validate 1 | minikube running | agent, bounded poll | `validate/prompt.ts:488-492` |
+| validate 2 | `test-services-connectivity.sh` exit 0 | agent | `:493` |
+| validate 3 | `add-sqs-queues.sh` exit 0 | agent | `:494` |
+| validate 4 | devctl deploy of affected services | agent (devctl skill) | `:495` |
+| validate 5 | manual test checks | **you** answer pass/fail | `:496-497` |
+| validate 6 | Jira evidence comment | agent via acli — the phase is not complete until it lands | `:498-499` |
+| validate 7 | review blockers `blockers_count == 0` | reviewer subagent; **you** if it fails twice | `buildReviewGateSection` (`validate/prompt.ts:114`) |
+| validate 8 | spec deviation `deviations_count == 0` | reviewer subagent; **you** accept or fix | `buildDeviationGateSection` (`validate/prompt.ts:220`) |
 | validate 9 | `flow_land` green suite (route-free since PMR-V31Z) + declared push/PR effects | automatic | `tools/land.ts` (`landDecision` + `declarePushEffects`) |
 | feedback | every Sonar + GitHub finding fixed or ticketed | agent, **you** decide scope | `feedback/prompt.ts:30-68` |
 
@@ -285,7 +306,7 @@ Nothing in work mode merges to main. Landing is always a PR.
 
 ## 6. Personal mode, end to end
 
-Ref: an aven ref only. A Jira ID is refused with "Jira IDs are work-mode only" (`index.ts:1495-1497`).
+Ref: an aven ref only. A Jira ID is refused with "Jira IDs are work-mode only" (`index.ts:2491-2496`).
 
 ```mermaid
 sequenceDiagram
@@ -344,20 +365,20 @@ sequenceDiagram
 
 | Phase | Gate | You or agent | Source |
 | --- | --- | --- | --- |
-| plan | size-check route confirm | **you** | `plan/prompt.ts:95-101` |
-| plan | oneshot exemption | automatic — no receipt, no `plan.md`: the run-start snapshot, or mid-run an epoch-current ok=true `plan.route-confirmed` step-output journaled with `flow_submit` plus the live `oneshot` label (PMR-AYMZ); the label alone mid-run refuses — re-run `/flow <ref>`, never the approve answer | plan-gate block (`tools/phase-complete.ts:379-410`); prompt steps 3-4 (`plan/prompt.ts:152-170`) |
-| plan | spec approval | **you**: `/flow answer <ref> approve` | `plan/prompt.ts:119-127`, `tools/phase-complete.ts:142-197` |
+| plan | size-check route confirm | **you** | `routeConfirmStep` (`plan/prompt.ts:211`), composed at `:442-475` |
+| plan | oneshot exemption | automatic — no receipt, no `plan.md`: the run-start snapshot, or mid-run an epoch-current ok=true `plan.route-confirmed` step-output journaled with `flow_submit` plus the live `oneshot` label (PMR-AYMZ); both legs also require the journaled plan feature set to have `oneshotRouting` on (PMR-M4D5); the label alone mid-run refuses — re-run `/flow <ref>`, never the approve answer | plan-gate block (`tools/phase-complete.ts:385-470`); oneshot branch (`plan/prompt.ts:229`) |
+| plan | spec approval | **you**: `/flow answer <ref> approve` | `planApprovalProse` (`plan/prompt.ts:296`), plan receipt gate (`tools/phase-complete.ts:450-470`) |
 | implement | worktree, never the main checkout | agent | `implement/prompt.ts:21` |
 | implement | retry budget 3 | agent reports; **you** on escalation | `tools/run-attempt.ts` |
-| validate 1 | human runs the composed test steps | **you** | `validate/personal.ts:39-67`, `validate/prompt.ts:434-452` |
+| validate 1 | human runs the composed test steps | **you** | `composeHumanTest` (`validate/personal.ts:39`), personal prompt branch (`validate/prompt.ts:440-475`) |
 | validate 2 | review blockers `== 0` | reviewer subagent | `buildReviewGateSection('personal')` |
 | validate 3 | deviations `== 0` | reviewer subagent; **you** accept or fix | `buildDeviationGateSection('personal')` |
 | validate 4 | phase completes at the gates — no landing, no `flow_land` call | automatic | `buildValidatePrompt` (`validate/prompt.ts:436`) personal branch |
-| feedback 1 | PR delivery: `flow_land` final integrity gate (review-passed + blockers + land suite), then ONE push + ONE `gh pr create` | automatic after the gate; **you** merge the PR on GitHub | `personalPrDeliverySection` (`feedback/prompt.ts:95`), `tools/land.ts` |
+| feedback 1 | PR delivery: `flow_land` final integrity gate (review-passed + blockers + land suite), then ONE push + ONE `gh pr create` | automatic after the gate; **you** merge the PR on GitHub | `personalPrDeliverySection` (`feedback/prompt.ts:86`), `tools/land.ts` |
 | feedback 2 | outcome summary note exists before `done`; `review-feedback` tickets | agent; **you** if a section is empty | `feedback/triage.ts` (`canClose`, `outcomeSummary`) |
 | cleanup | worktree removed at done; branch kept while the PR is open, deleted once it merges | automatic | `decideAutoBranchDelete` (`worktree/remove-guards.ts:55`) over `ghPrState` (`worktree/index.ts:550`) |
 
-Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: upstream can drift independently of the recorded base (`validate/prompt.ts:52-73`, `shared/stable-range.ts`, `MODE_PROFILE.baseResolution: recorded-sha-integrity`).
+Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: upstream can drift independently of the recorded base (`buildBasePinStep` `validate/prompt.ts:52`, `shared/stable-range.ts`, `MODE_PROFILE.baseResolution: recorded-sha-integrity`).
 
 ### 6.2 Personal mode: what you run
 
@@ -384,10 +405,10 @@ note and the loop routes back to implement.
 | Step | work | personal |
 | --- | --- | --- |
 | Ref you type | Jira ID or aven ref | aven ref only |
-| Jira ID handling | local epic, `jira-ref` metadata, dep-linked to the synced ticket (`flow/jira-ref.ts`) | refused (`index.ts:1495-1497`) |
+| Jira ID handling | local epic, `jira-ref` metadata, dep-linked to the synced ticket (`flow/jira-ref.ts`) | refused (`index.ts:2491-2496`) |
 | Plan artifact | `notes/specs/<JIRA>__<slug>.md` | `<repo>/<date>-<slug>/plan.md` |
-| Plan skill | `feature-plan-aven` unchanged | size check, then the same skill |
-| Oneshot escape | none | yes (`oneshot` label, no receipt — run-start snapshot or a journaled `plan.route-confirmed` step-output with the live label, PMR-AYMZ) |
+| Plan skill | `feature-plan-aven` (no route gate — built-in `oneshotRouting: false`) | route gate first (built-in `oneshotRouting: true`), then the same skill |
+| Oneshot escape | none | yes (`oneshot` label, no receipt — run-start snapshot or a journaled `plan.route-confirmed` step-output with the live label, PMR-AYMZ; both legs require the journaled `oneshotRouting` feature, PMR-M4D5) |
 | Branch | `jira_create_branch` tool, parent `develop` | `feat/<REF>-<slug>` via the worktree tool |
 | Worktree | always | always |
 | Commit message | conventional, Jira link | `type(scope): [REF] subject` |
@@ -441,8 +462,8 @@ The loop never answers a gate on your behalf. The model never sequences phases b
 ```mermaid
 flowchart TD
     A["/flow ref --yolo<br/>or config yolo true"] --> B{"mode"}
-    B -- work --> C["refuse to start<br/>loop.ts:246-252"]
-    B -- personal --> D["yolo journaled from your CLI call<br/>not agent-writable, run-state.ts:342-346"]
+    B -- work --> C["refuse to start<br/>loop.ts:251"]
+    B -- personal --> D["yolo journaled from your CLI call<br/>not agent-writable, run-state.ts:547-551"]
     D --> E["plan: no ask, verdict journaled,<br/>spec_approve without receipt, same turn"]
     E --> F["implement: normal, worktree"]
     F --> G["validate: run_tests tool instead of you,<br/>gates run, deviations over 0 still route back,<br/>phase completes without landing"]
@@ -450,10 +471,11 @@ flowchart TD
     H --> I["PR is the end state.<br/>Merge stays manual."]
 ```
 
-- `isYoloRun(ref)` reads the journaled projection. Absent or unreadable = not yolo (fail-closed, `run-state.ts:1040`).
+- `isYoloRun(ref)` reads the journaled projection. Absent or unreadable = not yolo (fail-closed, `run-state.ts:1443`).
+- The yolo route gate composes only when `oneshotRouting` is on: `--yolo` with a custom config that turns `oneshotRouting` off composes the standard receipt-gated approval prose instead, and the flow pauses at plan-state review (documented edge case — `plan/prompt.ts:419-424`).
 - Yolo personal mode delivers through the SAME PR section as non-yolo: PMR-V31Z converged
   `personalSection` + `yoloPersonalFeedbackSection` into ONE `personalPrDeliverySection`
-  (`feedback/prompt.ts:95`, picked by `buildFeedbackPrompt` at `:174-181`). The yolo copy keeps
+  (`feedback/prompt.ts:86`, picked by `buildFeedbackPrompt` at `:165-169`). The yolo copy keeps
   its autonomy prefix; the delivery steps — `flow_land`, one push, one PR, verify, journal,
   wrap-up — are identical. The open PR is the end state.
 
@@ -481,9 +503,10 @@ Prefixes force ref kind when a name is ambiguous: `aven:PMR-AB12`, `jira:DP-71` 
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `/flow DP-71` says "Jira IDs are work-mode only" | your toplevel is not under `workRoots` | add the prefix to `workRoots`, or use an aven ref |
+| `/flow DP-71` says "Jira IDs are work-mode only" | your toplevel matches no configured mode roots, so you are in `defaultMode` (`personal`) — or the resolved mode's `jiraRefs` feature is off | add the prefix to `workRoots` / `modes.work.roots`, or use an aven ref |
 | validate stops with a config error about scripts | `workRoots` is empty, so `sh-devctl/scripts` will not resolve | set `workRoots[0]` to the parent of `sh-devctl` |
-| Plans land inside the repo instead of your notes root | `PERSONAL_FEATURES` / `LLM_NOTES_ROOT` unset for that mode | export the var, or accept the repo-local fallback |
+| Plans land inside the repo instead of your notes root | no `artifactRoot` configured for your mode | set `modes.<mode>.artifactRoot` in the pi-flow config, or accept the repo-local fallback |
+| Config load throws naming `workRoots` and `modes.work.roots` | both are set with different values — never a silent precedence (PMR-M4D5) | keep one: the alias fills `modes.work.roots` when the block omits `roots` |
 | Notes land in `<root>/unknown/` — no, they throw | repo name cannot be derived (no origin remote, no toplevel) | add a remote or run inside the checkout |
 | `aven show --json` shows no metadata | aven 0.1.39 omits it — pi-flow parses the `--full` heredoc blocks instead | always use `aven show <ref> --full` |
 | deviation gate refuses with "cannot resolve the flow worktree" | the bound worktree moved, or you run it from the session checkout | re-bind by `/flow <ref>`; never retry with a hand-written diff |
@@ -495,7 +518,7 @@ Prefixes force ref kind when a name is ambiguous: `aven:PMR-AB12`, `jira:DP-71` 
 
 ## 12. See also
 
-- `packages/pi-flow/mode-profile.ts` — the mode table, first file to read
+- `packages/pi-flow/mode-registry.ts` — the mode registry + built-in defaults, first file to read (`mode-profile.ts` keeps only the unmigrated rows)
 - `docs/piv-flow.md` §1, §5, §6 — mode detection, landing, the loop
 - `docs/piv-flow-work.md` — work-mode detail
 - `docs/piv-flow-personal.md` — personal-mode detail

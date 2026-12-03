@@ -90,20 +90,25 @@ When working in this repository, read the OpenWiki quickstart first, then follow
 
 ## Flow document paths #paths
 
-Every flow document — `plan.md`, Jira specs, brainstorm research, scout findings, review artifacts, generic notes, PR descriptions — follows the env-var standard. This section is the **single source of truth** for the layout; OpenWiki and `docs/piv-flow*.md` reference it instead of restating the full shape.
+Every flow document — `plan.md`, Jira specs, brainstorm research, scout findings, review artifacts, generic notes, PR descriptions — follows the config-owned artifact-root standard. This section is the **single source of truth** for the layout; OpenWiki and `docs/piv-flow*.md` reference it instead of restating the full shape.
 
-- **Each resolver reads exactly one env var** — there is no cross-fallback between them:
-  - `resolve_feature_path` reads `$PERSONAL_FEATURES` (personal mode) → `$PERSONAL_FEATURES/<repo>/…`.
-  - `resolve_spec_path` and `resolve_notes_path` read `$LLM_NOTES_ROOT` (work mode) → `$LLM_NOTES_ROOT/<repo>/notes/…`.
-- **A resolver's env var is unset:** that resolver uses the repo-local fallback (`<git-toplevel>/…`) only. A repo-local write is never taken while its own env var is set.
-- **Outside a git repository all three resolvers fail fast (throw):** no relative-path fallback, and with an env root set but no derivable repo name (no origin remote, no git toplevel) no silent `<root>/unknown/` directory — the resolvers refuse instead.
+- **The pi-flow mode registry owns the roots** (`packages/pi-flow/mode-registry.ts` + the `modes`/`defaultMode` block in the TypeBox schema, `packages/pi-flow/config.ts`): per mode (`work`, `personal`), config declares `roots` (git-toplevel prefixes that select the mode; first match in mode declaration order wins), `artifactRoot` (the external root its flow documents live under), and `features` (per-phase flags); `defaultMode` (built-in `'personal'`) is the fallback when no `roots` prefix matches the git toplevel. Absent `modes` block = built-in defaults (`BUILTIN_MODES`); the legacy top-level `workRoots` fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence.
+- **Each resolver reads the current mode's `artifactRoot`** — there is no per-resolver root source, and every resolver tool works in any mode because the root follows the mode:
+  - `resolve_feature_path` → `<artifactRoot>/<repo>/<date>-<slug>/plan.md`.
+  - `resolve_spec_path` → `<artifactRoot>/<repo>/notes/specs/<JIRA>__<slug>.md`.
+  - `resolve_notes_path` → `<artifactRoot>/<repo>/notes[/<subdir>]`.
+- **`artifactRoot` is absent for the mode:** that resolver applies its own repo-local fallback layout (`notes/specs/…`, `notes[/<subdir>]`, `.pi/plans/<date>-<slug>/…` under `<git-toplevel>`). A repo-local write is never taken while an `artifactRoot` is configured.
+- **Outside a git repository all three resolvers fail fast (throw):** no relative-path fallback, and with an `artifactRoot` configured but no derivable repo name (no origin remote, no git toplevel) no silent `<root>/unknown/` directory — the resolvers refuse instead.
 - **`<repo>`** is the origin remote name (basename of `git remote get-url origin`, `.git` stripped), falling back to the `git rev-parse --show-toplevel` basename when there is no remote — so herdr worktrees don't scatter docs into per-worktree directories.
 - **Paths come from the pi-flow resolver tools — never hand-rolled:**
-  - `resolve_feature_path` — personal `plan.md` (and its directory, the shared artifact dir for `scout-context.md` / `review.md`).
+  - `resolve_feature_path` — `plan.md` (and its directory, the shared artifact dir for `scout-context.md` / `review.md`); the plan phase's `specPath` feature (`'feature-plan'` vs `'jira-spec'`) picks which layout/resolver the flow directs the agent to.
   - `resolve_spec_path` — Jira-linked specs (`…/notes/specs/<JIRA>__<slug>.md`).
-  - `resolve_notes_path` — generic notes paths; takes a `subdir` from a fixed allowlist (`""` for the notes root, `prs`, `specs`, `research`, `tickets`) and returns `$LLM_NOTES_ROOT/<repo>/notes[/<subdir>]` (or the repo-local fallback).
-- **Brainstorm research** uses the same env-var standard with `notes/brainstorm/` as the fixed subdir, but its env root is mode-dependent (work → `$LLM_NOTES_ROOT`, personal → `$PERSONAL_FEATURES`; see `MODE_PROFILE[mode].artifactRootEnv`). pi-flow exposes this internally as `resolveBrainstormDir` (`packages/pi-flow/brainstorm/paths.ts`) rather than as a registered resolver tool, because the subdir is not configurable.
-- **AIDEV comments near resolver tools in `packages/pi-flow/plan-tools/helpers.ts` are the inline record of these contracts** — update them together with this section.
+  - `resolve_notes_path` — generic notes paths; takes a `subdir` from a fixed allowlist (`""` for the notes root, `prs`, `specs`, `research`, `tickets`) and returns `<artifactRoot>/<repo>/notes[/<subdir>]` (or the repo-local fallback).
+- **Brainstorm research** uses the same mode root with `notes/brainstorm/` as the fixed subdir: `resolveBrainstormDir` (`packages/pi-flow/brainstorm/paths.ts`) receives the current mode's `artifactRoot` from the mode registry (injected at `flow/phase-prompts.ts`) rather than picking a root itself. pi-flow exposes it internally rather than as a registered resolver tool, because the subdir is not configurable.
+- **Publish root (`spec_publish`)** candidates are **every registry mode's configured `artifactRoot`**, in registry order (`packages/pi-flow/spec-review/publish.ts`): the plan path must match on the `<root>/<repo>/` boundary; the git-toplevel fallback applies only while no `artifactRoot` is configured anywhere, and a configured-but-unmatched plan path is a loud error, never a silent downgrade (PMR-AQTF).
+- **Freeze boundary:** resolvers read the mode registry from **live config** (standalone tool use has no run journal); `/flow` gates and flow-driven prompts read the **plan feature snapshot journaled at run start** instead. A mid-flow config edit can move only where the next file lands — never a gate, route, or prompt.
+- **Non-work fallback semantics:** unmigrated `mode === 'work'` sites (yolo work refusal, personal branch ref-injection, OCR-scout skip, tracking/metrics layout) treat any non-work mode as personal-like until their phases migrate to feature flags — see the `work-mode.ts` AIDEV anchor and `docs/piv-flow-modes.md`.
+- **AIDEV comments near resolver tools in `packages/pi-flow/plan-tools/helpers.ts` are the inline record of these contracts** — update them together with this section. (History: the retired `$LLM_NOTES_ROOT` / `$PERSONAL_FEATURES` env-var pair used to pick these roots per mode; env vars are no longer read for artifact paths.)
 
 ## Extension-specific guidance
 

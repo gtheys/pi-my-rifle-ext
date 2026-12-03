@@ -88,7 +88,10 @@ interface ResolvedArtifactRoot {
 
 // AIDEV-NOTE: PMR-M4D5 — shared root resolution for every artifact resolver:
 // git toplevel (fail fast outside git) → 3-layer config load → mode registry
-// → the CURRENT mode's artifactRoot. LIVE-CONFIG read by design — the
+// → the CURRENT mode's artifactRoot (repo AGENTS.md #paths is the prose
+// contract; this anchor is its inline record). Every resolver tool works in
+// any mode — the root follows the mode, where the retired env-var pair
+// hard-bound each tool to one root. LIVE-CONFIG read by design — the
 // documented freeze boundary (plan.md "Resolvers (env vars retired)"):
 // resolvers serve standalone tool use outside flows, which has no journal;
 // the frozen run-start snapshot governs gates, routes, and prompts, never

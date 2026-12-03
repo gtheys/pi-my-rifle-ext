@@ -25,15 +25,17 @@ sequence diagrams, "who acts" tables), see
 
 Every `/flow`, `/plan`, `/implement`, `/validate`, `/feedback`
 command first runs `git rev-parse --show-toplevel` on the session cwd.
-`modeForToplevel` checks that path against the `workRoots` prefixes in
-`~/.pi/agent/pi-flow/config.json`:
+`modeForToplevel` checks that path against the configured mode roots — the
+PMR-M4D5 mode registry — in `~/.pi/agent/pi-flow/config.json`:
 
-- Toplevel **under** any workRoot prefix (path-segment aware: `/foo/bar`
-  does not match `/foo/barbaz`) → **work mode**.
-- Everything else → **personal mode**.
+- Toplevel **under** any configured root prefix (path-segment aware:
+  `/foo/bar` does not match `/foo/barbaz`) → that mode; first match in mode
+  declaration order wins.
+- No match → the configured `defaultMode` — built-in `personal`.
 
 A repo like `~/Code/personal/pi-my-rifle-ext` is personal because it is not
-under `/home/geert/Code/salaryhero`. Personal mode also refuses Jira IDs
+under any configured root and the built-in fallback mode is `personal`
+(`defaultMode: "personal"`). Personal mode also refuses Jira IDs
 outright — `/flow DP-71` in a personal repo notifies
 `Jira IDs are work-mode only (this repo is personal) — use an aven ref`.
 
@@ -42,7 +44,7 @@ What personal mode changes, in one table:
 | Concern | Work mode | Personal mode |
 | --- | --- | --- |
 | Ticket tracker | Jira (acli) + local aven epic | aven only |
-| Plan phase | `feature-plan-aven` skill | pi-flow's own size-check + split-confirm flow |
+| Plan phase | `feature-plan-aven` skill | pi-flow's own route gate + split-confirm flow (built-in `oneshotRouting: true`) |
 | Validate environment | minikube cluster gate | **you are the test environment** |
 | Landing | PR via gh, delivered in validate (`flow_land` → push → PR) | **PR via gh too** (PMR-V31Z): validate ends at the gates and lands nothing — feedback delivers the PR |
 | Feedback | /sonarqube + /pr-quality triage over the existing PR | delivers the PR first, then the PMR-81SX wrap-up: outcome summary note, `review-feedback` tickets, `done` |
@@ -74,7 +76,8 @@ arbitrary.
 
 `/flow` runs the PIV lifecycle — plan → implement → validate → feedback —
 on an existing ticket. Both modes run all four phases
-(`mode-profile.ts:41-57`); personal `feedback` delivers the PR (PMR-V31Z)
+(`MODE_PROFILE.phases`, `mode-profile.ts:41`); personal `feedback` delivers
+the PR (PMR-V31Z)
 and then wraps up (PMR-81SX). Before the flow, the standalone `/brainstorm <topic>`
 command can turn a bare topic into a ticket: question loop (WAIT per
 question) → scouts → artifact in `notes/brainstorm/` → ticket-creation gate
@@ -559,7 +562,7 @@ Artifact paths:
 | Brainstorm artifact | `notes/brainstorm/<date>-<slug>.md` under the root named by the **Flow document paths** contract in the repo `AGENTS.md` |
 | plan.md | `resolve_feature_path` — layout in the **Flow document paths** contract in the repo `AGENTS.md` |
 | Run journal | `~/.pi/agent/pi-flow/runs/<ref>.json` + `<ref>.journal.jsonl` |
-| Config | `~/.pi/agent/pi-flow/config.json` (`workRoots`, `avenWorkspace`) |
+| Config | `~/.pi/agent/pi-flow/config.json` (`workRoots`, `modes`, `defaultMode`, `avenWorkspace`) |
 | Branch | `feat/<REF>-<slug>` (flow's feature ref + slug: lowercase, alphanumeric, max 5 words, dashes) |
 
 ---
