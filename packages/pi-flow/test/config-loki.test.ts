@@ -201,7 +201,12 @@ test('config.schema.json: telemetry.loki section mirrors the schema (PMR-ZV9Y 4.
   }
   const loki = telemetry.properties.loki
   assert.equal(loki.type, 'object')
-  assert.equal(loki.additionalProperties, false)
+  // PMR-M4D5: config.schema.json is now a generated exact mirror of the
+  // TypeBox schema (full-schema equality test in config.test.ts). Only the
+  // NEW modes/features blocks are strict — the loki block keeps its tolerated
+  // unknown-key behavior, so the mirror no longer carries the hand-added
+  // editor-facing additionalProperties:false.
+  assert.equal(loki.additionalProperties, undefined)
   assert.equal(loki.properties?.enabled.type, 'boolean')
   assert.equal(loki.properties?.enabled.default, false)
   assert.equal(loki.properties?.endpoint.type, 'string')

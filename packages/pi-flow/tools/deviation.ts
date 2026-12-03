@@ -23,6 +23,7 @@ import { Type } from 'typebox'
 import { loadConfig } from '../config.ts'
 import { healFlowBinding } from '../flow/binding-heal.ts'
 import { MODE_PROFILE } from '../mode-profile.ts'
+import { resolveModeRegistry } from '../mode-registry.ts'
 import {
   buildDeviationReviewPrompt,
   checkDiffLinesRead,
@@ -60,7 +61,7 @@ import {
   gateTargetId,
   verifyGateWithExec,
 } from '../validate/gate-target.ts'
-import { modeForToplevel, type WorkMode } from '../work-mode.ts'
+import { type ModeKey, modeForToplevel } from '../work-mode.ts'
 import type { ReviewDeps } from './code-review-parse.ts'
 import { toolResult } from './result.ts'
 import { productionReviewDeps } from './review-deps.ts'
@@ -157,12 +158,17 @@ export async function resolveDeviationCwd(
 export async function deriveGateMode(
   exec: Exec,
   cwd: string,
-): Promise<WorkMode> {
+): Promise<ModeKey> {
   const { stdout } = await exec('git', ['rev-parse', '--show-toplevel'], {
     cwd,
   })
   const config = await loadConfig(cwd)
-  return modeForToplevel(stdout.trim(), config.workRoots)
+  // AIDEV-NOTE: PMR-M4D5 — detection goes through the registry (merged
+  // modes/defaultMode), not the raw workRoots alias, so a modes block in
+  // config drives this gate the same way it drives resolveMode. The toplevel
+  // pin stays: rev-parse runs in the flow worktree (cwd), never session cwd.
+  const registry = resolveModeRegistry(config)
+  return modeForToplevel(stdout.trim(), registry)
 }
 
 // AIDEV-NOTE: PMR-8HST/PMR-S4W0 — best-effort temp-dir removal shared by the
@@ -180,7 +186,7 @@ export function tryRemove(dir: string): void {
 export async function resolveDeviationRange(
   exec: Exec,
   cwd: string,
-  mode: WorkMode,
+  mode: ModeKey,
 ): Promise<ResolvedRangeResult> {
   let range: FlowRange
   if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
@@ -478,7 +484,7 @@ export function registerDeviationReviewTool(
       // merge-base (they diverge exactly after a mid-flow rebase). A
       // derivation failure is fail-closed — never a silent params.mode
       // fallback.
-      let mode: WorkMode
+      let mode: ModeKey
       try {
         mode = await deriveGateMode(exec, cwd)
       } catch (error) {

@@ -364,7 +364,13 @@ test('config.schema.json: liveness section mirrors the schema (PMR-8MQH 4.1)', a
   assert.equal(liveness.properties.intervalMinutes.type, 'integer')
   assert.equal(liveness.properties.intervalMinutes.minimum, 1)
   assert.equal(liveness.properties.intervalMinutes.default, 5)
-  assert.equal(liveness.additionalProperties, false)
+  // PMR-M4D5: config.schema.json is now pinned to EQUAL the exported TypeBox
+  // schema (full-schema equality test below), so this per-section pin asserts
+  // the enforced reality: only the NEW modes/features blocks are strict — the
+  // pre-existing blocks keep their tolerated-unknown-key behavior, and the
+  // editor-facing additionalProperties:false hand-additions were dropped from
+  // the mirror when it became a generated exact mirror.
+  assert.equal(liveness.additionalProperties, undefined)
 })
 
 test('config.schema.json: validates the documented example config', async () => {
@@ -406,4 +412,237 @@ test('config.schema.json: validates the documented example config', async () => 
     }),
     false,
   )
+})
+
+// --- PMR-M4D5: config-driven mode registry (modes / defaultMode / optional
+// --- workRoots, strict unknown-key rejection inside the new blocks).
+
+import { PiFlowConfigSchema } from '../config.ts'
+import { resolveModeRegistry } from '../mode-registry.ts'
+
+async function modesConfigWith(
+  t: { after(fn: () => Promise<unknown>): void },
+  obj: unknown,
+): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'pi-flow-modes-'))
+  t.after(async () => await rm(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'config.json')
+  await writeFile(file, JSON.stringify(obj))
+  return file
+}
+
+test('readConfigFile: full modes block accepted and read back (PMR-M4D5)', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: ['/work'],
+    modes: {
+      work: {
+        roots: ['/work'],
+        artifactRoot: '/srv/notes',
+        features: {
+          plan: {
+            jiraRefs: true,
+            avenDirectRead: false,
+            epicCreation: true,
+            oneshotRouting: false,
+            specPath: 'jira-spec',
+          },
+        },
+      },
+      personal: {
+        artifactRoot: '/home/notes',
+        features: {
+          plan: { oneshotRouting: true, specPath: 'feature-plan' },
+        },
+      },
+    },
+    defaultMode: 'personal',
+  })
+  const cfg = await readConfigFile(file)
+  assert.deepEqual(cfg.modes?.work?.roots, ['/work'])
+  assert.equal(cfg.modes?.work?.artifactRoot, '/srv/notes')
+  assert.equal(cfg.modes?.work?.features?.plan?.jiraRefs, true)
+  assert.equal(cfg.modes?.personal?.artifactRoot, '/home/notes')
+  assert.equal(cfg.modes?.personal?.features?.plan?.oneshotRouting, true)
+  assert.equal(cfg.defaultMode, 'personal')
+})
+
+test('readConfigFile: workRoots is now optional — a modes-only config parses', async (t) => {
+  const file = await modesConfigWith(t, {
+    modes: { personal: { artifactRoot: '/notes' } },
+  })
+  const cfg = await readConfigFile(file)
+  assert.equal(cfg.workRoots, undefined)
+  assert.deepEqual(cfg.modes?.personal?.artifactRoot, '/notes')
+})
+
+// Strict unknown-key errors: the new blocks reject extra keys at the config
+// boundary and the error NAMES the offending key path. These strings are
+// pinned exactly — TypeBox reports each extra property twice (a per-key
+// `schema is false` plus a parent-level `must not have additional
+// properties`); readConfigFile formats the per-key one as
+// `<dot.path>: unknown key '<key>'` and drops the duplicate.
+test('readConfigFile: unknown mode key → throw naming modes.<key>', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { hermes: { roots: ['/x'] } },
+  })
+  await assert.rejects(readConfigFile(file), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /is invalid/)
+    assert.ok(
+      error.message.includes("modes.hermes: unknown key 'hermes'"),
+      `error must name the key path, got: ${error.message}`,
+    )
+    return true
+  })
+})
+
+test('readConfigFile: unknown phase key under features → throw naming the path', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { work: { features: { validate: {} } } },
+  })
+  await assert.rejects(readConfigFile(file), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.ok(
+      error.message.includes(
+        "modes.work.features.validate: unknown key 'validate'",
+      ),
+      `error must name the key path, got: ${error.message}`,
+    )
+    return true
+  })
+})
+
+test('readConfigFile: unknown feature key → throw naming modes.work.features.plan.<key>', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { work: { features: { plan: { jiraRefz: true } } } },
+  })
+  await assert.rejects(readConfigFile(file), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.ok(
+      error.message.includes(
+        "modes.work.features.plan.jiraRefz: unknown key 'jiraRefz'",
+      ),
+      `error must name the key path, got: ${error.message}`,
+    )
+    return true
+  })
+})
+
+test('readConfigFile: bad specPath value → throw naming the key path', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { work: { features: { plan: { specPath: 'bogus' } } } },
+  })
+  await assert.rejects(
+    readConfigFile(file),
+    /modes\/work\/features\/plan\/specPath/,
+  )
+})
+
+test('readConfigFile: bad defaultMode value → throw naming the key path', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    defaultMode: 'hermes',
+  })
+  await assert.rejects(readConfigFile(file), /defaultMode/)
+})
+
+test('readConfigFile: bad feature value (specPath as boolean) → throw naming the key path', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { personal: { features: { plan: { specPath: true } } } },
+  })
+  await assert.rejects(
+    readConfigFile(file),
+    /modes\/personal\/features\/plan\/specPath/,
+  )
+})
+
+// The legacy alias must never silently win or lose: both set + different is a
+// load error naming both config paths.
+test('readConfigFile: workRoots and modes.work.roots conflict → throw naming both paths', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: ['/work/a'],
+    modes: { work: { roots: ['/work/b'] } },
+  })
+  await assert.rejects(readConfigFile(file), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(
+      error.message,
+      /workRoots and modes\.work\.roots are both set with different values/,
+    )
+    assert.match(error.message, /workRoots=\["\/work\/a"\]/)
+    assert.match(error.message, /modes\.work\.roots=\["\/work\/b"\]/)
+    return true
+  })
+})
+
+test('readConfigFile: workRoots equal to modes.work.roots → no conflict', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: ['/work'],
+    modes: { work: { roots: ['/work'] } },
+  })
+  const cfg = await readConfigFile(file)
+  assert.deepEqual(cfg.workRoots, ['/work'])
+})
+
+test('readConfigFile: top-level unknown key stays tolerated (unchanged contract)', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    bogusTopLevel: true,
+  })
+  const cfg = await readConfigFile(file)
+  assert.deepEqual(cfg.workRoots, [])
+})
+
+// config.schema.json is a GENERATED exact mirror of PiFlowConfigSchema: it
+// must equal the serialized TypeBox schema, with the file's top-level $schema
+// pointer as the only allowed difference. Injected drift (schema edited
+// without regenerating the file, or vice versa) fails this test.
+test('config.schema.json equals the exported TypeBox schema modulo the $schema pointer (PMR-M4D5)', async () => {
+  const raw = await readFile(
+    new URL('../config.schema.json', import.meta.url),
+    'utf8',
+  )
+  const mirror = JSON.parse(raw) as { $schema?: string } & Record<
+    string,
+    unknown
+  >
+  assert.equal(mirror.$schema, 'http://json-schema.org/draft-07/schema#')
+  delete mirror.$schema
+  const exported = JSON.parse(JSON.stringify(PiFlowConfigSchema)) as Record<
+    string,
+    unknown
+  >
+  assert.deepEqual(mirror, exported)
+})
+
+// The registry resolver is the pure seam between validated config and
+// detection; run it against the merged config to prove the load→registry
+// path end-to-end (defaults + alias + per-key merge).
+test('loadConfigFile → resolveModeRegistry: defaults replicate the legacy detector', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: ['/work/client-x'],
+  })
+  const cfg = await readConfigFile(file)
+  const registry = resolveModeRegistry(cfg)
+  assert.deepEqual(registry.modes.work.roots, ['/work/client-x'])
+  assert.deepEqual(registry.modes.work.features.plan, {
+    jiraRefs: true,
+    avenDirectRead: false,
+    epicCreation: true,
+    oneshotRouting: false,
+    specPath: 'jira-spec',
+  })
+  assert.deepEqual(registry.modes.personal.features.plan, {
+    jiraRefs: false,
+    avenDirectRead: true,
+    epicCreation: true,
+    oneshotRouting: true,
+    specPath: 'feature-plan',
+  })
+  assert.equal(registry.defaultMode, 'personal')
 })

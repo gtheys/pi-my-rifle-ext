@@ -1,42 +1,206 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "pi-flow Extension Config",
   "type": "object",
   "properties": {
-    "$schema": {
-      "type": "string"
-    },
     "workRoots": {
       "type": "array",
-      "description": "Git toplevels under any prefix are \"work\" mode. The first entry is also the parent of the sh-devctl repo: the /validate gate resolves its scripts as <workRoot>/sh-devctl/scripts.",
       "items": {
         "type": "string",
         "description": "Absolute path prefix of a work repo root"
       },
+      "description": "Legacy alias for modes.work.roots (git toplevels under any prefix are \"work\" mode). The first entry is also the parent of the sh-devctl repo: the /validate gate resolves its scripts as <workRoot>/sh-devctl/scripts.",
       "minItems": 0
+    },
+    "modes": {
+      "type": "object",
+      "properties": {
+        "work": {
+          "type": "object",
+          "properties": {
+            "roots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Absolute path prefix of a repo root belonging to this mode"
+              },
+              "description": "Git toplevels under any prefix resolve to this mode (first match in mode declaration order wins)",
+              "minItems": 0
+            },
+            "artifactRoot": {
+              "type": "string",
+              "description": "External artifact root for this mode (plans/specs/notes); absent = repo-local fallback"
+            },
+            "features": {
+              "type": "object",
+              "properties": {
+                "plan": {
+                  "type": "object",
+                  "properties": {
+                    "jiraRefs": {
+                      "type": "boolean",
+                      "description": "/flow accepts Jira IDs and brainstorm classifies Jira-shaped topics (built-in: work true, personal false)"
+                    },
+                    "avenDirectRead": {
+                      "type": "boolean",
+                      "description": "Plan prompt fetches ticket context inline via aven (built-in: work false, personal true)"
+                    },
+                    "epicCreation": {
+                      "type": "boolean",
+                      "description": "Plan prompt creates an aven epic + phase/subtask tree via the skill (built-in: true for both modes)"
+                    },
+                    "oneshotRouting": {
+                      "type": "boolean",
+                      "description": "Plan prompt routes through classifySize + oneshot decision (built-in: work false, personal true)"
+                    },
+                    "specPath": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "jira-spec"
+                        },
+                        {
+                          "type": "string",
+                          "const": "feature-plan"
+                        }
+                      ],
+                      "description": "Artifact layout the plan phase directs the agent to: 'jira-spec' (work layout) or 'feature-plan' (personal layout) (built-in: work 'jira-spec', personal 'feature-plan')"
+                    }
+                  },
+                  "description": "Plan-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                }
+              },
+              "description": "Per-phase feature flags by phase name; unknown phase keys are config errors",
+              "additionalProperties": false
+            }
+          },
+          "description": "One named mode; fields merge over the built-in defaults; unknown keys are config errors",
+          "additionalProperties": false
+        },
+        "personal": {
+          "type": "object",
+          "properties": {
+            "roots": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Absolute path prefix of a repo root belonging to this mode"
+              },
+              "description": "Git toplevels under any prefix resolve to this mode (first match in mode declaration order wins)",
+              "minItems": 0
+            },
+            "artifactRoot": {
+              "type": "string",
+              "description": "External artifact root for this mode (plans/specs/notes); absent = repo-local fallback"
+            },
+            "features": {
+              "type": "object",
+              "properties": {
+                "plan": {
+                  "type": "object",
+                  "properties": {
+                    "jiraRefs": {
+                      "type": "boolean",
+                      "description": "/flow accepts Jira IDs and brainstorm classifies Jira-shaped topics (built-in: work true, personal false)"
+                    },
+                    "avenDirectRead": {
+                      "type": "boolean",
+                      "description": "Plan prompt fetches ticket context inline via aven (built-in: work false, personal true)"
+                    },
+                    "epicCreation": {
+                      "type": "boolean",
+                      "description": "Plan prompt creates an aven epic + phase/subtask tree via the skill (built-in: true for both modes)"
+                    },
+                    "oneshotRouting": {
+                      "type": "boolean",
+                      "description": "Plan prompt routes through classifySize + oneshot decision (built-in: work false, personal true)"
+                    },
+                    "specPath": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "jira-spec"
+                        },
+                        {
+                          "type": "string",
+                          "const": "feature-plan"
+                        }
+                      ],
+                      "description": "Artifact layout the plan phase directs the agent to: 'jira-spec' (work layout) or 'feature-plan' (personal layout) (built-in: work 'jira-spec', personal 'feature-plan')"
+                    }
+                  },
+                  "description": "Plan-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                }
+              },
+              "description": "Per-phase feature flags by phase name; unknown phase keys are config errors",
+              "additionalProperties": false
+            }
+          },
+          "description": "One named mode; fields merge over the built-in defaults; unknown keys are config errors",
+          "additionalProperties": false
+        }
+      },
+      "description": "Named mode registry; per-mode roots/artifactRoot/features merge over the built-in defaults; unknown mode keys are config errors",
+      "additionalProperties": false
+    },
+    "defaultMode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "work"
+        },
+        {
+          "type": "string",
+          "const": "personal"
+        }
+      ],
+      "description": "Fallback mode when no mode's roots match the git toplevel (default 'personal')"
     },
     "avenWorkspace": {
       "type": "string",
-      "description": "Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback)."
+      "description": "Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and search fallback)"
     },
     "yolo": {
       "type": "boolean",
       "description": "Run /flow phases without confirmation gates (personal mode only — work-mode runs refuse yolo at loop start). Only applies when the --yolo flag is absent on the /flow invocation — an explicit flag wins over config"
     },
     "viewerPlacement": {
-      "type": "string",
-      "enum": ["right", "below", "left", "above", "tab"],
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "right"
+        },
+        {
+          "type": "string",
+          "const": "below"
+        },
+        {
+          "type": "string",
+          "const": "left"
+        },
+        {
+          "type": "string",
+          "const": "above"
+        },
+        {
+          "type": "string",
+          "const": "tab"
+        }
+      ],
       "description": "Default Herdr pane placement for /flow-view when no placement argument is given"
     },
     "landTestCommand": {
       "type": "array",
+      "items": {
+        "type": "string"
+      },
       "description": "Argv of the test command flow_land runs before authorizing a landing (default [\"bun\",\"run\",\"test\"]). PMR-05HX: the landing gate never trusts a claimed-green suite.",
-      "items": { "type": "string" },
       "minItems": 1
     },
     "telemetry": {
       "type": "object",
-      "description": "Optional OTLP telemetry export (PMR-R8AG)",
+      "required": ["enabled"],
       "properties": {
         "enabled": {
           "type": "boolean",
@@ -48,12 +212,32 @@
         },
         "headers": {
           "type": "object",
-          "description": "Static extra headers for OTLP export. Secrets belong in env (PI_FLOW_OTLP_TOKEN), not config",
-          "additionalProperties": { "type": "string" }
+          "patternProperties": {
+            "^.*$": {
+              "type": "string"
+            }
+          },
+          "description": "Static extra headers for OTLP export. Secrets belong in env (PI_FLOW_OTLP_TOKEN), not config"
         },
         "captureContent": {
-          "type": "string",
-          "enum": ["off", "text", "tools", "all"],
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "off"
+            },
+            {
+              "type": "string",
+              "const": "text"
+            },
+            {
+              "type": "string",
+              "const": "tools"
+            },
+            {
+              "type": "string",
+              "const": "all"
+            }
+          ],
           "description": "Content captured on spans (cumulative): off = metadata only (default), text = assistant text, tools = + tool calls the model made and tool input/output, all = + model reasoning. Captured content can contain secrets and lands in the trace backend"
         },
         "jiraBaseUrl": {
@@ -68,12 +252,11 @@
         },
         "loki": {
           "type": "object",
-          "description": "Optional Loki transition-event stream, session-side only (PMR-ZV9Y 4.2)",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "default": false,
-              "description": "Push flow transition-event streams to Loki. Default false (disabled — zero network calls)"
+              "description": "Push flow transition-event streams to Loki. Default false (disabled — zero network calls)",
+              "default": false
             },
             "endpoint": {
               "type": "string",
@@ -81,49 +264,48 @@
             },
             "headers": {
               "type": "object",
-              "description": "Static extra headers for the Loki push. Secrets belong in env, not config",
-              "additionalProperties": { "type": "string" }
+              "patternProperties": {
+                "^.*$": {
+                  "type": "string"
+                }
+              },
+              "description": "Static extra headers for the Loki push. Secrets belong in env, not config"
             }
           },
-          "additionalProperties": false
+          "description": "Optional Loki transition-event stream, session-side only (PMR-ZV9Y 4.2)"
         }
       },
-      "required": ["enabled"],
-      "additionalProperties": false
+      "description": "Optional OTLP telemetry export (PMR-R8AG)"
     },
     "notify": {
       "type": "object",
-      "description": "Flow-state notifications (PMR-ZV9Y 5.2). The desktop channel pages on waiting_human / halted transitions through the desktop-notify extension (rifle-batteries); Grafana alerting is the independent second channel (paused/muted in Grafana).",
       "properties": {
         "desktop": {
           "type": "object",
-          "description": "Desktop channel via @gtheys/rifle-batteries/notify (optional dependency — absent package degrades to one journal note)",
           "properties": {
             "enabled": {
               "type": "boolean",
-              "default": true,
-              "description": "Send a desktop notification on waiting_human / halted flow transitions through the desktop-notify extension (rifle-batteries). Default true (opt-out)"
+              "description": "Send a desktop notification on waiting_human / halted flow transitions through the desktop-notify extension (rifle-batteries). Default true (opt-out)",
+              "default": true
             }
           },
-          "additionalProperties": false
+          "description": "Desktop channel via @gtheys/rifle-batteries/notify (optional dependency)"
         }
       },
-      "additionalProperties": false
+      "description": "Flow-state notifications (PMR-ZV9Y 5.2)"
     },
     "runServer": {
       "type": "object",
-      "description": "Durable run server (daemon) settings",
       "properties": {
         "enabled": {
           "type": "boolean",
           "description": "Kill switch for the durable run server (PMR-XTQQ). false = never spawn the daemon and journal writers permanently use today’s full in-session path. Default true"
         }
       },
-      "additionalProperties": false
+      "description": "Durable run server (daemon) settings"
     },
     "reconcile": {
       "type": "object",
-      "description": "Pushgateway liveness reconcile (PMR-V36Y). Tombstones the v2 pi_flow_state / pi_flow_state_start_seconds series (state halted/waiting_human/waiting_machine -> stale) whose aven ticket is not live (neither active nor todo), so the alerts stop firing on closed runs.",
       "properties": {
         "enabled": {
           "type": "boolean",
@@ -135,11 +317,10 @@
           "description": "Daemon reconcile interval in minutes. Default 360 (6h)"
         }
       },
-      "additionalProperties": false
+      "description": "Pushgateway liveness reconcile (PMR-V36Y)"
     },
     "liveness": {
       "type": "object",
-      "description": "Run-liveness pushes while flows are in flight (PMR-8MQH). Every interval the daemon stamps the current loop state of each running flow onto its v2 pi_flow_state{state=\"running\"} series (via the shared buildPushBody render), so `running` alerts and dashboards reflect a live loop instead of the last journal write.",
       "properties": {
         "enabled": {
           "type": "boolean",
@@ -148,14 +329,12 @@
         },
         "intervalMinutes": {
           "type": "integer",
-          "minimum": 1,
           "default": 5,
+          "minimum": 1,
           "description": "Daemon liveness push interval in minutes. Default 5. An interval change applies on the next cycle — no daemon restart needed"
         }
       },
-      "additionalProperties": false
+      "description": "Run-liveness pushes while flows are in flight (PMR-8MQH)"
     }
-  },
-  "required": ["workRoots"],
-  "additionalProperties": false
+  }
 }

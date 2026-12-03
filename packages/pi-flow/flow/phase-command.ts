@@ -79,7 +79,7 @@ export async function commandPhaseInput(
     // the same source the plan-tool resolvers use, so /brainstorm writes to
     // $LLM_NOTES_ROOT/<origin-name>/… instead of a per-worktree junk dir.
     repoName: await getRepoName(pi),
-    workRoots: config.workRoots,
+    workRoots: config.workRoots ?? [],
     labels: input.labels ?? [],
     // AIDEV-NOTE: read-only ticket lookup for ticket brainstorming — jira-ref epic
     // first (labels land there, /flow resumes clean), then the jira-key synced

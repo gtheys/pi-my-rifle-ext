@@ -34,6 +34,7 @@
     "aven/status.ts",
     "config.schema.json",
     "config.ts",
+    "mode-registry.ts",
     "feedback/args.ts",
     "feedback/prompt.ts",
     "feedback/triage.ts",
