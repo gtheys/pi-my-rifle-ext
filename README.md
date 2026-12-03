@@ -281,7 +281,7 @@ Extensions own the **tools and commands** (TypeScript, registered through `pi.ex
 feature-plan-aven ──uses──> aven CLI (ticket state), resolve_feature_path,
     │                       jira_create_branch                  (pi-flow)
     ├─uses──> scout + planner subagents           (pi-interactive-subagents)
-    └─writes──> plan.md ($PERSONAL_FEATURES or .pi/plans) + aven epic/dep tree
+    └─writes──> plan.md (mode artifactRoot or .pi/plans) + aven epic/dep tree
                 (plan-state gate: draft → review → approved; approval lands
                 only via pi-flow's spec_approve tool)
 
@@ -327,8 +327,8 @@ The mux (herdr) can be absent at runtime. Each call site then falls back: review
 #### Data contracts
 
 - **Aven state**: the [aven](https://aven.raine.dev) CLI is the task store. Tickets, epic/dep trees, labels, and `plan-state` metadata live there. Skills call `aven` directly. `pi-aven-context` injects state at session start.
-- **Jira flow**: spec paths come from `resolve_spec_path` (`$LLM_NOTES_ROOT/<repo>/notes/specs/<JIRA>__<slug>.md`). Jira tickets sync into aven. You work them through a local epic.
-- **Feature flow**: plan paths come from `resolve_feature_path` (`$PERSONAL_FEATURES/<repo>/<date>-<slug>/plan.md`, or `.pi/plans/`). The aven tree holds epic → phase → subtask. `plan-path` metadata points at the plan file.
+- **Jira flow**: spec paths come from `resolve_spec_path` (`<mode artifactRoot>/<repo>/notes/specs/<JIRA>__<slug>.md`, repo-local fallback when no `artifactRoot` is configured). Jira tickets sync into aven. You work them through a local epic.
+- **Feature flow**: plan paths come from `resolve_feature_path` (`<mode artifactRoot>/<repo>/<date>-<slug>/plan.md`, or `.pi/plans/`). The aven tree holds epic → phase → subtask. `plan-path` metadata points at the plan file. Roots are config (`modes.<mode>.artifactRoot` in pi-flow config — see the **Flow document paths** contract in `AGENTS.md`); the retired `$LLM_NOTES_ROOT` / `$PERSONAL_FEATURES` env vars are no longer read.
 - **Flow gates**: lifecycle labels (`planned → active → review-passed → done`) are the `/flow` run state. Only gate tools write them. The validate gate reads a `blockers_count` verdict from pi-flow's own `/review`.
 
 ### Prompts

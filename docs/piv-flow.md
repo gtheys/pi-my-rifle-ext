@@ -21,11 +21,15 @@ pure gates in `gates.ts`, `implement/routing.ts`, `implement/retry.ts`,
 
 ## 1. Mode detection & configuration
 
-On every command, `resolveMode(pi)` runs `git rev-parse --show-toplevel` on
-the session cwd. A toplevel under any configured `workRoots` prefix is
-**work** mode; anything else is **personal**. Prefix matching is
+On every command, `resolveModeWithRegistry(pi)` runs `git rev-parse
+--show-toplevel` on the session cwd and probes the **mode registry**
+(PMR-M4D5). A toplevel under any configured mode's `roots` prefix resolves
+to that mode — first match in mode declaration order wins; no match falls
+back to `defaultMode` (built-in `personal`). Prefix matching is
 path-segment aware (`/foo/bar` does not match `/foo/barbaz`; equality
-counts).
+counts). The legacy top-level `workRoots` fills `modes.work.roots` when
+that block omits `roots`; both set with different values is a config error
+naming both paths.
 
 Config: global JSON at `~/.pi/agent/pi-flow/config.json`
 (schema: `packages/pi-flow/config.schema.json`):
@@ -34,13 +38,24 @@ Config: global JSON at `~/.pi/agent/pi-flow/config.json`
 {
   "$schema": "https://raw.githubusercontent.com/gtheys/pi-my-rifle-ext/main/packages/pi-flow/config.schema.json",
   "workRoots": ["/home/geert/Code/salaryhero"],
+  "modes": {
+    "work": {
+      "artifactRoot": "/home/geert/Code/salaryhero/llm-notes"
+    },
+    "personal": {
+      "artifactRoot": "/home/geert/Code/notes/personal-spec"
+    }
+  },
+  "defaultMode": "personal",
   "avenWorkspace": "personal"
 }
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `workRoots` | `string[]` | `[]` | Absolute path prefixes; a git toplevel under any prefix is work mode |
+| `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is work mode. Alias for `modes.work.roots` |
+| `modes` | `object` (`work` / `personal` blocks) | built-in defaults | Per mode: `roots` (detection prefixes), `artifactRoot` (external root for this mode's flow documents — specs, plans, notes, brainstorm), `features.plan` (five plan-phase flags). Strict blocks: unknown mode/phase/feature keys are config errors. See [piv-flow-modes.md §2](piv-flow-modes.md) for the full flag table |
+| `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no configured roots match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 
 ### Aven ref resolution
@@ -432,13 +447,14 @@ identically whether the backend exists or not.
 | Live run viewer (Herdr) | `/flow-view <ref> [right\|below\|left\|above\|tab]` — renders the run-state journal |
 | Link the Herdr plugin | `/herdr-sync` (explicit, idempotent) |
 | Jira-synced ticket pull-in (work) | handled inside `/plan` via `feature-plan-aven` — see [aven-feature-flow.md §1](aven-feature-flow.md) |
-| Config | `~/.pi/agent/pi-flow/config.json` (`workRoots`) |
+| Config | `~/.pi/agent/pi-flow/config.json` (`workRoots`, `modes`, `defaultMode`) |
 
 ## See also
 
 - [piv-flow-modes.md](piv-flow-modes.md) — **visual mode split**: mode
-  detection, the `MODE_PROFILE` table, config/env precedence, per-phase
-  sequence diagrams for both modes, and the "you vs the machine" tables.
+  detection, the mode registry + `MODE_PROFILE` tables, config/env
+  precedence, per-phase sequence diagrams for both modes, and the "you vs
+  the machine" tables.
 - [piv-flow-personal.md](piv-flow-personal.md) — personal-mode deep dive:
   every transition, status change, and auto-advance vs wait-for-human point,
   with diagrams.

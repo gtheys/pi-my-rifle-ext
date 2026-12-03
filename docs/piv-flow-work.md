@@ -26,15 +26,17 @@ sequence diagrams, "who acts" tables), see
 
 Every `/flow`, `/plan`, `/implement`, `/validate`, `/feedback`
 command first runs `git rev-parse --show-toplevel` on the session cwd.
-`modeForToplevel` checks that path against the `workRoots` prefixes in
-`~/.pi/agent/pi-flow/config.json`:
+`modeForToplevel` checks that path against the configured mode roots — the
+PMR-M4D5 mode registry — in `~/.pi/agent/pi-flow/config.json`:
 
-- Toplevel **under** any workRoot prefix (path-segment aware: `/foo/bar`
-  does not match `/foo/barbaz`; equality counts) → **work mode**.
-- Everything else → personal mode.
+- Toplevel **under** any configured root prefix (path-segment aware:
+  `/foo/bar` does not match `/foo/barbaz`; equality counts) → that mode;
+  first match in mode declaration order wins.
+- No match → `defaultMode` (built-in `personal`).
 
 A repo like `/home/geert/Code/salaryhero/<repo>` is work mode because the
-prefix `/home/geert/Code/salaryhero` is a configured workRoot.
+prefix `/home/geert/Code/salaryhero` is configured under `workRoots` — the
+legacy alias for `modes.work.roots`.
 
 What work mode changes, in one table:
 
@@ -42,7 +44,7 @@ What work mode changes, in one table:
 | --- | --- | --- |
 | Ticket tracker | aven only | **Jira is the source of truth**; a local aven epic mirrors each Jira ticket and carries the flow labels |
 | Refs you can pass | aven refs only | aven refs **and Jira IDs** (`DP-71`), plus explicit `jira:`/`aven:` prefixes |
-| Plan phase | pi-flow's size-check flow | **`feature-plan-aven` skill** (interview, scout, planner, plan.md, epic tree, plan-state approval) |
+| Plan phase | pi-flow's route gate + split-confirm flow (built-in `oneshotRouting: true`) | **`feature-plan-aven` skill** (interview, scout, planner, plan.md, epic tree, plan-state approval; built-in `oneshotRouting: false` — no route gate) |
 | Validate environment | you are the test environment | **ordered cluster gate**: minikube → connectivity → queues → deploy → manual tests → Jira evidence comment |
 | Landing | PR via gh, delivered in feedback (`flow_land` → push → PR, PMR-V31Z) | **PR via gh**: `flow_land` authorizes one `git push` + one `gh pr create`, then a Jira comment links the PR — delivered in validate |
 | Feedback | delivers the PR, then outcome summary + `review-feedback` tickets (PMR-V31Z) | **/sonarqube + /pr-quality** triage over the PR |
@@ -528,7 +530,7 @@ Artifact and path resolution:
 | Brainstorm artifact | `notes/brainstorm/<date>-<slug>.md` under the root named by the **Flow document paths** contract in the repo `AGENTS.md` |
 | plan.md | owned by the `feature-plan-aven` skill (spec path resolution) |
 | Run journal | `~/.pi/agent/pi-flow/runs/<ref>.json` + `<ref>.journal.jsonl` |
-| Config | `~/.pi/agent/pi-flow/config.json` (`workRoots`, `avenWorkspace`) |
+| Config | `~/.pi/agent/pi-flow/config.json` (`workRoots`, `modes`, `defaultMode`, `avenWorkspace`) |
 | Branch | `jira_create_branch` from the Jira ref (git-town parent `develop`) |
 | Landing | PR via gh + Jira comment linking the PR URL |
 

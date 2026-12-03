@@ -18,7 +18,7 @@ trigger phrases. Organized into two categories (`f7258cd` split tool references 
 | `gh-unresolved-comments` | Fetch + triage (VALID/INVALID) unresolved PR review threads, auto-resolve invalid ones |
 | `pr-description` | Generate a PR description following the repo's template; auto-creates the PR when none exists for the branch |
 | `teams-pr-notify` | Post a PR review-request Adaptive Card to a Teams channel via Power Automate; digest mode backed by `pi-pr-digest` |
-| `notes-locator` | Find (not analyze) relevant docs under `notes/` or `$LLM_NOTES_ROOT` |
+| `notes-locator` | Find (not analyze) relevant docs under `notes/` or the configured mode `artifactRoot` |
 | `tdd-workflow` | Enforce the red→green loop: tests at agreed public seams, 80%+ coverage; `references/` holds mocking, patterns, project-setup, and test-writing deep-dives |
 | `coding-standards` | Universal TS/JS/React/Node conventions reference |
 | `ts-js-architecture-review` | Architecture/module-boundary review for mixed TS/JS codebases (dependency direction, circular imports, JS/TS seam type-safety, migration progress) |
