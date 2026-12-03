@@ -1,6 +1,6 @@
 ---
 name: notes-locator
-description: Discovers relevant documents in a project's notes/ directory. Use when you need to find specs, tickets, research docs, PR descriptions, or any written context related to your current task. Supports both repo-local notes/ and a centralized notes root via $LLM_NOTES_ROOT. Trigger this skill whenever someone asks to "find notes", "check specs", "look up tickets", "search research docs", or wants to know what written context exists for a topic.
+description: Discovers relevant documents in a project's notes/ directory. Use when you need to find specs, tickets, research docs, PR descriptions, or any written context related to your current task. Supports both repo-local notes/ and the centralized notes root configured in the pi-flow mode registry (`modes.<mode>.artifactRoot`). Trigger this skill whenever someone asks to "find notes", "check specs", "look up tickets", "search research docs", or wants to know what written context exists for a topic.
 ---
 
 # Notes Locator
@@ -14,9 +14,11 @@ resolved **absolute** path directly in all subsequent commands — don't store i
 in a variable.
 
 **Primary — use the resolver tool.** When `resolve_notes_path` is available (it
-is registered by the pi-flow extension), call it: it returns the canonical notes
-directory, honoring `$LLM_NOTES_ROOT` when set and the repo-local `notes/`
-directory otherwise. Pass `subdir: ""` for the notes root, or one of `"prs"`,
+is registered by the pi-flow extension), call it: it returns the canonical
+notes directory — the current mode's configured `artifactRoot`
+(`modes.<mode>.artifactRoot` in the pi-flow config; the repo `AGENTS.md`
+#paths section is the contract) when set, the repo-local `notes/` directory
+otherwise. Pass `subdir: ""` for the notes root, or one of `"prs"`,
 `"specs"`, `"research"`, `"tickets"` to resolve that subdirectory in one call.
 Prefer this — it matches what the rest of the flow tooling resolves to, and
 never hand-roll the path when the tool answered.
@@ -32,9 +34,9 @@ skill must stay usable on its own):
 
    If this fails, fall back to `basename "$(git rev-parse --show-toplevel 2>/dev/null)"`, then to `basename "$PWD"`.
 
-2. **Resolve the notes path**:
-   - If `$LLM_NOTES_ROOT` is set → use `$LLM_NOTES_ROOT/<repo>/notes/`
-   - Otherwise → use `notes/` relative to the repo root
+2. **Resolve the notes path** — without pi-flow there is no mode config to
+   read, so notes live at the repo-local path: use `notes/` relative to the
+   repo root
 
 AIDEV-NOTE: resolver-with-fallback is deliberate — skills stay usable when
 pi-flow is absent, so the tool is "call it when present" and the hand-rolled
@@ -129,7 +131,7 @@ First, think about the search approach — which directories to prioritize, what
 Total: N relevant documents found
 ```
 
-Use the full resolved path (with `$LLM_NOTES_ROOT` prefix if applicable) in all reported file paths.
+Use the full resolved path in all reported file paths.
 
 ## Search Tips
 
