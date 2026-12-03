@@ -16,6 +16,7 @@ import { classifyBrainstormTarget } from '../brainstorm/refs.ts'
 import { buildFeedbackPrompt } from '../feedback/prompt.ts'
 import { buildImplementPrompt } from '../implement/prompt.ts'
 import { routeFor } from '../implement/routing.ts'
+import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
 import { buildPlanPrompt } from '../plan/prompt.ts'
 import { resolveDevctlScriptsDir } from '../validate/paths.ts'
 import { buildValidatePrompt } from '../validate/prompt.ts'
@@ -64,6 +65,14 @@ export interface PhasePromptInput {
    *  brainstorm artifact dir — a live-config read (resolver freeze
    *  boundary: where files land is never journal-frozen). */
   artifactRoot?: string
+  /** PMR-M4D5 2.2 — the mode's plan feature set driving the plan prompt
+   *  composition and the brainstorm jiraRefs classification. commandPhaseInput
+   *  injects the LIVE registry resolution (standalone surfaces); the /flow
+   *  loop overrides it with the JOURNALED snapshot at plan-phase send
+   *  (loop-settle.ts sendPhasePrompt). Absent = the built-in defaults for
+   *  the mode (the same absent-key fallback readRunFeatures applies), so
+   *  direct builders keep the pre-migration behavior. */
+  features?: PlanFeatureSet
   /** Current aven labels on the ref; implement routing gates on them. */
   labels: readonly string[]
   /** True when the ref is an epic with open children — forces the plan route
@@ -117,10 +126,13 @@ async function brainstormPrompt(input: PhasePromptInput): Promise<PhasePrompt> {
   const repoName = input.repoName ?? input.gitRoot.split('/').pop() ?? 'unknown'
   const dir = resolveBrainstormDir(input.artifactRoot, repoName, input.gitRoot)
   const today = new Date().toISOString().slice(0, 10)
+  // AIDEV-NOTE: PMR-M4D5 2.2 — the Jira-shaped-topic rule is the resolved
+  // registry's jiraRefs feature (live registry — brainstorm is a standalone
+  // surface, not a flow gate), replacing the deleted MODE_PROFILE row.
   const target = classifyBrainstormTarget(brainstorm.text, {
     force: brainstorm.refHint === 'force',
     explicit: brainstorm.refHint === 'explicit',
-    mode: input.mode,
+    acceptsJiraRefs: featuresOf(input).jiraRefs,
   })
   if (brainstorm.kind === 'feature' && target.kind === 'ticket') {
     let resolved: { kind: 'epic' | 'synced'; ref: string } | null = null
@@ -149,6 +161,17 @@ async function brainstormPrompt(input: PhasePromptInput): Promise<PhasePrompt> {
   }
 }
 
+// AIDEV-NOTE: PMR-M4D5 2.2 — the plan feature set of a phase-prompt input:
+// absent = the built-in defaults for the mode (the same absent-key fallback
+// readRunFeatures applies for old journals), so direct builder calls keep
+// the pre-migration behavior. commandPhaseInput injects the live registry
+// resolution; the /flow loop overrides with the journaled snapshot at
+// plan-phase send.
+function featuresOf(input: PhasePromptInput): PlanFeatureSet {
+  if (input.features !== undefined) return input.features
+  return BUILTIN_MODES[input.mode].features.plan
+}
+
 function planPrompt(input: PhasePromptInput): PhasePrompt {
   return {
     kind: 'send',
@@ -156,6 +179,7 @@ function planPrompt(input: PhasePromptInput): PhasePrompt {
       mode: input.mode,
       ref: input.ref,
       yolo: input.yolo,
+      features: featuresOf(input),
     }),
   }
 }

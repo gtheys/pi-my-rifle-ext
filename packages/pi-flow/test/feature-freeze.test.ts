@@ -5,6 +5,13 @@
 // JOURNALED set over fresh resolution (mergeSeedFeatures mirrors the
 // journaled-mode-wins rule in mergeSeedInput). Default-config runs journal
 // byte-identical run-start events (no features key).
+// PMR-M4D5 2.2 — the GATE-level companions to these reader-level pins live
+// in the exemption-gate harnesses: test/phase-complete-receipt.test.ts and
+// test/spec-approve-tool.test.ts (journaled oneshotRouting=off refuses both
+// oneshot exemption legs; no journal refuses fail-closed) and
+// test/receipt-freshness.test.ts. The gates consume readRunFeatures only —
+// they have no config input at all, so the freeze at the gate is the
+// journal-first read proven here.
 
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'

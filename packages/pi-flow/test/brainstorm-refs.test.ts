@@ -38,48 +38,52 @@ test('parseBrainstormArgs: bare topic stays unforced', () => {
 
 // --- classification ---
 
-test('classify: force wins in any mode and normalizes case', () => {
-  for (const mode of ['work', 'personal'] as const) {
+// AIDEV-NOTE: PMR-M4D5 2.2 — the caller passes the resolved registry's
+// jiraRefs feature instead of a mode; the built-in defaults reproduce the
+// old work=true / personal=false behavior, and a custom config drives it
+// directly.
+test('classify: force wins in any feature setting and normalizes case', () => {
+  for (const acceptsJiraRefs of [true, false]) {
     assert.deepEqual(
       classifyBrainstormTarget('dp-257', {
         force: true,
         explicit: false,
-        mode,
+        acceptsJiraRefs,
       }),
       { kind: 'ticket', jiraId: 'DP-257' },
     )
   }
 })
 
-test('classify: work mode + explicit jira-shaped topic → ticket', () => {
+test('classify: jiraRefs=on + explicit jira-shaped topic → ticket', () => {
   assert.deepEqual(
     classifyBrainstormTarget('DP-257', {
       force: false,
       explicit: true,
-      mode: 'work',
+      acceptsJiraRefs: true,
     }),
     { kind: 'ticket', jiraId: 'DP-257' },
   )
 })
 
-test('classify: personal mode bare jira-shaped topic stays topic (aven-ref ambiguity)', () => {
+test('classify: jiraRefs=off bare jira-shaped topic stays topic (aven-ref ambiguity)', () => {
   assert.deepEqual(
     classifyBrainstormTarget('PMR-5900', {
       force: false,
       explicit: true,
-      mode: 'personal',
+      acceptsJiraRefs: false,
     }),
     { kind: 'topic', text: 'PMR-5900' },
   )
 })
 
 test('classify: non-jira text stays topic everywhere', () => {
-  for (const mode of ['work', 'personal'] as const) {
+  for (const acceptsJiraRefs of [true, false]) {
     assert.deepEqual(
       classifyBrainstormTarget('rate limiting', {
         force: false,
         explicit: true,
-        mode,
+        acceptsJiraRefs,
       }),
       { kind: 'topic', text: 'rate limiting' },
     )
@@ -210,6 +214,43 @@ test('phase-prompts: findTicketRef miss falls back to the acli branch', async ()
   if (result.kind !== 'send') return
   assert.match(result.prompt, /not aven-managed/)
   assert.match(result.prompt, /acli jira workitem view DP-257/)
+})
+
+// AIDEV-NOTE: PMR-M4D5 2.2 — the input's feature set drives the
+// classification (the caller threads the live registry resolution):
+// a mode whose resolved jiraRefs is ON takes the ticket path even in
+// personal mode (custom-mode shape), and the built-in defaults reproduce
+// the old behavior.
+test('phase-prompts: features.jiraRefs drives the ticket classification', async () => {
+  const customOn = await buildPhasePrompt('brainstorm', {
+    ...BASE,
+    mode: 'personal',
+    ref: 'PMR-5900',
+    features: {
+      jiraRefs: true,
+      avenDirectRead: true,
+      epicCreation: true,
+      oneshotRouting: true,
+      specPath: 'feature-plan',
+    },
+    brainstorm: { kind: 'feature', text: 'DP-257', refHint: 'explicit' },
+    findTicketRef: async () => ({ kind: 'epic', ref: 'PMR-ABC1' }),
+  })
+  assert.equal(customOn.kind, 'send')
+  if (customOn.kind !== 'send') return
+  assert.match(customOn.prompt, /aven show PMR-ABC1 --json/)
+
+  const defaultsOff = await buildPhasePrompt('brainstorm', {
+    ...BASE,
+    mode: 'personal',
+    ref: 'PMR-5900',
+    brainstorm: { kind: 'feature', text: 'DP-257', refHint: 'explicit' },
+    findTicketRef: async () => ({ kind: 'epic', ref: 'PMR-ABC1' }),
+  })
+  assert.equal(defaultsOff.kind, 'send')
+  if (defaultsOff.kind !== 'send') return
+  // built-in personal defaults keep jiraRefs off: stays a topic
+  assert.match(defaultsOff.prompt, /topic = "DP-257"/)
 })
 
 test('phase-prompts: default ref-as-topic never takes the ticket path', async () => {

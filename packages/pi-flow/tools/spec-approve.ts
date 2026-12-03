@@ -70,6 +70,7 @@ import {
   isYoloRunCurrent,
   type ReceiptJournal,
   readOneshotSnapshot,
+  readRunFeatures,
   readSpecAnswerBinding,
   specAnswerBindingRefusal,
 } from '../run-state.ts'
@@ -112,7 +113,7 @@ export function registerSpecApproveTool(
     name: 'spec_approve',
     label: 'spec approve',
     description:
-      'Approve a spec under review: pins it to the plan label, sets plan-state=approved, moves it to todo. This is the ONLY way to approve a spec — never run `aven edit <ref> --metadata plan-state=approved` yourself. Tickets carrying the oneshot label OR runs journaled as yolo (--yolo) skip the receipt gate. Refuses when the approval receipt predates the latest run start for the ref, or when the plan file changed after the recorded approval (stale answer) — in both cases the human must re-record /flow answer <ref> approve. After this returns ok, call the spec_publish tool with the same ref.',
+      'Approve a spec under review: pins it to the plan label, sets plan-state=approved, moves it to todo. This is the ONLY way to approve a spec — never run `aven edit <ref> --metadata plan-state=approved` yourself. Tickets carrying the oneshot label OR runs journaled as yolo (--yolo) skip the receipt gate — the oneshot skip additionally requires the journaled plan feature set to have oneshotRouting on (PMR-M4D5). Refuses when the approval receipt predates the latest run start for the ref, or when the plan file changed after the recorded approval (stale answer) — in both cases the human must re-record /flow answer <ref> approve. After this returns ok, call the spec_publish tool with the same ref.',
     promptSnippet:
       'Approval transition for specs in plan-state=review — call instead of raw aven edits.',
     // AIDEV-NOTE: PMR-DMHH 4.2 — guideline 1 frames the recorded receipt
@@ -189,8 +190,26 @@ export function registerSpecApproveTool(
       if (oneshotSnapshot === null) {
         labels = await readAvenLabels(params.ref, params.workspace)
       }
+      // AIDEV-NOTE: PMR-M4D5 2.2 — the journaled FEATURE bound on the
+      // oneshot exemption leg (mirrors tools/phase-complete.ts): the
+      // journaled plan feature set's oneshotRouting must be true — a null
+      // read (unreadable journal / no run-start) refuses the leg, and an
+      // absent features key resolves to the built-in defaults FOR THE
+      // JOURNALED MODE via the existing reader (old personal journals keep
+      // their exemption, default true). Label/journal conditions are
+      // otherwise exactly as PMR-N0D5 left them; the yolo leg stays
+      // yolo-bit-driven and untouched.
+      const runFeatures = await readRunFeatures(params.ref)
+      let oneshotRoutingOn: boolean
+      if (runFeatures?.oneshotRouting) {
+        oneshotRoutingOn = true
+      } else {
+        oneshotRoutingOn = false
+      }
       let isOneshot: boolean
-      if (oneshotSnapshot !== null) {
+      if (!oneshotRoutingOn) {
+        isOneshot = false
+      } else if (oneshotSnapshot !== null) {
         isOneshot = oneshotSnapshot
       } else {
         isOneshot = labels?.includes('oneshot') === true

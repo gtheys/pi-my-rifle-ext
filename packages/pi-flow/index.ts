@@ -180,7 +180,6 @@ import {
   parseViewerPlacement,
   pluginVersionStatus,
 } from './herdr/viewer.ts'
-import { MODE_PROFILE } from './mode-profile.ts'
 import { registerJiraCreateBranch } from './plan-tools/jira-branch-tool.ts'
 import { registerResolveFeaturePath } from './plan-tools/resolve-feature-path.ts'
 import { registerResolveNotesPath } from './plan-tools/resolve-notes-path.ts'
@@ -2480,13 +2479,16 @@ export default function (
       // is a fresh copy, so reading features.plan here is the single
       // resolution the entry gate and the run-start freeze journal share).
       // Behavior-identical to the previous resolveMode call (that wrapper
-      // delegates to this resolver).
+      // delegates to this resolver). PMR-M4D5 2.2 — the entry Jira gate
+      // reads that same resolved set's jiraRefs (replacing the deleted
+      // MODE_PROFILE.acceptsJiraRefs row); the resolved object is threaded
+      // to the journal write below, never re-resolved.
       const resolvedMode = await resolveModeWithRegistry(pi, ctx.cwd)
       const mode = resolvedMode.mode
       const freshPlanFeatures = resolvedMode.registry.modes[mode].features.plan
       let ref: string
       if (parsed.kind === 'jira') {
-        if (!MODE_PROFILE[mode].acceptsJiraRefs) {
+        if (!freshPlanFeatures.jiraRefs) {
           ctx.ui.notify(
             `/flow ${parsed.jiraId}: Jira IDs are work-mode only (this repo is personal) — use an aven ref`,
             'warning',

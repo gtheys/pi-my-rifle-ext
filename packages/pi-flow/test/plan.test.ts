@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { canImplement } from '../gates.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 import { parsePlanArgs } from '../plan/args.ts'
 import { buildPlanPrompt } from '../plan/prompt.ts'
 import { classifySize } from '../plan/size-check.ts'
@@ -76,9 +77,14 @@ test('classifySize: multiple hits → multiple reasons', () => {
 
 // --- prompt ---
 
+// AIDEV-NOTE: PMR-M4D5 2.2 — buildPlanPrompt composes from the resolved
+// plan feature set; these pins use the built-in defaults per mode
+// (identical to the pre-migration variants).
+
 const PERSONAL = {
   mode: 'personal',
   ref: 'PMR-F7YM',
+  features: { ...BUILTIN_MODES.personal.features.plan },
 } as const
 
 // Regression guard: work-mode route must hand off to the existing
@@ -87,6 +93,7 @@ test('buildPlanPrompt: work mode references feature-plan-aven + Jira ref', () =>
   const prompt = buildPlanPrompt({
     mode: 'work',
     ref: 'DP-123',
+    features: { ...BUILTIN_MODES.work.features.plan },
   })
   assert.match(prompt, /feature-plan-aven/)
   assert.match(prompt, /DP-123/)
@@ -137,6 +144,7 @@ test('buildPlanPrompt: personal plan route shares the approval suffix', () => {
   const work = buildPlanPrompt({
     mode: 'work',
     ref: 'DP-123',
+    features: { ...BUILTIN_MODES.work.features.plan },
   })
   for (const prompt of [personal, work]) {
     assert.match(prompt, /"planned" label lands\s+ONLY after approval/)
@@ -207,6 +215,7 @@ test('buildPlanPrompt: advancement wording covers both delivery paths', () => {
   const work = buildPlanPrompt({
     mode: 'work',
     ref: 'DP-123',
+    features: { ...BUILTIN_MODES.work.features.plan },
   })
   for (const prompt of [personal, work]) {
     assert.match(
