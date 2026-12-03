@@ -11,6 +11,13 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import type { AnswerChoice } from './aven/client.ts'
 import type { FlowReason, FlowState } from './flow/vocabulary.ts'
 import { FLOW_REASONS, FLOW_STATES } from './flow/vocabulary.ts'
+import {
+  BUILTIN_MODES,
+  isPlanFeatureSnapshot,
+  PLAN_FEATURE_KEYS,
+  type PlanFeatureSet,
+  type PlanFeatureSnapshot,
+} from './mode-registry.ts'
 import { isFullSha, sha256Hex } from './validate/gate-target.ts'
 import type { WorkMode } from './work-mode.ts'
 
@@ -142,6 +149,22 @@ export type FlowRunEvent =
        * byte-identical to the pre-PMR-N0D5 shape. ABSENT means NOT oneshot
        * at start, for old journals and new non-oneshot runs alike. */
       oneshot?: boolean
+      /**
+       * AIDEV-NOTE: PMR-M4D5 — plan-phase feature freeze AT run-start: the
+       * FULLY-RESOLVED plan feature set (all five closed keys) the /flow
+       * entry resolved, journaled so mid-flow config edits never flip a live
+       * flow (gates/prompts read this snapshot, not live config). Additive
+       * only — the projection ignores it (the applyEvent run-start fold
+       * builds its state from fixed fields; pinned by
+       * test/run-state-tracking.test.ts). The key is OMITTED (never written
+       * as undefined) when the set equals the built-in defaults for the
+       * journaled mode (featuresSnapshotForJournal), so default-config
+       * run-start lines stay byte-identical to the pre-M4D5 shape and old
+       * journals (no key) stay valid. Readers: readRunFeatures — absent key
+       * resolves to the built-in defaults FOR THE JOURNALED MODE; an invalid
+       * snapshot (unknown key / bad value, isPlanFeatureSnapshot) fails
+       * closed to null. */
+      features?: { plan: PlanFeatureSnapshot }
     }
   | {
       kind: 'phase-start'
@@ -489,6 +512,32 @@ export function runTracking(
     }
   }
   return { trackRef, mode }
+}
+
+/**
+ * AIDEV-NOTE: PMR-M4D5 — the run-start journal write seam's omit-when-default
+ * decision: return the frozen snapshot ONLY when the resolved set differs
+ * from the built-in defaults for the journaled mode, so a default-config
+ * run-start event is byte-identical to the pre-M4D5 shape (the features key
+ * is never written as undefined — same discipline as title/oneshot). The
+ * caller assigns the snapshot onto the event only when this returns a value.
+ */
+export function featuresSnapshotForJournal(
+  mode: WorkMode,
+  features: PlanFeatureSet,
+): { plan: PlanFeatureSnapshot } | undefined {
+  const defaults = BUILTIN_MODES[mode].features.plan
+  for (const key of PLAN_FEATURE_KEYS) {
+    if (features[key] !== defaults[key]) {
+      return { plan: { ...features } }
+    }
+  }
+  return undefined
+}
+
+/** Fresh copy of a mode's built-in plan defaults (never expose BUILTIN_MODES). */
+function builtinPlanFeatures(mode: WorkMode): PlanFeatureSet {
+  return { ...BUILTIN_MODES[mode].features.plan }
 }
 
 export interface RunInputRecord {
@@ -1416,6 +1465,48 @@ export async function readRunMode(ref: string): Promise<WorkMode | null> {
     if (event.kind === 'run-start') mode = event.mode
   }
   return mode
+}
+
+/**
+ * AIDEV-NOTE: PMR-M4D5 — PURE feature-freeze provenance over journal events,
+ * mirroring readRunMode: the LAST run-start event wins, and the answer is
+ * null when the journal has no run-start (fail-closed — consumers refuse or
+ * fall back per policy). The ONLY non-null fallback: a run-start WITHOUT a
+ * features key (old journals, default-config runs) resolves to the built-in
+ * defaults FOR THE JOURNALED MODE — never live config. A run-start WITH an
+ * invalid features object (unknown key / bad value, isPlanFeatureSnapshot)
+ * makes the event invalid and the read fail closed (null) — never a partial
+ * trust of a corrupt snapshot.
+ */
+export function runFeaturesFromEvents(
+  events: readonly FlowRunEvent[],
+): PlanFeatureSet | null {
+  let features: PlanFeatureSet | null = null
+  for (const event of events) {
+    if (event.kind !== 'run-start') continue
+    if (event.features === undefined) {
+      features = builtinPlanFeatures(event.mode)
+    } else if (isPlanFeatureSnapshot(event.features.plan)) {
+      features = event.features.plan
+    } else {
+      features = null
+    }
+  }
+  return features
+}
+
+/**
+ * AIDEV-NOTE: PMR-M4D5 — journal-backed plan feature freeze read (see
+ * runFeaturesFromEvents for the contract). Same read path as readRunMode:
+ * the run JOURNAL, not the projection — the journal is the evidence record
+ * and the only thing guaranteed to exist for standalone tool use.
+ */
+export async function readRunFeatures(
+  ref: string,
+): Promise<PlanFeatureSet | null> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return null
+  return runFeaturesFromEvents(events)
 }
 
 /**

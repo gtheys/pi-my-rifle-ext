@@ -6,6 +6,10 @@
 // aven labels remain the run state; the loop re-derives it via nextPhase().
 // The journaled prompt-input scalars are used only when their gitRoot still
 // exists on disk (otherwise the handler rebuilds fresh via commandPhaseInput).
+// PMR-M4D5: the LAST run-start's plan-feature snapshot is seeded too, so a
+// restart of a live run re-journals the FROZEN set instead of re-resolving
+// edited config.
+import { isPlanFeatureSnapshot, type PlanFeatureSet } from '../mode-registry.ts'
 import type {
   FlowRunEvent,
   LoopRunStatus,
@@ -23,6 +27,15 @@ export interface FlowResumeSeed {
   }
   /** Journaled prompt-input scalars; present only when gitRoot still exists. */
   input?: RunInputRecord
+  /**
+   * AIDEV-NOTE: PMR-M4D5 — the LAST run-start's plan-feature snapshot,
+   * carried only when it is VALID (isPlanFeatureSnapshot): an absent key
+   * (defaults journal) and an invalid snapshot (corrupt journal) both leave
+   * it unset so the fresh resolution applies — the freeze rule for a corrupt
+   * snapshot is enforced at the reader (readRunFeatures fail-closed), not by
+   * seeding garbage forward.
+   */
+  features?: PlanFeatureSet
 }
 
 const NON_TERMINAL: readonly LoopRunStatus[] = ['running', 'paused']
@@ -34,11 +47,25 @@ export function resumeSeedFromEvents(
   const seed: FlowResumeSeed = {}
   let loop: LoopStateRecord | null = null
   let input: RunInputRecord | null = null
+  let features: PlanFeatureSet | null = null
   if (events !== null) {
     for (const event of events) {
       if (event.kind === 'loop-state') loop = event.loop
       if (event.kind === 'run-input') input = event.input
+      // AIDEV-NOTE: PMR-M4D5 — last run-start wins (the freeze carrier);
+      // valid snapshots only, see FlowResumeSeed.features.
+      if (event.kind === 'run-start') {
+        if (
+          event.features !== undefined &&
+          isPlanFeatureSnapshot(event.features.plan)
+        ) {
+          features = event.features.plan
+        }
+      }
     }
+  }
+  if (features !== null) {
+    seed.features = features
   }
   // AIDEV-NOTE: only non-terminal snapshots seed — a halted/done run must
   // not leak a stale blockers cutoff into a fresh rerun.
@@ -92,6 +119,23 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
     // terminal journal (no resume block): keep the fresh flag/config value
     ...(seed.resume !== undefined ? { yolo: seedYolo } : {}),
   }
+}
+
+/**
+ * AIDEV-NOTE: PMR-M4D5 — the /flow handler's feature-freeze override at the
+ * run-start write: the JOURNALED snapshot (seed.features, extracted by
+ * resumeSeedFromEvents) wins over the freshly resolved set, mirroring the
+ * journaled-mode-wins rule in mergeSeedInput. No journaled snapshot (fresh
+ * run, defaults journal, or corrupt snapshot) → the fresh resolution applies.
+ * Extracted pure so tests exercise exactly what the handler merges before it
+ * journals run-start.
+ */
+export function mergeSeedFeatures(
+  fresh: PlanFeatureSet,
+  seed: FlowResumeSeed,
+): PlanFeatureSet {
+  if (seed.features === undefined) return fresh
+  return seed.features
 }
 
 /**

@@ -51,7 +51,7 @@ import { listTicketStatuses } from './aven/status.ts'
 import {
   loadConfig,
   resolveLokiSettings,
-  resolveMode,
+  resolveModeWithRegistry,
   resolveNotifySettings,
   resolveRunServerEnabled,
   saveViewerPlacement,
@@ -132,6 +132,7 @@ import {
   trackingRef,
 } from './flow/ref-kind.ts'
 import {
+  mergeSeedFeatures,
   mergeSeedInput,
   resumeSeedFromEvents,
   runInputRecord,
@@ -189,6 +190,7 @@ import reviewExtension from './review/review.ts'
 import {
   createEffectJournal,
   type FlowRunEvent,
+  featuresSnapshotForJournal,
   isYoloRun,
   isYoloRunCurrent,
   projectRunState,
@@ -2473,7 +2475,15 @@ export default function (
         ctx.ui.notify(FLOW_USAGE, 'info')
         return
       }
-      const mode = await resolveMode(pi, ctx.cwd)
+      // AIDEV-NOTE: PMR-M4D5 — resolve the mode AND the full plan feature set
+      // ONCE via resolveModeWithRegistry (the resolved registry's mode entry
+      // is a fresh copy, so reading features.plan here is the single
+      // resolution the entry gate and the run-start freeze journal share).
+      // Behavior-identical to the previous resolveMode call (that wrapper
+      // delegates to this resolver).
+      const resolvedMode = await resolveModeWithRegistry(pi, ctx.cwd)
+      const mode = resolvedMode.mode
+      const freshPlanFeatures = resolvedMode.registry.modes[mode].features.plan
       let ref: string
       if (parsed.kind === 'jira') {
         if (!MODE_PROFILE[mode].acceptsJiraRefs) {
@@ -2763,6 +2773,19 @@ export default function (
         ref,
         mode,
         trackRef,
+      }
+      // AIDEV-NOTE: PMR-M4D5 — feature freeze at the journal write: the
+      // JOURNALED snapshot (seed.features, extracted from the journal tail by
+      // resumeSeedFromEvents) wins over the freshly resolved set — mirrors
+      // journaled-mode-wins in mergeSeedInput, so a restart of a live run
+      // re-journals the frozen set instead of picking up a mid-flow config
+      // edit. featuresSnapshotForJournal omits the key entirely when the set
+      // equals the built-in defaults for the journaled mode, keeping
+      // default-config run-start lines byte-identical to the pre-M4D5 shape.
+      const runFeatures = mergeSeedFeatures(freshPlanFeatures, seed)
+      const journalFeatures = featuresSnapshotForJournal(mode, runFeatures)
+      if (journalFeatures !== undefined) {
+        runStartEvent.features = journalFeatures
       }
       // Omit the title key entirely when unresolved (never write undefined)
       // so old journals and title-less runs stay byte-identical.

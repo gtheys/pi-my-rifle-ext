@@ -12,11 +12,14 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
 import {
   type FlowRunEvent,
+  featuresSnapshotForJournal,
   journalPathFor,
   projectRunState,
   readRunEvents,
+  readRunFeatures,
   readRunMode,
   recordRunEvent,
   runStatePath,
@@ -281,4 +284,226 @@ test('readRunMode: missing journal returns null (fail-closed)', async () => {
   await withIsolatedAgentDir(async () => {
     assert.equal(await readRunMode('PMR-RR04'), null)
   })
+})
+
+// ---------------------------------------------------------------------------
+// AIDEV-NOTE: PMR-M4D5 — readRunFeatures pins. Mirrors readRunMode: LAST
+// run-start wins, no run-start / unreadable journal → null (fail-closed),
+// and the ONLY non-null fallback is a run-start WITHOUT a features key, which
+// resolves to the built-in defaults FOR THE JOURNALED MODE (old journals and
+// default-config runs). A run-start WITH an invalid features object (unknown
+// key, missing key, bad specPath, non-object) is fail-closed null — an
+// unknown feature key makes the event invalid, never silently partial.
+// ---------------------------------------------------------------------------
+const CUSTOM_FEATURES: PlanFeatureSet = {
+  jiraRefs: true,
+  avenDirectRead: true,
+  epicCreation: false,
+  oneshotRouting: true,
+  specPath: 'feature-plan',
+}
+
+async function journalRunStartWithFeatures(
+  ref: string,
+  mode: 'work' | 'personal',
+  features: { plan: PlanFeatureSet } | undefined,
+): Promise<void> {
+  const event: FlowRunEvent = {
+    kind: 'run-start',
+    at: '2026-12-03T07:00:00.000Z',
+    ref,
+    mode,
+  }
+  if (features !== undefined) {
+    event.features = features
+  }
+  await recordRunEvent(RR_AGENT_DIR, event)
+}
+
+test('readRunFeatures: last run-start wins (custom set then default run-start)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStartWithFeatures('PMR-RF01', 'work', {
+      plan: CUSTOM_FEATURES,
+    })
+    await journalRunStartWithFeatures('PMR-RF01', 'personal', undefined)
+    assert.deepEqual(await readRunFeatures('PMR-RF01'), {
+      ...BUILTIN_MODES.personal.features.plan,
+    })
+  })
+})
+
+test('readRunFeatures: last run-start wins (default run-start then custom set)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStartWithFeatures('PMR-RF02', 'personal', undefined)
+    await journalRunStartWithFeatures('PMR-RF02', 'personal', {
+      plan: CUSTOM_FEATURES,
+    })
+    assert.deepEqual(await readRunFeatures('PMR-RF02'), CUSTOM_FEATURES)
+  })
+})
+
+test('readRunFeatures: absent features key returns built-in defaults for the journaled mode', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStartWithFeatures('PMR-RF03', 'work', undefined)
+    assert.deepEqual(await readRunFeatures('PMR-RF03'), {
+      ...BUILTIN_MODES.work.features.plan,
+    })
+    await journalRunStartWithFeatures('PMR-RF04', 'personal', undefined)
+    assert.deepEqual(await readRunFeatures('PMR-RF04'), {
+      ...BUILTIN_MODES.personal.features.plan,
+    })
+  })
+})
+
+test('readRunFeatures: journal without a run-start event returns null (no fallback)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await recordRunEvent(RR_AGENT_DIR, {
+      kind: 'phase-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-RF05',
+      phase: 'plan',
+    })
+    assert.equal(await readRunFeatures('PMR-RF05'), null)
+  })
+})
+
+test('readRunFeatures: missing journal returns null (fail-closed)', async () => {
+  await withIsolatedAgentDir(async () => {
+    assert.equal(await readRunFeatures('PMR-RF06'), null)
+  })
+})
+
+test('readRunFeatures: invalid features snapshot is fail-closed null', async () => {
+  await withIsolatedAgentDir(async () => {
+    // Unknown feature key → the event is invalid.
+    await journalRunStartWithFeatures('PMR-RF07', 'work', {
+      plan: {
+        ...CUSTOM_FEATURES,
+        unknownFeature: true,
+      } as unknown as PlanFeatureSet,
+    })
+    assert.equal(await readRunFeatures('PMR-RF07'), null)
+    // Missing key (not fully resolved) → invalid.
+    const partial = { ...CUSTOM_FEATURES }
+    delete (partial as Record<string, unknown>).specPath
+    await journalRunStartWithFeatures('PMR-RF08', 'work', { plan: partial })
+    assert.equal(await readRunFeatures('PMR-RF08'), null)
+    // Bad specPath value → invalid.
+    await journalRunStartWithFeatures('PMR-RF09', 'work', {
+      plan: { ...CUSTOM_FEATURES, specPath: 'wiki' as 'jira-spec' },
+    })
+    assert.equal(await readRunFeatures('PMR-RF09'), null)
+    // Non-boolean feature value → invalid.
+    await journalRunStartWithFeatures('PMR-RF10', 'work', {
+      plan: { ...CUSTOM_FEATURES, jiraRefs: 'yes' as unknown as boolean },
+    })
+    assert.equal(await readRunFeatures('PMR-RF10'), null)
+    // features.plan not an object → invalid.
+    await journalRunStartWithFeatures('PMR-RF11', 'work', {
+      plan: true as unknown as PlanFeatureSet,
+    })
+    assert.equal(await readRunFeatures('PMR-RF11'), null)
+    // features itself not an object → invalid.
+    await journalRunStartWithFeatures('PMR-RF12', 'work', {
+      plan: 'nope' as unknown as PlanFeatureSet,
+    })
+    assert.equal(await readRunFeatures('PMR-RF12'), null)
+  })
+})
+
+test('readRunFeatures: valid custom snapshot round-trips through the journal', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStartWithFeatures('PMR-RF13', 'work', {
+      plan: CUSTOM_FEATURES,
+    })
+    assert.deepEqual(await readRunFeatures('PMR-RF13'), CUSTOM_FEATURES)
+  })
+})
+
+// AIDEV-NOTE: PMR-M4D5 — the omit-when-default journal contract, pinned at
+// the write seam: featuresSnapshotForJournal returns undefined exactly when
+// the set equals the built-in defaults for the journaled mode, so a
+// default-config run-start event stays byte-identical to the pre-M4D5 shape
+// (the key is never written as undefined — same discipline as title/oneshot).
+test('featuresSnapshotForJournal: default set returns undefined (key omitted)', () => {
+  assert.equal(
+    featuresSnapshotForJournal('work', BUILTIN_MODES.work.features.plan),
+    undefined,
+  )
+  assert.equal(
+    featuresSnapshotForJournal(
+      'personal',
+      BUILTIN_MODES.personal.features.plan,
+    ),
+    undefined,
+  )
+})
+
+test('featuresSnapshotForJournal: any differing key produces the snapshot', () => {
+  for (const key of [
+    'jiraRefs',
+    'avenDirectRead',
+    'epicCreation',
+    'oneshotRouting',
+    'specPath',
+  ] as const) {
+    const defaults = BUILTIN_MODES.work.features.plan
+    const flipped: PlanFeatureSet = { ...defaults }
+    if (key === 'specPath') {
+      flipped.specPath =
+        defaults.specPath === 'jira-spec' ? 'feature-plan' : 'jira-spec'
+    } else {
+      flipped[key] = !defaults[key]
+    }
+    assert.deepEqual(featuresSnapshotForJournal('work', flipped), {
+      plan: flipped,
+    })
+  }
+})
+
+test('PMR-M4D5: a default run-start omits the features key from the journal line', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-flow-nodefeat-'))
+  try {
+    const statePath = runStatePath(dir, 'PMR-RF14')
+    assert.ok(statePath !== null)
+    const journalPath = journalPathFor(statePath)
+    await recordRunEvent(dir, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-RF14',
+      mode: 'personal',
+    })
+    const line = readFileSync(journalPath, 'utf8').trim()
+    // The key is absent, never written as undefined/null — byte-identical to
+    // the pre-M4D5 run-start shape for default-config runs.
+    assert.equal('features' in JSON.parse(line), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('PMR-M4D5: features are transparent to runTracking and projectRunState', () => {
+  const withFeatures: FlowRunEvent = {
+    kind: 'run-start',
+    at: '2026-12-03T07:00:00.000Z',
+    ref: 'PMR-RF15',
+    mode: 'work',
+    trackRef: 'DP-236',
+    features: { plan: CUSTOM_FEATURES },
+  }
+  const withoutFeatures: FlowRunEvent = {
+    kind: 'run-start',
+    at: '2026-12-03T07:00:00.000Z',
+    ref: 'PMR-RF15',
+    mode: 'work',
+    trackRef: 'DP-236',
+  }
+  assert.deepEqual(
+    runTracking([withFeatures], 'PMR-RF15'),
+    runTracking([withoutFeatures], 'PMR-RF15'),
+  )
+  assert.deepEqual(
+    projectRunState([withFeatures]),
+    projectRunState([withoutFeatures]),
+  )
 })

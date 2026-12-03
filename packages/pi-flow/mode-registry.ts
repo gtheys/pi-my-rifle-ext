@@ -43,6 +43,9 @@ export const PLAN_FEATURE_KEYS = [
 
 export type PlanFeatureKey = (typeof PLAN_FEATURE_KEYS)[number]
 
+/** Runtime mirror of SpecPath's members; the annotation pins the pair. */
+export const SPEC_PATHS: readonly SpecPath[] = ['jira-spec', 'feature-plan']
+
 /**
  * Journal-frozen plan feature snapshot (run-start event, journaled at /flow
  * start). Same shape as PlanFeatureSet — a distinct name so journal
@@ -50,6 +53,31 @@ export type PlanFeatureKey = (typeof PLAN_FEATURE_KEYS)[number]
  * resolved-set type.
  */
 export type PlanFeatureSnapshot = PlanFeatureSet
+
+/**
+ * AIDEV-NOTE: PMR-M4D5 — runtime validator for the FULLY-RESOLVED snapshot
+ * shape (journal events, seed reads). Closed keys + typed values: an unknown
+ * feature key, a missing key, a non-boolean flag, or a bad specPath all make
+ * the snapshot invalid, so journal readers fail closed instead of partially
+ * trusting a corrupt event. This validates the resolved form (every key
+ * present) — the SPARSE per-key config form is validated at the config
+ * boundary (config.ts TypeBox schema), not here.
+ */
+export function isPlanFeatureSnapshot(
+  value: unknown,
+): value is PlanFeatureSnapshot {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  if (typeof v.jiraRefs !== 'boolean') return false
+  if (typeof v.avenDirectRead !== 'boolean') return false
+  if (typeof v.epicCreation !== 'boolean') return false
+  if (typeof v.oneshotRouting !== 'boolean') return false
+  if (!SPEC_PATHS.includes(v.specPath as SpecPath)) return false
+  for (const key of Object.keys(v)) {
+    if (!(PLAN_FEATURE_KEYS as readonly string[]).includes(key)) return false
+  }
+  return true
+}
 
 /** A fully-resolved mode definition (merged over built-in defaults). */
 export interface ModeDefinition {
