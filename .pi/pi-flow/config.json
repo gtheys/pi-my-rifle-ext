@@ -1,1 +1,1 @@
-{"workRoots": [], "landTestCommand": ["bun", "run", "test"]}
+{"defaultMode": "personal", "landTestCommand": ["bun", "run", "test"]}

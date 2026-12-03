@@ -39,6 +39,15 @@ writeFileSync(
   path.join(WT, '.pi', 'pi-flow', 'config.json'),
   JSON.stringify({ workRoots: [] }),
 )
+// AIDEV-NOTE: PMR-M4D5 rollout — the gate merges the GLOBAL pi-flow config
+// (getAgentDir()), whose workRoots/modes differ per machine (see the fixture
+// comment above). A machine whose global config carries a `modes` block now
+// conflicts with this file's project-layer workRoots override, so the
+// global layer is isolated to an empty temp agent dir for the duration of
+// each run() — same PI_CODING_AGENT_DIR seam as config-worktree.test.ts /
+// plan-tools.test.ts — keeping personal resolution deterministic on any
+// machine.
+const EMPTY_AGENT_DIR = mkTmpDir('pi-flow-dev-v2-agent-')
 const BASE = 'a'.repeat(40)
 const HEAD = 'b'.repeat(40)
 const MOVED = 'c'.repeat(40)
@@ -160,6 +169,8 @@ function harness(opts: {
   if (!execute) throw new Error('deviation_review tool not registered')
   const registered = execute
   const run = async () => {
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_DIR = EMPTY_AGENT_DIR
     setActiveFlowRef(REF)
     setFlowWorktree(WT, 'feat/x')
     try {
@@ -178,6 +189,8 @@ function harness(opts: {
     } finally {
       setActiveFlowRef(null)
       clearFlowWorktree()
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir
     }
   }
   return { events, run }

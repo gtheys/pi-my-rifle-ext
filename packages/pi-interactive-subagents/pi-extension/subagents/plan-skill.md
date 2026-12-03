@@ -54,7 +54,7 @@ Spend ~30 seconds. Tech stack, project shape, and the area relevant to the user'
 
 Every deliverable from a planning run lives in ONE shared directory. Resolve it **before** spawning any subagent, then pass explicit file paths in each subagent's task and read them back with the plain `read` tool when a subagent finishes.
 
-**Primary — use the resolver tool.** When `resolve_feature_path` is available (it is registered by the pi-flow extension), call it with the feature name as `summary` — e.g. `resolve_feature_path` with `summary: "auth redesign"`. It returns the canonical `plan.md` path; the directory that contains it is your shared artifact directory. Prefer this: it honors `$PERSONAL_FEATURES`, so plans land in the developer's centralized features folder when one is configured.
+**Primary — use the resolver tool.** When `resolve_feature_path` is available (it is registered by the pi-flow extension), call it with the feature name as `summary` — e.g. `resolve_feature_path` with `summary: "auth redesign"`. It returns the canonical `plan.md` path; the directory that contains it is your shared artifact directory. Prefer this: it reads the current mode's configured `artifactRoot` (the pi-flow mode-registry config standard), so plans land in the developer's centralized features root when one is configured.
 
 **Fallback — only when the tool is unavailable** (pi-flow not installed): use the repo-local `.pi/plans/YYYY-MM-DD-<name>/`, with a short `<name>` (e.g. `auth-redesign`).
 

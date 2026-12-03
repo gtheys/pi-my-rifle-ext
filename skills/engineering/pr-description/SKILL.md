@@ -14,8 +14,10 @@ all subsequent steps — don't store it in a variable.
 
 **Primary — use the resolver tool.** When `resolve_notes_path` is available (it
 is registered by the pi-flow extension), call it: it returns the canonical
-notes directory, honoring `$LLM_NOTES_ROOT` when set and the repo-local
-`notes/` directory otherwise. Pass `subdir: ""` for the notes root, or
+notes directory — the current mode's configured `artifactRoot`
+(`modes.<mode>.artifactRoot` in the pi-flow config; the repo `AGENTS.md`
+#paths section is the contract) when set, the repo-local `notes/` directory
+otherwise. Pass `subdir: ""` for the notes root, or
 `subdir: "prs"` to resolve the PR descriptions directory
 (`<notes root>/prs/`) in one call — prefer the `prs` form for reading and
 writing descriptions. Prefer this — it matches what the rest of the flow
@@ -36,23 +38,28 @@ below is explicitly the fallback, not the contract. Keep both in sync with
 
    If this fails, fall back to `basename "$(git rev-parse --show-toplevel 2>/dev/null)"`, then to `basename "$PWD"`.
 
-2. **Resolve the notes path** — check first with `echo $LLM_NOTES_ROOT`:
-   - If `$LLM_NOTES_ROOT` is set → `$LLM_NOTES_ROOT/<repo>/notes/`
-   - Otherwise → `notes/` relative to the repo root
+2. **Resolve the notes path** — without pi-flow there is no mode config to
+   read, so notes live at the repo-local path: `notes/` relative to the repo
+   root.
 
-   **⚠️ IMPORTANT — never create a local `notes/` directory in the repo.** When
-   `$LLM_NOTES_ROOT` is set, always read from and write to the absolute
-   `$LLM_NOTES_ROOT/<repo>/notes/prs/` path verbatim — do not fall back to a
-   repo-relative `notes/prs/...` path, and do not `mkdir` a `notes/` folder in
-   the repo yourself. Only when `$LLM_NOTES_ROOT` is unset do notes live at the
-   repo-local `notes/` path.
+   **⚠️ IMPORTANT — never create a repo-local `notes/` path when a central
+   notes root is configured.** When the `resolve_notes_path` tool answers
+   with an absolute path under the current mode's configured `artifactRoot`
+   (`modes.<mode>.artifactRoot` in the pi-flow config), always read from and
+   write to that absolute `<artifactRoot>/<repo>/notes/prs/` path verbatim —
+   do not fall back to a repo-relative `notes/prs/...` path, and do not
+   `mkdir` a `notes/` folder in the repo yourself. Only when pi-flow is
+   absent (no resolver tool, no config) do notes live at the repo-local
+   `notes/` path.
 
 3. **Template is shared, output is per-repo**:
    - The PR description **template** (`pr_description.md`) is **shared across all
-     repos** at `$LLM_NOTES_ROOT/_default/notes/prs/pr_description.md` — a repo
-     only needs its own copy to override. See Step 1 for the full fallback chain.
+     repos** at `<notes root>/_default/notes/prs/pr_description.md` — where the
+     notes root is the configured `artifactRoot` and `_default` is the sentinel
+     repo directory for shared defaults — a repo only needs its own copy to
+     override. See Step 1 for the full fallback chain.
    - Generated descriptions (`{number}_description.md`) are written **per-repo**
-     at the resolved PR descriptions directory (`<notes root>/prs/`).
+     at the resolved PR descriptions directory (`<notes root>/<repo>/notes/prs/`).
 
 ## Steps
 
@@ -61,12 +68,13 @@ below is explicitly the fallback, not the contract. Keep both in sync with
 Resolve the template with a fallback chain — use the first one that exists:
 
 1. Repo-specific override: `<resolved notes path>/prs/pr_description.md`
-   (i.e. `$LLM_NOTES_ROOT/<repo>/notes/prs/pr_description.md`, or repo-local
-   `notes/prs/pr_description.md` when `$LLM_NOTES_ROOT` is unset; this is the
+   (i.e. `<artifactRoot>/<repo>/notes/prs/pr_description.md` when a central
+   `artifactRoot` is configured for the current mode, or repo-local
+   `notes/prs/pr_description.md` in the repo-local fallback; this is the
    `prs` directory returned by `resolve_notes_path` with `subdir: "prs"`, plus
    the filename)
-2. Shared default: `$LLM_NOTES_ROOT/_default/notes/prs/pr_description.md`
-   (only when `$LLM_NOTES_ROOT` is set)
+2. Shared default: `<notes root>/_default/notes/prs/pr_description.md`
+   (only when a central `artifactRoot` is configured)
 
 The shared default is the normal case.
 
@@ -74,8 +82,8 @@ If neither exists, inform the user:
 
 ```
 No PR description template found. Checked:
-  - $LLM_NOTES_ROOT/<repo>/notes/prs/pr_description.md
-  - $LLM_NOTES_ROOT/_default/notes/prs/pr_description.md
+  - <resolved notes path>/prs/pr_description.md
+  - <notes root>/_default/notes/prs/pr_description.md
 Create a template so I know what format to follow.
 ```
 

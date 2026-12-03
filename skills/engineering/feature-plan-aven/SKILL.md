@@ -96,7 +96,13 @@ salaryhero-routed feature into the projects workspace or vice versa — the
 ref lookup is workspace-scoped.
 
 **Jira pull-in (find-or-create epic)** — run from the repo root BEFORE any
-other pickup step; `<REF>` for the rest of this skill is the local epic:
+other pickup step; `<REF>` for the rest of this skill is the local epic.
+Whether a Jira ID is accepted at all is a configured plan feature, not a
+mode constant: when the current mode's `jiraRefs` feature is off, `/flow`
+refuses a Jira ref at the entry gate (`packages/pi-flow/index.ts`; the plan
+prompt `packages/pi-flow/plan/prompt.ts` composes its sections from the
+same feature set) — this pull-in then only applies to standalone use of
+this skill or to modes with `jiraRefs=on`:
 
 ```bash
 KEY=DP-71
@@ -144,11 +150,22 @@ brief the scout.
 Run this BEFORE spawning scouts: the resolved path is what gives the scouts
 their artifact target, so nothing invents a folder name.
 
-- **Local ticket**: call `resolve_feature_path` with the feature summary (tool
-  from pi-flow — taskwarrior-agnostic, reused as-is).
-- **Jira-linked ticket** (`jira-ref` metadata on the epic): call
-  `resolve_spec_path` with the Jira ID and summary — the plan lands in the
-  specs dir (`<JIRA>__<slug>.md`).
+Both resolver tools read the current mode's configured `artifactRoot` from
+the pi-flow config's mode registry — `modes.<mode>.artifactRoot` is the only
+root source (the repo `AGENTS.md` #paths section is the contract; the
+retired `$PERSONAL_FEATURES` / `$LLM_NOTES_ROOT` env vars are no longer
+read). Which layout the flow directs you to is the mode's `specPath` plan
+feature (`'feature-plan'` | `'jira-spec'`), stated in the prompt's
+`Features(plan)` header line — follow that header over these bullets when
+the flow composes it:
+
+- **Local ticket** (`specPath='feature-plan'`): call `resolve_feature_path`
+  with the feature summary — `<artifactRoot>/<repo>/<date>-<slug>/plan.md`,
+  repo-local `.pi/plans/<date>-<slug>/plan.md` when no `artifactRoot` is
+  configured (tool from pi-flow — taskwarrior-agnostic, reused as-is).
+- **Jira-linked ticket** (`specPath='jira-spec'`; `jira-ref` metadata on the
+  epic): call `resolve_spec_path` with the Jira ID and summary — the plan
+  lands in the specs dir (`<artifactRoot>/<repo>/notes/specs/<JIRA>__<slug>.md`).
 
 Use the returned absolute `plan.md` path verbatim everywhere below — never
 hand-roll it, never shorten it, never `mkdir notes/` yourself.
@@ -309,6 +326,12 @@ created only after explicit approval, possibly in a later session.
 
 ## Stage 2 — Create the tree (after approval)
 
+In a pi-flow run this stage is reachable at all only because the mode's
+configured `epicCreation` plan feature is on — the flow's plan prompt
+invokes this skill by name only then (`packages/pi-flow/plan/prompt.ts`);
+with the feature off the flow writes the plan artifact itself and creates
+no tree.
+
 Precondition: the user has explicitly approved the plan ("approve <REF>").
 In **pi-flow context** (this skill running inside a pi-flow session) the
 approval signal is the human's `/flow answer <REF> approve` receipt
@@ -324,19 +347,24 @@ existing plan.md). On approval:
 ```bash
 # --label plan is the routing contract with pi-flow /implement: the epic's
 # type labels (bug/oneshot/plan) pick the implement route; without it a
-# plan-split epic falls through to the oneshot route. Personal mode's /plan
-# sets the same label (plan/prompt.ts step 5).
+# plan-split epic falls through to the oneshot route. In flow context the
+# same label is set by spec_approve for non-oneshot tickets
+# (packages/pi-flow/spec-review/approve.ts) — this standalone contract
+# matches it in any mode.
 aven edit <REF> --metadata plan-state=approved --label plan
 ```
 
 Then publish the approved plan: run `/spec-publish <REF>` (pi-flow command,
 requires the pi-flow /spec-review extension installed). It commits and pushes
-plan.md to the notes repo (`$PERSONAL_FEATURES` personal / `$LLM_NOTES_ROOT`
-work, project-repo fallback). If the command is unavailable (extension not
-installed), publish manually: in the notes repo root, `git fetch` +
-`git pull --ff-only`, `git add <plan file only>`, commit
-`docs(<repo>): publish <REF> plan`, push. A publish failure never rolls back
-the approval.
+plan.md to the notes repo — the publish root comes from every configured
+mode's `artifactRoot` in the pi-flow mode registry, tried in registry order
+(`packages/pi-flow/spec-review/publish.ts`), falling back to the project
+repo toplevel only while no `artifactRoot` is configured anywhere; a plan
+path under no configured root is a loud refusal (PMR-AQTF), never a silent
+fallback. If the command is unavailable (extension not installed), publish
+manually: in the notes repo root, `git fetch` + `git pull --ff-only`,
+`git add <plan file only>`, commit `docs(<repo>): publish <REF> plan`, push.
+A publish failure never rolls back the approval.
 
 Then materialize the tree by running the **Aven output contract** below
 verbatim, one phase at a time. Finish with verification:
