@@ -18,15 +18,157 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { type Static, Type } from 'typebox'
 import { Value } from 'typebox/value'
-import { modeForToplevel, type WorkMode } from './work-mode.ts'
+import {
+  describeWorkRootsConflict,
+  type ModeRegistry,
+  resolveModeRegistry,
+} from './mode-registry.ts'
+import { type ModeKey, modeForToplevel } from './work-mode.ts'
 
-const PiFlowConfigSchema = Type.Object({
-  workRoots: Type.Array(
-    Type.String({ description: 'Absolute path prefix of a work repo root' }),
-    {
-      description: 'Git toplevels under any prefix are "work" mode',
-      minItems: 0,
-    },
+// AIDEV-NOTE: PMR-M4D5 — per-phase feature flags inside the mode registry.
+// STRICT block: unknown phase keys and unknown feature keys are config errors
+// naming the key path (deliberately stricter than the tolerated top level).
+// Keys/values here must stay in sync with PLAN_FEATURE_KEYS / PlanFeatureSet
+// in mode-registry.ts (the closed registry) — the BUILTIN_MODES defaults pin
+// covers all five keys. Later phases extend this object with new optional
+// keys; a key that parses but does nothing is the failure mode the closed
+// registry exists to prevent.
+const ModeFeaturesSchema = Type.Object(
+  {
+    plan: Type.Optional(
+      Type.Object(
+        {
+          jiraRefs: Type.Optional(
+            Type.Boolean({
+              description:
+                '/flow accepts Jira IDs and brainstorm classifies Jira-shaped topics (built-in: work true, personal false)',
+            }),
+          ),
+          avenDirectRead: Type.Optional(
+            Type.Boolean({
+              description:
+                'Plan prompt fetches ticket context inline via aven (built-in: work false, personal true)',
+            }),
+          ),
+          epicCreation: Type.Optional(
+            Type.Boolean({
+              description:
+                'Plan prompt creates an aven epic + phase/subtask tree via the skill (built-in: true for both modes)',
+            }),
+          ),
+          oneshotRouting: Type.Optional(
+            Type.Boolean({
+              description:
+                'Plan prompt routes through classifySize + oneshot decision (built-in: work false, personal true)',
+            }),
+          ),
+          specPath: Type.Optional(
+            Type.Union(
+              [Type.Literal('jira-spec'), Type.Literal('feature-plan')],
+              {
+                description:
+                  "Artifact layout the plan phase directs the agent to: 'jira-spec' (work layout) or 'feature-plan' (personal layout) (built-in: work 'jira-spec', personal 'feature-plan')",
+              },
+            ),
+          ),
+        },
+        {
+          description:
+            'Plan-phase feature flags; unknown feature keys are config errors',
+          additionalProperties: false,
+        },
+      ),
+    ),
+  },
+  {
+    description:
+      'Per-phase feature flags by phase name; unknown phase keys are config errors',
+    additionalProperties: false,
+  },
+)
+
+// AIDEV-NOTE: PMR-M4D5 — one named mode of the modes registry. Every field
+// is optional per key: config merges over the built-in defaults in
+// mode-registry.ts (BUILTIN_MODES). STRICT block: unknown keys are config
+// errors naming modes.<mode>.<key>.
+const ModeConfigSchema = Type.Object(
+  {
+    roots: Type.Optional(
+      Type.Array(
+        Type.String({
+          description:
+            'Absolute path prefix of a repo root belonging to this mode',
+        }),
+        {
+          description:
+            'Git toplevels under any prefix resolve to this mode (first match in mode declaration order wins)',
+          minItems: 0,
+        },
+      ),
+    ),
+    artifactRoot: Type.Optional(
+      Type.String({
+        description:
+          'External artifact root for this mode (plans/specs/notes); absent = repo-local fallback',
+      }),
+    ),
+    features: Type.Optional(ModeFeaturesSchema),
+  },
+  {
+    description:
+      'One named mode; fields merge over the built-in defaults; unknown keys are config errors',
+    additionalProperties: false,
+  },
+)
+
+// AIDEV-NOTE: pi-flow config boundary (PMR-T22H) — TypeBox schema is the
+// source of truth for config shape; config.schema.json (checked in) mirrors
+// it EXACTLY (pinned by the full-schema equality test in test/config.test.ts
+// — regenerate the file whenever this schema changes). Malformed config
+// throws a clear error — never silent defaults (AGENTS.md rule).
+// resolveModeWithRegistry is the pi-bound mode resolver; the pure
+// modeForToplevel decision lives in work-mode.ts and the pure registry merge
+// in mode-registry.ts. The top level tolerates unknown keys (no
+// additionalProperties here) — the NEW modes/features blocks are strict.
+export const PiFlowConfigSchema = Type.Object({
+  // AIDEV-NOTE: PMR-M4D5 — optional since the modes registry landed: the
+  // legacy alias fills modes.work.roots when that block omits roots. When
+  // both are set and differ, loading throws naming both paths (see the
+  // conflict check in readConfigFile / describeWorkRootsConflict).
+  // workRoots[0] keeps its second job as parent of the sh-devctl repo: the
+  // /validate gate resolves its scripts as <workRoot>/sh-devctl/scripts.
+  workRoots: Type.Optional(
+    Type.Array(
+      Type.String({ description: 'Absolute path prefix of a work repo root' }),
+      {
+        description:
+          'Legacy alias for modes.work.roots (git toplevels under any prefix are "work" mode). The first entry is also the parent of the sh-devctl repo: the /validate gate resolves its scripts as <workRoot>/sh-devctl/scripts.',
+        minItems: 0,
+      },
+    ),
+  ),
+  // AIDEV-NOTE: PMR-M4D5 — the named mode registry. Keys are PINNED to
+  // work/personal (ISC-A-1: do not accept a 3rd mode name in the schema);
+  // a future 3rd mode is a deliberate schema + ModeKey widening. Absent
+  // block = built-in defaults replicate today's behavior exactly.
+  modes: Type.Optional(
+    Type.Object(
+      {
+        work: Type.Optional(ModeConfigSchema),
+        personal: Type.Optional(ModeConfigSchema),
+      },
+      {
+        description:
+          'Named mode registry; per-mode roots/artifactRoot/features merge over the built-in defaults; unknown mode keys are config errors',
+        additionalProperties: false,
+      },
+    ),
+  ),
+  defaultMode: Type.Optional(
+    Type.Union([Type.Literal('work'), Type.Literal('personal')], {
+      description:
+        "Fallback mode when no mode's roots match the git toplevel (default 'personal')",
+    }),
   ),
   avenWorkspace: Type.Optional(
     Type.String({
@@ -270,14 +412,17 @@ const PiFlowConfigSchema = Type.Object({
       {
         enabled: Type.Optional(
           Type.Boolean({
+            default: true,
             description:
               'Push run-liveness metrics for flows in flight. Default true',
           }),
         ),
         intervalMinutes: Type.Optional(
           Type.Integer({
+            default: 5,
             minimum: 1,
-            description: 'Daemon liveness push interval in minutes. Default 5',
+            description:
+              'Daemon liveness push interval in minutes. Default 5. An interval change applies on the next cycle — no daemon restart needed',
           }),
         ),
       },
@@ -297,6 +442,8 @@ export type PiFlowConfig = Static<typeof PiFlowConfigSchema>
 // readConfigFile so a bad config is never clobbered; a valid file that merely
 // lacks viewerPlacement is merged in-place, preserving all other keys
 // (including unknown ones — the merged object is NOT re-validated).
+// PMR-M4D5: workRoots is OPTIONAL in the schema now, so a fresh config no
+// longer needs the empty-array default written out.
 export async function saveViewerPlacement(
   agentDir: string,
   placement: 'right' | 'below' | 'left' | 'above' | 'tab',
@@ -304,13 +451,15 @@ export async function saveViewerPlacement(
   const file = path.join(agentDir, 'pi-flow', 'config.json')
   const existing = await readConfigFile(file)
   const merged: Record<string, unknown> = { ...existing }
-  // workRoots is required by PiFlowConfigSchema — a fresh config must carry the
-  // empty default so the file is valid on the next read.
-  if (merged.workRoots === undefined) merged.workRoots = []
   merged.viewerPlacement = placement
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.writeFile(file, `${JSON.stringify(merged, null, 2)}\n`, 'utf8')
   return file
+}
+
+/** Append unless the exact text is already present (error-line dedupe). */
+function pushUnique(list: string[], text: string): void {
+  if (!list.includes(text)) list.push(text)
 }
 
 export async function readConfigFile(
@@ -332,16 +481,45 @@ export async function readConfigFile(
     throw new Error(`pi-flow config ${file} is not valid JSON: ${msg}`)
   }
   if (!Value.Check(PiFlowConfigSchema, parsed)) {
-    const errors = Value.Errors(PiFlowConfigSchema, parsed)
-      // AIDEV-NOTE: include the property path so enum/shape errors name the
-      // offending key (e.g. viewerPlacement) instead of bare "equal to constant".
-      .map((e) => {
-        let text = e.message
-        if (e.instancePath !== '/') text = `${e.instancePath}: ${text}`
-        return text
-      })
-      .join('; ')
-    throw new Error(`pi-flow config ${file} is invalid: ${errors}`)
+    // AIDEV-NOTE: include the property path so enum/shape errors name the
+    // offending key (e.g. viewerPlacement) instead of bare "equal to constant".
+    // PMR-M4D5: unknown keys inside the STRICT blocks (modes / features) are
+    // reported by TypeBox as a PAIR — a per-key `schema is false` error whose
+    // instancePath ends with the offending key, plus a parent-level
+    // `must not have additional properties`. We format the per-key error as
+    // `<dot.path>: unknown key '<key>'` (pinned by tests) and drop the
+    // duplicate; exact duplicate lines are also collapsed.
+    const formatted: string[] = []
+    for (const e of Value.Errors(PiFlowConfigSchema, parsed)) {
+      if (e.keyword === 'additionalProperties') continue
+      if (
+        e.keyword === 'boolean' &&
+        e.message === 'schema is false' &&
+        e.instancePath !== '/'
+      ) {
+        const segments = e.instancePath
+          .split('/')
+          .filter((segment) => segment !== '')
+        const leaf = segments[segments.length - 1] ?? ''
+        pushUnique(formatted, `${segments.join('.')}: unknown key '${leaf}'`)
+        continue
+      }
+      let text = e.message
+      if (e.instancePath !== '/') text = `${e.instancePath}: ${text}`
+      pushUnique(formatted, text)
+    }
+    throw new Error(
+      `pi-flow config ${file} is invalid: ${formatted.join('; ')}`,
+    )
+  }
+  // AIDEV-NOTE: PMR-M4D5 — the legacy-alias conflict, enforced at the same
+  // strict boundary as the OTLP coupling below (never silent precedence):
+  // workRoots and modes.work.roots both set with different values is a load
+  // error naming both paths. resolveModeRegistry re-checks on the MERGED
+  // 3-layer config, where the two sides can come from different layers.
+  const conflict = describeWorkRootsConflict(parsed)
+  if (conflict !== null) {
+    throw new Error(`pi-flow config ${file} is invalid: ${conflict}`)
   }
   // AIDEV-NOTE: PMR-VSST — the surviving OTLP coupling, enforced at the same
   // strict boundary as the schema check above (never silent defaults):
@@ -564,14 +742,35 @@ export async function loadConfig(cwd: string): Promise<PiFlowConfig> {
   return (await loadConfigWithOrigins(cwd)).config
 }
 
-export async function resolveMode(
+export interface ResolvedMode {
+  mode: ModeKey
+  /** The resolved registry — read features.plan from here at /flow start. */
+  registry: ModeRegistry
+}
+
+/**
+ * AIDEV-NOTE: PMR-M4D5 — pi-bound mode + registry resolver: git toplevel →
+ * 3-layer config → resolveModeRegistry → modeForToplevel. /flow start uses
+ * this to resolve the mode AND the plan feature set ONCE (same moment as
+ * today's resolveMode); resolveMode stays the thin wrapper for the ~60
+ * mode-only call sites.
+ */
+export async function resolveModeWithRegistry(
   pi: ExtensionAPI,
   cwd?: string,
-): Promise<WorkMode> {
+): Promise<ResolvedMode> {
   const { stdout } = await pi.exec('git', ['rev-parse', '--show-toplevel'], {})
   const toplevel = stdout.trim()
   // AIDEV-NOTE: session cwd, not process.cwd() — see avenOverrideArg note in
   // aven/client.ts.
   const config = await loadConfig(cwd ?? process.cwd())
-  return modeForToplevel(toplevel, config.workRoots)
+  const registry = resolveModeRegistry(config)
+  return { mode: modeForToplevel(toplevel, registry), registry }
+}
+
+export async function resolveMode(
+  pi: ExtensionAPI,
+  cwd?: string,
+): Promise<ModeKey> {
+  return (await resolveModeWithRegistry(pi, cwd)).mode
 }

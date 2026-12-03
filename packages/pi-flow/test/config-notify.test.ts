@@ -115,9 +115,14 @@ test('config.schema.json: notify section mirrors the schema (PMR-ZV9Y 5.2)', asy
     >
   }
   assert.equal(notify.type, 'object')
-  assert.equal(notify.additionalProperties, false)
+  // PMR-M4D5: config.schema.json is now a generated exact mirror of the
+  // TypeBox schema (full-schema equality test in config.test.ts). Only the
+  // NEW modes/features blocks are strict — the notify block keeps its
+  // tolerated unknown-key behavior, so the mirror no longer carries the
+  // hand-added editor-facing additionalProperties:false.
+  assert.equal(notify.additionalProperties, undefined)
   assert.equal(notify.properties.desktop.type, 'object')
-  assert.equal(notify.properties.desktop.additionalProperties, false)
+  assert.equal(notify.properties.desktop.additionalProperties, undefined)
   assert.equal(notify.properties.desktop.properties.enabled.type, 'boolean')
   assert.equal(notify.properties.desktop.properties.enabled.default, true)
 })
