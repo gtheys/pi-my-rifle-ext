@@ -1,8 +1,20 @@
 // AIDEV-NOTE: PMR-XCA9 — moved from packages/pi-planning/test/test.ts;
 // only the import paths changed (slugify now canonical in slugify.ts,
 // openFileInPane in spec-review/open-in-pane.ts).
+// AIDEV-NOTE: PMR-M4D5 — the resolver root source migrated from env vars to
+// the pi-flow config (modes.<mode>.artifactRoot). The PMR-BHM2 contract
+// (repo-local fallback is INTENTIONAL when no root is configured) and the
+// PMR-VXN9 contract (root branch resolves the origin-remote repo name in a
+// worktree) are MOVED here, not dropped: config-file fixtures replace the
+// env-var pins. Each fixture writes a project config at
+// <projectRoot>/.pi/pi-flow/config.json, pins PI_CODING_AGENT_DIR to an
+// empty agent dir (the global layer stays empty), and passes the project
+// root as the resolvers' explicit cwd — no process.chdir, no env pins.
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
   getRepoName,
@@ -30,6 +42,50 @@ function fakePi(
       return { stdout: toplevel, stderr: '' }
     },
   } as unknown as ExtensionAPI
+}
+
+// --- config-file fixture harness (PMR-M4D5) ---
+
+const cleanups: Array<() => void> = []
+after(() => {
+  for (const fn of cleanups) fn()
+})
+
+interface ResolverFixture {
+  cwd: string
+  pi: ExtensionAPI
+}
+
+async function withResolverFixture(
+  opts: {
+    config?: Record<string, unknown>
+    remoteUrl?: string
+    toplevel?: string
+  },
+  fn: (fixture: ResolverFixture) => Promise<void>,
+): Promise<void> {
+  const projectRoot = mkdtempSync(path.join(tmpdir(), 'pi-flow-res-'))
+  const agentDir = mkdtempSync(path.join(tmpdir(), 'pi-flow-agent-'))
+  if (opts.config !== undefined) {
+    const dir = path.join(projectRoot, '.pi', 'pi-flow')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'config.json'), JSON.stringify(opts.config))
+  }
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  cleanups.push(() => {
+    rmSync(projectRoot, { recursive: true, force: true })
+    rmSync(agentDir, { recursive: true, force: true })
+  })
+  try {
+    await fn({
+      cwd: projectRoot,
+      pi: fakePi({ remoteUrl: opts.remoteUrl, toplevel: opts.toplevel }),
+    })
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
 }
 
 test('getRepoName: prefers origin remote name over toplevel basename (worktree-safe)', async () => {
@@ -61,203 +117,227 @@ test('slugify: lowercase, strip punctuation, max 5 words', () => {
   )
 })
 
-test('resolveFeaturePath: $PERSONAL_FEATURES set → repo/date/slug dir under it', async () => {
-  const prev = process.env.PERSONAL_FEATURES
-  process.env.PERSONAL_FEATURES = '/home/dev/features'
-  try {
-    const path = await resolveFeaturePath(fakePi(), 'Merge command flow')
+// --- artifactRoot set (personal default mode — no roots match) ---
+
+test('resolveFeaturePath: modes.personal.artifactRoot set → repo/date/slug dir under it', async () => {
+  await withResolverFixture(
+    { config: { modes: { personal: { artifactRoot: '/home/dev/features' } } } },
+    async ({ cwd, pi }) => {
+      const featurePath = await resolveFeaturePath(
+        pi,
+        'Merge command flow',
+        cwd,
+      )
+      const date = new Date().toISOString().slice(0, 10)
+      assert.equal(
+        featurePath,
+        `/home/dev/features/widgets/${date}-merge-command-flow/plan.md`,
+      )
+    },
+  )
+})
+
+// AIDEV-NOTE: PMR-BHM2 — moved from the env-var era: the repo-local fallback
+// (no modes.<mode>.artifactRoot → <git-toplevel>/.pi/plans/) is INTENTIONAL;
+// repo writes are allowed when no external root is configured. Must not
+// throw. See helpers.ts resolveFeaturePath.
+test('resolveFeaturePath: artifactRoot absent → repo-local .pi/plans under git toplevel', async () => {
+  await withResolverFixture({}, async ({ cwd, pi }) => {
+    const featurePath = await resolveFeaturePath(pi, 'Add dark mode', cwd)
     const date = new Date().toISOString().slice(0, 10)
     assert.equal(
-      path,
-      `/home/dev/features/widgets/${date}-merge-command-flow/plan.md`,
+      featurePath,
+      `${GIT_TOPLEVEL}/.pi/plans/${date}-add-dark-mode/plan.md`,
     )
-  } finally {
-    if (prev === undefined) delete process.env.PERSONAL_FEATURES
-    else process.env.PERSONAL_FEATURES = prev
-  }
+  })
 })
 
-test('resolveFeaturePath: $PERSONAL_FEATURES unset → .pi/plans under git toplevel', async () => {
-  delete process.env.PERSONAL_FEATURES
-  const path = await resolveFeaturePath(fakePi(), 'Add dark mode')
-  const date = new Date().toISOString().slice(0, 10)
-  assert.equal(path, `${GIT_TOPLEVEL}/.pi/plans/${date}-add-dark-mode/plan.md`)
+test('resolveNotesPath: artifactRoot set → <root>/<repo>/notes', async () => {
+  await withResolverFixture(
+    { config: { modes: { personal: { artifactRoot: '/home/dev/notes' } } } },
+    async ({ cwd, pi }) => {
+      const notesPath = await resolveNotesPath(pi, '', cwd)
+      assert.equal(notesPath, '/home/dev/notes/widgets/notes')
+    },
+  )
 })
 
-test('resolveNotesPath: $LLM_NOTES_ROOT set → <root>/<repo>/notes', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  process.env.LLM_NOTES_ROOT = '/home/dev/notes'
-  try {
-    const path = await resolveNotesPath(fakePi(), '')
-    assert.equal(path, '/home/dev/notes/widgets/notes')
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+test('resolveNotesPath: artifactRoot set with subdir → <root>/<repo>/notes/<subdir>', async () => {
+  await withResolverFixture(
+    { config: { modes: { personal: { artifactRoot: '/home/dev/notes' } } } },
+    async ({ cwd, pi }) => {
+      const notesPath = await resolveNotesPath(pi, 'prs', cwd)
+      assert.equal(notesPath, '/home/dev/notes/widgets/notes/prs')
+    },
+  )
 })
 
-test('resolveNotesPath: $LLM_NOTES_ROOT set with subdir → <root>/<repo>/notes/<subdir>', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  process.env.LLM_NOTES_ROOT = '/home/dev/notes'
-  try {
-    const path = await resolveNotesPath(fakePi(), 'prs')
-    assert.equal(path, '/home/dev/notes/widgets/notes/prs')
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+// AIDEV-NOTE: PMR-VXN9 — moved from the env-var era: the artifactRoot branch
+// resolves the REMOTE repo name in a herdr worktree; the repo-local branch
+// never uses a repo name at all.
+test('resolveNotesPath: artifactRoot set uses the remote repo name in a worktree', async () => {
+  await withResolverFixture(
+    {
+      config: { modes: { personal: { artifactRoot: '/home/dev/notes' } } },
+      remoteUrl: 'https://github.com/acme/widgets.git',
+      toplevel: '/home/dev/.herdr/worktrees/widgets/feat-some-branch',
+    },
+    async ({ cwd, pi }) => {
+      const notesPath = await resolveNotesPath(pi, 'prs', cwd)
+      assert.equal(notesPath, '/home/dev/notes/widgets/notes/prs')
+    },
+  )
 })
 
-// AIDEV-NOTE: PMR-VXN9 — renamed: this test sets $LLM_NOTES_ROOT, so it
-// pins the ENV-ROOT branch resolving the remote repo name in a worktree;
-// the repo-local branch never uses a repo name at all.
-test('resolveNotesPath: $LLM_NOTES_ROOT set uses the remote repo name in a worktree', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  process.env.LLM_NOTES_ROOT = '/home/dev/notes'
-  try {
-    const path = await resolveNotesPath(
-      fakePi({
-        remoteUrl: 'https://github.com/acme/widgets.git',
-        toplevel: '/home/dev/.herdr/worktrees/widgets/feat-some-branch',
-      }),
-      'prs',
-    )
-    assert.equal(path, '/home/dev/notes/widgets/notes/prs')
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+// AIDEV-NOTE: PMR-M4D5 — the mode is detected from the git toplevel against
+// the registry roots (workRoots alias fills modes.work.roots): a toplevel
+// under a work root reads modes.work.artifactRoot, not the personal root.
+test('resolveNotesPath: toplevel under workRoots → work mode reads modes.work.artifactRoot', async () => {
+  await withResolverFixture(
+    {
+      config: {
+        workRoots: ['/home/dev/Code/acme'],
+        modes: { work: { artifactRoot: '/work/root' } },
+      },
+    },
+    async ({ cwd, pi }) => {
+      const notesPath = await resolveNotesPath(pi, 'specs', cwd)
+      assert.equal(notesPath, '/work/root/widgets/notes/specs')
+    },
+  )
 })
 
-test('resolveNotesPath: $LLM_NOTES_ROOT unset → <git-toplevel>/notes', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  delete process.env.LLM_NOTES_ROOT
-  try {
-    const path = await resolveNotesPath(fakePi(), 'specs')
-    assert.equal(path, `${GIT_TOPLEVEL}/notes/specs`)
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+// AIDEV-NOTE: PMR-M4D5 — mode-specific root: the toplevel resolves work, so
+// only modes.work.artifactRoot applies; a configured PERSONAL root must NOT
+// capture work repos (the env-var era keyed the root on the mode too).
+test('resolveNotesPath: personal artifactRoot set but toplevel resolves work → repo-local', async () => {
+  await withResolverFixture(
+    {
+      config: {
+        workRoots: ['/home/dev/Code/acme'],
+        modes: { personal: { artifactRoot: '/home/dev/notes' } },
+      },
+    },
+    async ({ cwd, pi }) => {
+      const notesPath = await resolveNotesPath(pi, 'specs', cwd)
+      assert.equal(notesPath, `${GIT_TOPLEVEL}/notes/specs`)
+    },
+  )
 })
 
-test('resolveNotesPath: $LLM_NOTES_ROOT unset and not a git repo → throws (no relative path)', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  delete process.env.LLM_NOTES_ROOT
-  try {
+test('resolveNotesPath: empty-string artifactRoot is treated as absent → repo-local', async () => {
+  await withResolverFixture(
+    { config: { modes: { personal: { artifactRoot: '' } } } },
+    async ({ cwd, pi }) => {
+      const notesPath = await resolveNotesPath(pi, 'specs', cwd)
+      assert.equal(notesPath, `${GIT_TOPLEVEL}/notes/specs`)
+    },
+  )
+})
+
+test('resolveNotesPath: artifactRoot absent → <git-toplevel>/notes', async () => {
+  await withResolverFixture({}, async ({ cwd, pi }) => {
+    const notesPath = await resolveNotesPath(pi, 'specs', cwd)
+    assert.equal(notesPath, `${GIT_TOPLEVEL}/notes/specs`)
+  })
+})
+
+// --- fail-fast outside a git repository (PMR-J97S, config era) ---
+
+test('resolveNotesPath: not a git repo → throws, no relative path', async () => {
+  await withResolverFixture({ toplevel: '' }, async ({ cwd, pi }) => {
     await assert.rejects(
-      () => resolveNotesPath(fakePi({ toplevel: '' }), 'specs'),
+      () => resolveNotesPath(pi, 'specs', cwd),
       /not in a git repository/,
     )
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+  })
 })
 
-// AIDEV-NOTE: PMR-J97S — all three resolvers share ONE non-git behavior:
-// fail fast. Without these, resolveSpecPath/resolveFeaturePath returned
-// relative paths ('notes/specs/…') despite promising absolute ones, and
-// with an env root set a non-git cwd silently landed under <root>/unknown/.
-test('resolveNotesPath: $LLM_NOTES_ROOT set but no git repo → throws (no unknown-repo dir)', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  process.env.LLM_NOTES_ROOT = '/home/dev/notes'
-  try {
-    await assert.rejects(
-      () => resolveNotesPath(fakePi({ toplevel: '' }), 'specs'),
-      /unknown/,
-    )
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+test('resolveNotesPath: artifactRoot set but not a git repo → throws (no unknown-repo dir)', async () => {
+  await withResolverFixture(
+    {
+      config: { modes: { personal: { artifactRoot: '/home/dev/notes' } } },
+      toplevel: '',
+    },
+    async ({ cwd, pi }) => {
+      await assert.rejects(
+        () => resolveNotesPath(pi, 'specs', cwd),
+        /not in a git repository/,
+      )
+    },
+  )
 })
 
-test('resolveSpecPath: $LLM_NOTES_ROOT unset and not a git repo → throws (no relative path)', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  delete process.env.LLM_NOTES_ROOT
-  try {
+test('resolveSpecPath: not a git repo → throws, no relative path', async () => {
+  await withResolverFixture({ toplevel: '' }, async ({ cwd, pi }) => {
     await assert.rejects(
-      () => resolveSpecPath(fakePi({ toplevel: '' }), 'PMR-1', 'Add dark mode'),
+      () => resolveSpecPath(pi, 'PMR-1', 'Add dark mode', cwd),
       /not in a git repository/,
     )
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+  })
 })
 
-test('resolveSpecPath: $LLM_NOTES_ROOT set but no git repo → throws (no unknown-repo dir)', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  process.env.LLM_NOTES_ROOT = '/home/dev/notes'
-  try {
-    await assert.rejects(
-      () => resolveSpecPath(fakePi({ toplevel: '' }), 'PMR-1', 'Add dark mode'),
-      /unknown/,
-    )
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+test('resolveSpecPath: artifactRoot set but not a git repo → throws (no unknown-repo dir)', async () => {
+  await withResolverFixture(
+    {
+      config: { modes: { personal: { artifactRoot: '/home/dev/notes' } } },
+      toplevel: '',
+    },
+    async ({ cwd, pi }) => {
+      await assert.rejects(
+        () => resolveSpecPath(pi, 'PMR-1', 'Add dark mode', cwd),
+        /not in a git repository/,
+      )
+    },
+  )
 })
 
-test('resolveFeaturePath: $PERSONAL_FEATURES unset and not a git repo → throws (no relative path)', async () => {
-  const prev = process.env.PERSONAL_FEATURES
-  delete process.env.PERSONAL_FEATURES
-  try {
+test('resolveFeaturePath: not a git repo → throws, no relative path', async () => {
+  await withResolverFixture({ toplevel: '' }, async ({ cwd, pi }) => {
     await assert.rejects(
-      () => resolveFeaturePath(fakePi({ toplevel: '' }), 'Add dark mode'),
+      () => resolveFeaturePath(pi, 'Add dark mode', cwd),
       /not in a git repository/,
     )
-  } finally {
-    if (prev === undefined) delete process.env.PERSONAL_FEATURES
-    else process.env.PERSONAL_FEATURES = prev
-  }
+  })
 })
 
-test('resolveFeaturePath: $PERSONAL_FEATURES set but no git repo → throws (no unknown-repo dir)', async () => {
-  const prev = process.env.PERSONAL_FEATURES
-  process.env.PERSONAL_FEATURES = '/home/dev/features'
-  try {
-    await assert.rejects(
-      () => resolveFeaturePath(fakePi({ toplevel: '' }), 'Add dark mode'),
-      /unknown/,
-    )
-  } finally {
-    if (prev === undefined) delete process.env.PERSONAL_FEATURES
-    else process.env.PERSONAL_FEATURES = prev
-  }
+test('resolveFeaturePath: artifactRoot set but not a git repo → throws (no unknown-repo dir)', async () => {
+  await withResolverFixture(
+    {
+      config: { modes: { personal: { artifactRoot: '/home/dev/features' } } },
+      toplevel: '',
+    },
+    async ({ cwd, pi }) => {
+      await assert.rejects(
+        () => resolveFeaturePath(pi, 'Add dark mode', cwd),
+        /not in a git repository/,
+      )
+    },
+  )
 })
 
-// AIDEV-NOTE: PMR-BHM2 — behavior-pinning tests for resolveSpecPath. The
-// repo-local fallback (no $LLM_NOTES_ROOT → <git-toplevel>/notes/specs/) is
-// INTENTIONAL: repo writes are allowed when no centralised notes root is
-// configured. These tests exist so a "fail-fast when env unset" refactor
-// cannot be reintroduced accidentally. See helpers.ts resolveSpecPath.
-test('resolveSpecPath: $LLM_NOTES_ROOT set → <root>/<repo>/notes/specs/<JIRA>__<slug>.md', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  process.env.LLM_NOTES_ROOT = '/home/dev/notes'
-  try {
-    const path = await resolveSpecPath(fakePi(), 'PMR-1', 'Add dark mode')
-    assert.equal(
-      path,
-      '/home/dev/notes/widgets/notes/specs/PMR-1__add-dark-mode.md',
-    )
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+// --- resolveSpecPath behavior pins (PMR-BHM2 moved to the config era) ---
+
+test('resolveSpecPath: artifactRoot set → <root>/<repo>/notes/specs/<JIRA>__<slug>.md', async () => {
+  await withResolverFixture(
+    { config: { modes: { personal: { artifactRoot: '/home/dev/notes' } } } },
+    async ({ cwd, pi }) => {
+      const specPath = await resolveSpecPath(pi, 'PMR-1', 'Add dark mode', cwd)
+      assert.equal(
+        specPath,
+        '/home/dev/notes/widgets/notes/specs/PMR-1__add-dark-mode.md',
+      )
+    },
+  )
 })
 
-test('resolveSpecPath: $LLM_NOTES_ROOT unset → repo-local <git-toplevel>/notes/specs (no throw)', async () => {
-  const prev = process.env.LLM_NOTES_ROOT
-  delete process.env.LLM_NOTES_ROOT
-  try {
+test('resolveSpecPath: artifactRoot absent → repo-local <git-toplevel>/notes/specs (no throw)', async () => {
+  await withResolverFixture({}, async ({ cwd, pi }) => {
     // Must not throw — the repo-local fallback is intentional (PMR-BHM2).
-    const path = await resolveSpecPath(fakePi(), 'PMR-1', 'Add dark mode')
-    assert.equal(path, `${GIT_TOPLEVEL}/notes/specs/PMR-1__add-dark-mode.md`)
-  } finally {
-    if (prev === undefined) delete process.env.LLM_NOTES_ROOT
-    else process.env.LLM_NOTES_ROOT = prev
-  }
+    const specPath = await resolveSpecPath(pi, 'PMR-1', 'Add dark mode', cwd)
+    assert.equal(
+      specPath,
+      `${GIT_TOPLEVEL}/notes/specs/PMR-1__add-dark-mode.md`,
+    )
+  })
 })

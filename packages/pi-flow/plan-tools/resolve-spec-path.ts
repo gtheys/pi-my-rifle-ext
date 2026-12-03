@@ -12,7 +12,7 @@ export function registerResolveSpecPath(pi: ExtensionAPI) {
     name: 'resolve_spec_path',
     label: 'Resolve Spec Path',
     description:
-      'Compute the canonical spec file path for a Jira ticket. Resolves repo name from git remote, applies $LLM_NOTES_ROOT if set, generates a slug from the summary (max 5 words, lowercase, dashes). Returns the full absolute path.',
+      "Compute the canonical spec file path for a Jira ticket. Resolves repo name from git remote, uses the current mode's configured artifact root (modes.<mode>.artifactRoot in the pi-flow config) when set, generates a slug from the summary (max 5 words, lowercase, dashes). Returns the full absolute path.",
     promptSnippet: 'Compute the canonical spec file path for a Jira ticket',
     parameters: Type.Object({
       jira_id: Type.String({ description: 'Jira ticket ID, e.g. IMP-7070' }),

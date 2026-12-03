@@ -15,7 +15,7 @@ export function registerResolveNotesPath(pi: ExtensionAPI) {
     name: 'resolve_notes_path',
     label: 'Resolve Notes Path',
     description:
-      'Compute the canonical notes directory path for this repo. If $LLM_NOTES_ROOT is set, uses $LLM_NOTES_ROOT/<repo>/notes[/<subdir>]; otherwise falls back to <git-toplevel>/notes[/<subdir>]. subdir is restricted to a fixed allowlist ("" for the notes root, or "prs", "specs", "research", "tickets"). Returns the full absolute path.',
+      'Compute the canonical notes directory path for this repo. Uses the current mode\'s configured artifact root (modes.<mode>.artifactRoot in the pi-flow config) when set: <root>/<repo>/notes[/<subdir>]; otherwise falls back to <git-toplevel>/notes[/<subdir>]. subdir is restricted to a fixed allowlist ("" for the notes root, or "prs", "specs", "research", "tickets"). Returns the full absolute path.',
     promptSnippet: 'Compute the canonical notes directory path for this repo',
     parameters: Type.Object({
       subdir: Type.Union(

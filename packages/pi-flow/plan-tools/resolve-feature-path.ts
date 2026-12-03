@@ -12,7 +12,7 @@ export function registerResolveFeaturePath(pi: ExtensionAPI) {
     name: 'resolve_feature_path',
     label: 'Resolve Feature Path',
     description:
-      'Compute the canonical plan.md path for a personal feature. If $PERSONAL_FEATURES is set, uses $PERSONAL_FEATURES/<repo>/<date>-<slug>/plan.md; otherwise falls back to <git-toplevel>/.pi/plans/<date>-<slug>/plan.md. Slug is generated from the summary (max 5 words, lowercase, dashes). Returns the full absolute path.',
+      "Compute the canonical plan.md path for a feature. Uses the current mode's configured artifact root (modes.<mode>.artifactRoot in the pi-flow config) when set: <root>/<repo>/<date>-<slug>/plan.md; otherwise falls back to <git-toplevel>/.pi/plans/<date>-<slug>/plan.md. Slug is generated from the summary (max 5 words, lowercase, dashes). Returns the full absolute path.",
     promptSnippet: 'Compute the canonical plan.md path for a personal feature',
     parameters: Type.Object({
       summary: Type.String({

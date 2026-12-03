@@ -4,7 +4,7 @@
 // combined sendUserMessage lands after the handler returns — review prompts
 // never interleave. Repo name = basename of the git toplevel for the aven
 // project lookup only; /spec-publish derives its publish `repo` from
-// getRepoName (origin remote name) so the notes-root boundary matches the
+// getRepoName (origin remote name) so the artifact-root boundary matches the
 // resolver-produced plan path in worktrees (PMR-HHS8 fix round 2).
 // Approval is never done here: the injected prompt makes the session the
 // reviewer and gates approval on the user's explicit "approve <REF>".
@@ -29,6 +29,7 @@ import {
   avenOverrideArg,
   resolveSpecWorkspace,
 } from '../aven/client.ts'
+import { loadConfig } from '../config.ts'
 import { markAwaitingSpecApproval } from '../flow/awaiting-approval.ts'
 import { getRepoName } from '../plan-tools/helpers.ts'
 import { toolResult } from '../tools/result.ts'
@@ -40,6 +41,7 @@ import { buildReviewPrompt } from './prompt.ts'
 import {
   buildPublishWorkerTask,
   isPublishSuccess,
+  publishArtifactRootCandidates,
   resolvePublishRoot,
   spawnPublishWorker,
 } from './publish.ts'
@@ -104,15 +106,27 @@ async function runSpecPublish(
   // `blog` repo), so resolvePublishRoot's `<root>/<repo>/` boundary check
   // would not match the resolver-produced plan path and would silently
   // downgrade to the project-repo fallback — the worker then `git add`s a file
-  // outside that repo (exit 128) and reports a bogus "notes root was unset".
+  // outside that repo (exit 128) and reports a bogus "no artifact root was
+  // configured".
   // Pinned by test/spec-publish-tool.test.ts. The aven `project` lookup in the
   // /spec-review handler below stays on path.basename(toplevel): that is aven
-  // project naming, not notes-root layout.
+  // project naming, not artifact-root layout.
   const publishRepo = await getRepoName(pi)
+  // AIDEV-NOTE: PMR-M4D5 — publish candidates = every registry mode's
+  // configured artifactRoot (see publishArtifactRootCandidates). An invalid
+  // config fails the publish loudly (never silent defaults).
+  let artifactRoots: string[] = []
+  try {
+    artifactRoots = publishArtifactRootCandidates(await loadConfig(ctx.cwd))
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return failure(msg)
+  }
   const resolved = resolvePublishRoot({
     repo: publishRepo,
     planPath: plan.planPath,
     toplevel,
+    artifactRoots,
   })
   if (resolved.kind === 'error') {
     return failure(resolved.reason)
@@ -284,7 +298,7 @@ export function registerSpecCommands(pi: ExtensionAPI): void {
     name: 'spec_publish',
     label: 'spec publish',
     description:
-      'Publish an approved spec plan (agent-callable /spec-publish): resolves the aven workspace and plan-path metadata, verifies the plan file, resolves the publish root (PERSONAL_FEATURES / LLM_NOTES_ROOT / project-repo fallback), and spawns a git publish worker (fetch, pull --ff-only, add ONLY the plan file, commit, push).',
+      'Publish an approved spec plan (agent-callable /spec-publish): resolves the aven workspace and plan-path metadata, verifies the plan file, resolves the publish root (configured mode artifact roots / project-repo fallback), and spawns a git publish worker (fetch, pull --ff-only, add ONLY the plan file, commit, push).',
     promptSnippet:
       'Publish an approved spec plan — call after spec_approve instead of running the /spec-publish command.',
     promptGuidelines: [
