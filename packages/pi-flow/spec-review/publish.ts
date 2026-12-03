@@ -5,29 +5,60 @@
 // unrelated dirty state, so the worker must add the plan file ONLY.
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { launchSubagent, watchSubagent } from '@gtheys/pi-interactive-subagents'
+import type { PiFlowConfig } from '../config.ts'
+import { resolveModeRegistry } from '../mode-registry.ts'
+import { MODE_KEYS } from '../work-mode.ts'
 
 export interface PublishRootInput {
   repo: string
   planPath: string
-  // Project git toplevel — only needed for the env-unset fallback.
+  // Project git toplevel — only needed for the no-root-configured fallback.
   toplevel?: string
-  env?: NodeJS.ProcessEnv
+  /** PMR-M4D5 — configured mode artifact roots, registry order (MODE_KEYS:
+   *  work, personal). Empty/absent = the toplevel fallback applies while no
+   *  root is configured. The caller derives this from the mode registry
+   *  (spec-review/commands.ts); publish.ts itself is pure. */
+  artifactRoots?: readonly string[]
 }
 
 export type PublishRootResult =
   | { kind: 'ok'; root: string; planFile: string; isFallback: boolean }
   | { kind: 'error'; reason: string }
 
+// AIDEV-NOTE: PMR-M4D5 — the resolvePublishRoot candidate source: EVERY
+// registry mode's configured artifactRoot, in MODE_KEYS order (work,
+// personal — the pinned schema key set; a future ModeKey widening must
+// revisit this enumeration). Replaces the retired PERSONAL_FEATURES /
+// LLM_NOTES_ROOT env-var pair; with no modes block configured the list is
+// empty (the toplevel fallback applies). Pure — the caller (runSpecPublish)
+// loads the config and surfaces a load failure as a loud publish failure.
+export function publishArtifactRootCandidates(
+  config: Partial<PiFlowConfig>,
+): string[] {
+  const registry = resolveModeRegistry(config)
+  const roots: string[] = []
+  for (const key of MODE_KEYS) {
+    const root = registry.modes[key].artifactRoot
+    if (root !== undefined && root !== '') {
+      roots.push(root)
+    }
+  }
+  return roots
+}
+
 // AIDEV-NOTE: PMR-7FEP — the root derives from the planPath prefix, not the
-// repo toplevel mode: local (non-Jira) plans live under PERSONAL_FEATURES or
-// LLM_NOTES_ROOT in ANY mode, so matching on mode git-adds files outside the
-// chosen root. Match on the <root>/<repo>/ boundary (sibling repos with
-// prefix-colliding names must not match). The toplevel fallback covers plans
-// under <toplevel>/.pi/plans/ — ONLY while no notes-root env var is set:
-// with one set but unmatched, the result is a loud error (PMR-AQTF).
+// repo toplevel mode: local (non-Jira) plans live under a mode artifactRoot
+// in ANY mode, so matching on mode git-adds files outside the chosen root.
+// Match on the <root>/<repo>/ boundary (sibling repos with prefix-colliding
+// names must not match). The toplevel fallback covers plans under
+// <toplevel>/.pi/plans/ — ONLY while no artifactRoot is configured: with one
+// set but unmatched, the result is a loud error (PMR-AQTF). PMR-M4D5: the
+// candidate source moved from the retired PERSONAL_FEATURES/LLM_NOTES_ROOT
+// env vars to the configured mode artifact roots; with no modes block
+// configured the candidates are empty and behavior equals the old
+// env-unset case (toplevel fallback).
 export function resolvePublishRoot(input: PublishRootInput): PublishRootResult {
-  const env = input.env ?? process.env
-  const candidates = [env.PERSONAL_FEATURES, env.LLM_NOTES_ROOT]
+  const candidates = input.artifactRoots ?? []
   const setRoots: string[] = []
   for (const notesRoot of candidates) {
     if (notesRoot === undefined || notesRoot === '') continue
@@ -42,23 +73,23 @@ export function resolvePublishRoot(input: PublishRootInput): PublishRootResult {
       }
     }
   }
-  // AIDEV-NOTE: PMR-AQTF — a notes-root env var IS set but no candidate
-  // matched (legacy plan-path metadata recorded from a worktree before the
-  // origin-name derivation, or a plan under a sibling repo's notes dir):
-  // fail with the real mismatch reason. The old silent downgrade told the
-  // worker "notes root env var was unset" (a lie) and had it git-add a plan
-  // file OUTSIDE the fallback root (exit 128).
+  // AIDEV-NOTE: PMR-AQTF — a mode artifactRoot IS configured but no
+  // candidate matched (legacy plan-path metadata recorded from a worktree
+  // before the origin-name derivation, or a plan under a sibling repo's
+  // notes dir): fail with the real mismatch reason. The old silent downgrade
+  // told the worker "no artifact root was configured" (a lie) and had it
+  // git-add a plan file OUTSIDE the fallback root (exit 128).
   if (setRoots.length > 0) {
     return {
       kind: 'error',
-      reason: `plan path ${input.planPath} is not under ${setRoots.join(' or ')} at the <root>/${input.repo}/ boundary (repo segment mismatch) — refusing the project-repo fallback while a notes-root env var is set`,
+      reason: `plan path ${input.planPath} is not under ${setRoots.join(' or ')} at the <root>/${input.repo}/ boundary (repo segment mismatch) — refusing the project-repo fallback while a mode artifactRoot is configured`,
     }
   }
   if (input.toplevel === undefined || input.toplevel === '') {
     return {
       kind: 'error',
       reason:
-        'plan is under neither PERSONAL_FEATURES nor LLM_NOTES_ROOT and no project toplevel available',
+        'plan is under no configured mode artifactRoot (modes.<mode>.artifactRoot in the pi-flow config) and no project toplevel available',
     }
   }
   return {
@@ -86,7 +117,7 @@ export function buildPublishWorkerTask(input: PublishWorkerTaskInput): string {
   let fallbackNote: string
   if (input.isFallback === true) {
     fallbackNote =
-      'This is a project-repo fallback publish (notes root env var was unset).'
+      'This is a project-repo fallback publish (no mode artifactRoot is configured).'
   } else {
     fallbackNote = 'This publishes into a shared notes repo.'
   }

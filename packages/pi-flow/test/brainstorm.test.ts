@@ -42,47 +42,21 @@ test('slugify matches plan-tools contract', () => {
   )
 })
 
-test('resolveBrainstormDir: work mode, LLM_NOTES_ROOT set → notes-root branch', () => {
-  const dir = resolveBrainstormDir(
-    'work',
-    '/nr',
-    '/pf',
-    'myrepo',
-    '/home/x/repo',
-  )
+// AIDEV-NOTE: PMR-M4D5 — resolveBrainstormDir takes the mode's artifactRoot
+// (modes.<mode>.artifactRoot, injected by the caller — flow/phase-prompts.ts
+// sources it from the mode registry) instead of the retired env-var pair.
+test('resolveBrainstormDir: artifactRoot set → <root>/<repo>/notes/brainstorm', () => {
+  const dir = resolveBrainstormDir('/nr', 'myrepo', '/home/x/repo')
   assert.equal(dir, '/nr/myrepo/notes/brainstorm')
 })
 
-test('resolveBrainstormDir: work mode, LLM_NOTES_ROOT unset → repo-local branch', () => {
-  const dir = resolveBrainstormDir(
-    'work',
-    undefined,
-    '/pf',
-    'myrepo',
-    '/home/x/repo',
-  )
+test('resolveBrainstormDir: artifactRoot undefined → repo-local branch', () => {
+  const dir = resolveBrainstormDir(undefined, 'myrepo', '/home/x/repo')
   assert.equal(dir, '/home/x/repo/notes/brainstorm')
 })
 
-test('resolveBrainstormDir: personal mode, PERSONAL_FEATURES set → features branch', () => {
-  const dir = resolveBrainstormDir(
-    'personal',
-    '/nr',
-    '/pf',
-    'myrepo',
-    '/home/x/repo',
-  )
-  assert.equal(dir, '/pf/myrepo/notes/brainstorm')
-})
-
-test('resolveBrainstormDir: personal mode, PERSONAL_FEATURES unset → repo-local branch', () => {
-  const dir = resolveBrainstormDir(
-    'personal',
-    '/nr',
-    undefined,
-    'myrepo',
-    '/home/x/repo',
-  )
+test('resolveBrainstormDir: empty-string artifactRoot is treated as absent → repo-local branch', () => {
+  const dir = resolveBrainstormDir('', 'myrepo', '/home/x/repo')
   assert.equal(dir, '/home/x/repo/notes/brainstorm')
 })
 

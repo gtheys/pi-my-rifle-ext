@@ -165,11 +165,15 @@ test('spec_publish execute surfaces git-repo failure as a tool error', async () 
 // `feat-x`, remote `widgets`), so resolvePublishRoot's `<root>/<repo>/`
 // boundary no longer matches the resolver-produced plan path and silently
 // downgrades to the project-repo fallback — the worker then `git add`s a file
-// outside the repo (exit 128) and the user is told the notes root env var was
-// unset. This drives the registered spec_publish tool end-to-end (command-aware
-// fake git exec, fake aven on PATH, real temp plan file) and pins the resolved
-// publish root via the manual-publish block returned when the worker cannot
-// spawn (no session file → launchSubagent throws).
+// outside the repo (exit 128) and the user is told no artifact root was
+// configured. This drives the registered spec_publish tool end-to-end
+// (command-aware fake git exec, fake aven on PATH, real temp plan file) and
+// pins the resolved publish root via the manual-publish block returned when
+// the worker cannot spawn (no session file → launchSubagent throws).
+// PMR-M4D5 — the publish candidates now come from the pi-flow config
+// (modes.<mode>.artifactRoot via publishArtifactRootCandidates), so this
+// test writes a project config fixture and hands its dir to the handler as
+// ctx.cwd; PI_CODING_AGENT_DIR is pinned so the global layer stays empty.
 // AIDEV-NOTE: PMR-VXN9 — recorded assumption: launchSubagent assigns the
 // passed ctx to its module-global latestCtx BEFORE the session-file throw
 // (pi-interactive-subagents index.ts, `if (!latestCtx) latestCtx = ctx`), so
@@ -210,6 +214,7 @@ async function withFakeAven<T>(opts: {
 
 test('spec_publish: publish repo is the origin remote name, not the worktree dir', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'spec-publish-wt-'))
+  const agentDir = mkdtempSync(path.join(tmpdir(), 'spec-publish-agent-'))
   try {
     const notesRoot = path.join(root, 'notes')
     // Worktree checkout dir (`feat-some-branch`) deliberately differs from the
@@ -218,6 +223,15 @@ test('spec_publish: publish repo is the origin remote name, not the worktree dir
     const planPath = path.join(notesRoot, 'widgets', 'plan.md')
     mkdirSync(path.dirname(planPath), { recursive: true })
     writeFileSync(planPath, '# plan\n')
+    // PMR-M4D5 — the artifact root is config now: a project fixture at
+    // ctx.cwd/.pi/pi-flow/config.json (no roots → default personal mode, so
+    // its artifactRoot feeds the publish candidates).
+    const configDir = path.join(root, '.pi', 'pi-flow')
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      path.join(configDir, 'config.json'),
+      JSON.stringify({ modes: { personal: { artifactRoot: notesRoot } } }),
+    )
 
     const { tools, mockPi } = makeMockPi(
       async (_cmd: string, args: string[]) => {
@@ -231,10 +245,8 @@ test('spec_publish: publish repo is the origin remote name, not the worktree dir
     const specPublish = tools.find((t) => t.name === 'spec_publish')
     assert.ok(specPublish !== undefined)
 
-    const oldNotesRoot = process.env.LLM_NOTES_ROOT
-    const oldFeatures = process.env.PERSONAL_FEATURES
-    delete process.env.PERSONAL_FEATURES
-    process.env.LLM_NOTES_ROOT = notesRoot
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+    process.env.PI_CODING_AGENT_DIR = agentDir
     let text = ''
     try {
       await withFakeAven({
@@ -242,6 +254,7 @@ test('spec_publish: publish repo is the origin remote name, not the worktree dir
         planPath,
         run: async () => {
           const ctx = {
+            cwd: root,
             sessionManager: {
               getSessionFile: () => null,
               getSessionId: () => 'test-session',
@@ -259,9 +272,8 @@ test('spec_publish: publish repo is the origin remote name, not the worktree dir
         },
       })
     } finally {
-      if (oldNotesRoot === undefined) delete process.env.LLM_NOTES_ROOT
-      else process.env.LLM_NOTES_ROOT = oldNotesRoot
-      if (oldFeatures !== undefined) process.env.PERSONAL_FEATURES = oldFeatures
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir
     }
 
     // The spawn must fail for the reason this harness relies on, not silently
@@ -281,6 +293,7 @@ test('spec_publish: publish repo is the origin remote name, not the worktree dir
     )
   } finally {
     rmSync(root, { recursive: true, force: true })
+    rmSync(agentDir, { recursive: true, force: true })
   }
 })
 

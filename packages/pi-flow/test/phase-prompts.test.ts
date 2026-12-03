@@ -20,6 +20,31 @@ test('brainstorm: defaults to feature flow with the ref as topic', async () => {
   assert.doesNotMatch(result.prompt, /Debug flow/)
 })
 
+// AIDEV-NOTE: PMR-M4D5 — the brainstorm artifact dir's root comes from the
+// mode registry (modes.<mode>.artifactRoot, injected as input.artifactRoot
+// by commandPhaseInput), not the retired env vars: with a root set the
+// artifact path is <root>/<repo>/notes/brainstorm/…; without one it stays
+// repo-local under gitRoot.
+test('brainstorm: artifactRoot input sources the artifact dir (config era)', async () => {
+  const result = await buildPhasePrompt('brainstorm', {
+    ...BASE,
+    artifactRoot: '/home/x/notes',
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(
+    result.prompt,
+    /\/home\/x\/notes\/pi-flow-range\/notes\/brainstorm\//,
+  )
+  const repoLocal = await buildPhasePrompt('brainstorm', BASE)
+  assert.equal(repoLocal.kind, 'send')
+  if (repoLocal.kind !== 'send') return
+  assert.match(
+    repoLocal.prompt,
+    /\/home\/x\/pi-flow-range\/notes\/brainstorm\//,
+  )
+})
+
 test('brainstorm: explicit debug override routes the debug flow', async () => {
   const result = await buildPhasePrompt('brainstorm', {
     ...BASE,

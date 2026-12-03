@@ -54,8 +54,16 @@ export interface PhasePromptInput {
    *  herdr worktree that is the worktree dir, scattering notes into per-
    *  worktree junk dirs. Falls back to the gitRoot basename when absent. */
   repoName?: string
-  /** Resolved pi-flow config workRoots; work-mode validate needs them. */
+  /** Resolved pi-flow config workRoots; work-mode validate needs them.
+   *  PMR-M4D5 (ISC-9): workRoots[0] keeps its second job as the devctl
+   *  scripts parent — this stays the legacy alias field. */
   workRoots: readonly string[]
+  /** PMR-M4D5 — the CURRENT mode's configured artifactRoot
+   *  (modes.<mode>.artifactRoot from the mode registry, injected by
+   *  commandPhaseInput); undefined = repo-local fallback layout. Sources the
+   *  brainstorm artifact dir — a live-config read (resolver freeze
+   *  boundary: where files land is never journal-frozen). */
+  artifactRoot?: string
   /** Current aven labels on the ref; implement routing gates on them. */
   labels: readonly string[]
   /** True when the ref is an epic with open children — forces the plan route
@@ -101,17 +109,13 @@ async function brainstormPrompt(input: PhasePromptInput): Promise<PhasePrompt> {
     text: input.ref,
   }
   // AIDEV-NOTE: PMR-YC8V — caller-supplied repoName (getRepoName: origin
-  // remote name preferred) keeps /brainstorm in a herdr worktree writing
-  // $LLM_NOTES_ROOT/<origin-name>/notes/brainstorm/ like the resolver tools,
-  // not $LLM_NOTES_ROOT/<worktree-dir>/… junk dirs.
+  // remote name preferred) keeps /brainstorm writing
+  // <artifactRoot>/<origin-name>/notes/brainstorm/ like the resolver tools,
+  // not <artifactRoot>/<worktree-dir>/… junk dirs. PMR-M4D5 — the dir's
+  // root comes from the mode registry (input.artifactRoot) instead of the
+  // retired $LLM_NOTES_ROOT / $PERSONAL_FEATURES env vars.
   const repoName = input.repoName ?? input.gitRoot.split('/').pop() ?? 'unknown'
-  const dir = resolveBrainstormDir(
-    input.mode,
-    process.env.LLM_NOTES_ROOT,
-    process.env.PERSONAL_FEATURES,
-    repoName,
-    input.gitRoot,
-  )
+  const dir = resolveBrainstormDir(input.artifactRoot, repoName, input.gitRoot)
   const today = new Date().toISOString().slice(0, 10)
   const target = classifyBrainstormTarget(brainstorm.text, {
     force: brainstorm.refHint === 'force',

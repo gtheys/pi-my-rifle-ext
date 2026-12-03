@@ -20,6 +20,7 @@ import { type BrainstormArgs, parseBrainstormArgs } from '../brainstorm/args.ts'
 import { loadConfig, resolveMode } from '../config.ts'
 import { parseFeedbackArgs } from '../feedback/args.ts'
 import { parseImplementArgs } from '../implement/args.ts'
+import { resolveModeRegistry } from '../mode-registry.ts'
 import { parsePlanArgs } from '../plan/args.ts'
 import { getRepoName } from '../plan-tools/helpers.ts'
 import { parseValidateArgs } from '../validate/args.ts'
@@ -77,9 +78,14 @@ export async function commandPhaseInput(
     gitRoot: stdout.trim(),
     // AIDEV-NOTE: PMR-YC8V — origin-remote-first repo name (worktree-safe),
     // the same source the plan-tool resolvers use, so /brainstorm writes to
-    // $LLM_NOTES_ROOT/<origin-name>/… instead of a per-worktree junk dir.
+    // <artifactRoot>/<origin-name>/… instead of a per-worktree junk dir.
     repoName: await getRepoName(pi),
     workRoots: config.workRoots ?? [],
+    // AIDEV-NOTE: PMR-M4D5 — the CURRENT mode's artifactRoot from the mode
+    // registry (modes.<mode>.artifactRoot): brainstormPrompt sources the
+    // artifact dir from it. Live-config read at input-build time (resolver
+    // freeze boundary: where files land is never journal-frozen).
+    artifactRoot: resolveModeRegistry(config).modes[input.mode].artifactRoot,
     labels: input.labels ?? [],
     // AIDEV-NOTE: read-only ticket lookup for ticket brainstorming — jira-ref epic
     // first (labels land there, /flow resumes clean), then the jira-key synced
