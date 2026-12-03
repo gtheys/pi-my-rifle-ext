@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
@@ -66,6 +69,13 @@ test('trackingRef: personal = aven ref; work = typed Jira id, else epic jira-ref
 
 test('loop.start stamps the tracking ref and the mode into the flow env', async () => {
   const env: Record<string, string | undefined> = {}
+  // AIDEV-NOTE: PMR-M4D5 2.2 — the plan-phase prompt send now reads the
+  // journaled feature set (readRunFeatures at loop plan-phase start), so
+  // the run is isolated from the real agent dir (never read the user's
+  // journals from a test; the assertion is env stamping, not prompt text).
+  const agentDir = mkdtempSync(path.join(tmpdir(), 'pi-flow-wmt-agent-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agentDir
   const deps: FlowLoopDeps = {
     notify: () => {},
     journal: () => {},
@@ -91,6 +101,11 @@ test('loop.start stamps the tracking ref and the mode into the flow env', async 
   assert.equal(env.PI_FLOW_REF, 'DP-AB12')
   assert.equal(env.PI_FLOW_TRACK_REF, 'DP-236')
   assert.equal(env.PI_FLOW_MODE, 'work')
+  if (previousAgentDir === undefined) {
+    delete process.env.PI_CODING_AGENT_DIR
+  } else {
+    process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
 })
 
 test('flowAttributes: tracking ref becomes flow.ref (aven ref kept as flow.aven_ref); mode is flow.mode', () => {

@@ -8,16 +8,24 @@ import assert from 'node:assert/strict'
 import {
   chmodSync,
   existsSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import type { PrEffectProbe } from '../flow/lifecycle-policy.ts'
 import { setAvenSessionCwd } from '../index.ts'
-import type { ReceiptJournal, ReceiptQuery } from '../run-state.ts'
+import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
+import {
+  type FlowRunEvent,
+  type ReceiptJournal,
+  type ReceiptQuery,
+  recordRunEvent,
+} from '../run-state.ts'
 import { registerPhaseCompleteTool } from '../tools/phase-complete.ts'
 import { mkTmpDir } from './tmpdir.ts'
 
@@ -75,7 +83,7 @@ const SHIM = [
   `if [ -f "${LABEL_STATE}" ]; then`,
   `  LABELS="$(awk 'BEGIN{ORS=","} {print "\\""$0"\\""}' "${LABEL_STATE}" | sed 's/,$//')"`,
   'fi',
-  `echo "{\\"ref\\":\\"PMR-TEST\\",\\"labels\\":[$LABELS]}"`,
+  `echo "{\\"ref\\":\\"$2\\",\\"labels\\":[$LABELS]}"`,
 ].join('\n')
 writeFileSync(path.join(BIN_DIR, 'aven'), SHIM)
 chmodSync(path.join(BIN_DIR, 'aven'), 0o755)
@@ -182,6 +190,45 @@ async function withFakeAven(fn: () => Promise<void>): Promise<void> {
   } finally {
     process.env.PATH = previousPath
   }
+}
+
+// AIDEV-NOTE: PMR-M4D5 2.2 — the oneshot exemption legs read the JOURNALED
+// plan feature set (readRunFeatures), so the journaled-feature gate tests
+// run against an isolated PI_CODING_AGENT_DIR journal (never the real one).
+const GATE_AGENT_DIR = mkdtempSync(path.join(tmpdir(), 'pi-flow-pc-agent-'))
+
+async function withIsolatedAgentDir(fn: () => Promise<void>): Promise<void> {
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = GATE_AGENT_DIR
+  try {
+    await fn()
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previous
+  }
+}
+
+async function seedRunStart(
+  ref: string,
+  options?: {
+    mode?: 'work' | 'personal'
+    oneshot?: boolean
+    features?: { plan: PlanFeatureSet }
+  },
+): Promise<void> {
+  const event: FlowRunEvent = {
+    kind: 'run-start',
+    at: '2026-12-03T07:00:00.000Z',
+    ref,
+    mode: options?.mode ?? 'personal',
+  }
+  if (options?.oneshot === true) {
+    event.oneshot = true
+  }
+  if (options?.features !== undefined) {
+    event.features = options.features
+  }
+  await recordRunEvent(GATE_AGENT_DIR, event)
 }
 
 test('fresh path: ok result and receipt recorded for the phase', async () => {
@@ -359,23 +406,107 @@ test('plan already path: stays receipt-free (idempotency preserved)', async () =
   })
 })
 
-// AIDEV-NOTE: PMR-J6TW — oneshot exemption. Tickets carrying the `oneshot`
-// label complete the fresh plan write WITHOUT any approval receipt: the
-// oneshot route (PMR-3HMZ) never produces one by design. The labels read
-// itself stays fail-closed — a read failure refuses even for oneshots —
-// and the plan route without the label keeps the full gate.
-test('plan fresh path: oneshot label skips the receipt gate', async () => {
+// AIDEV-NOTE: PMR-J6TW — oneshot exemption. Tickets journaled with the
+// run-start oneshot snapshot complete the fresh plan write WITHOUT any
+// approval receipt: the oneshot route (PMR-3HMZ) never produces one by
+// design. PMR-M4D5 2.2 — the exemption additionally requires the JOURNALED
+// plan feature set's oneshotRouting=on, so this test journals an old-shape
+// personal run-start (no features key → built-in personal defaults,
+// oneshotRouting=true): the old-journal fallback keeps the exemption. The
+// labels read itself stays fail-closed — a read failure refuses even for
+// oneshots — and the plan route without the journal+snapshot keeps the
+// full gate.
+test('plan fresh path: journaled oneshot snapshot skips the receipt gate (old-shape journal, PMR-M4D5 fallback)', async () => {
   rmSync(LABEL_STATE, { force: true })
   writeFileSync(LABEL_STATE, 'oneshot\n')
   rmSync(ANSWER_FILE, { force: true })
   const receipts = memReceipts({ requireLabelWritten: true })
   const execute = phaseCompleteExecute(receipts)
-  await withFakeAven(async () => {
-    const result = await execute('g7', { ref: 'PMR-TEST', phase: 'plan' })
-    assert.equal(result.isError, undefined)
-    assert.match(result.content[0].text, /planned/)
-    assert.match(readFileSync(LABEL_STATE, 'utf8'), /planned/)
-    assert.equal(receipts.entries.length, 1)
+  await withIsolatedAgentDir(async () => {
+    await seedRunStart('PMR-ONE2', { oneshot: true })
+    await withFakeAven(async () => {
+      const result = await execute('g7', { ref: 'PMR-ONE2', phase: 'plan' })
+      assert.equal(result.isError, undefined)
+      assert.match(result.content[0].text, /planned/)
+      assert.match(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+      assert.equal(receipts.entries.length, 1)
+    })
+  })
+})
+
+test('plan fresh path: journaled oneshotRouting=off refuses both exemption legs (PMR-M4D5)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  rmSync(ANSWER_FILE, { force: true })
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts)
+  await withIsolatedAgentDir(async () => {
+    // A run-start with oneshot:true BUT a journaled feature set whose
+    // oneshotRouting is off (work defaults): the feature bound refuses
+    // the oneshot snapshot leg regardless of the snapshot/label.
+    await seedRunStart('PMR-FEATOFF', {
+      mode: 'work',
+      oneshot: true,
+      features: { plan: { ...BUILTIN_MODES.work.features.plan } },
+    })
+    await withFakeAven(async () => {
+      const result = await execute('g7b', { ref: 'PMR-FEATOFF', phase: 'plan' })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /oneshot route is not exempt/)
+      assert.match(result.content[0].text, /oneshotRouting=on/)
+      assert.equal(receipts.entries.length, 0)
+      assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+    })
+  })
+})
+
+test('plan fresh path: no journal refuses the oneshot label leg (feature bound fail-closed, PMR-M4D5)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  rmSync(ANSWER_FILE, { force: true })
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts)
+  await withIsolatedAgentDir(async () => {
+    // No journal at all: readRunFeatures null → the legs refuse even with
+    // the live oneshot label (the standalone live-label fallback of the
+    // pre-M4D5 policy is retired).
+    await withFakeAven(async () => {
+      const result = await execute('g7c', {
+        ref: 'PMR-NOJOURNAL',
+        phase: 'plan',
+      })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /oneshot route is not exempt/)
+      assert.equal(receipts.entries.length, 0)
+      assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+    })
+  })
+})
+
+test('plan fresh path: the confirmed-route leg respects the journaled oneshotRouting (PMR-M4D5)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  rmSync(ANSWER_FILE, { force: true })
+  const receipts = memReceipts({ requireLabelWritten: true })
+  const execute = phaseCompleteExecute(receipts)
+  await withIsolatedAgentDir(async () => {
+    // Old-shape personal journal (defaults: oneshotRouting=true) + an
+    // in-epoch ok=true route confirmation + the live label → exempt.
+    await seedRunStart('PMR-ROUTEON')
+    await recordRunEvent(GATE_AGENT_DIR, {
+      kind: 'step-output',
+      at: '2026-12-03T07:01:00.000Z',
+      ref: 'PMR-ROUTEON',
+      phase: 'plan',
+      step: 'plan.route-confirmed',
+      ok: true,
+    })
+    await withFakeAven(async () => {
+      const result = await execute('g7d', { ref: 'PMR-ROUTEON', phase: 'plan' })
+      assert.equal(result.isError, undefined)
+      assert.match(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+      assert.equal(receipts.entries.length, 1)
+    })
   })
 })
 

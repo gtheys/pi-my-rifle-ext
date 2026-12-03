@@ -15,7 +15,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 import { setAvenSessionCwd, specApprove } from '../index.ts'
-import type { ReceiptJournal, ReceiptQuery } from '../run-state.ts'
+import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
+import {
+  type FlowRunEvent,
+  type ReceiptJournal,
+  type ReceiptQuery,
+  recordRunEvent,
+} from '../run-state.ts'
 import { registerSpecApproveTool } from '../tools/spec-approve.ts'
 
 const BIN_DIR = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-approve-bin-'))
@@ -85,6 +91,45 @@ writeFileSync(
 
 function lastArgs(): string[] {
   return readFileSync(ARGS_FILE, 'utf8').split('\n').filter(Boolean)
+}
+
+// AIDEV-NOTE: PMR-M4D5 2.2 — the oneshot exemption leg reads the JOURNALED
+// plan feature set (readRunFeatures), so the feature-bound gate tests run
+// against an isolated PI_CODING_AGENT_DIR journal (never the real one).
+const GATE_AGENT_DIR = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-ap-agent-'))
+
+async function withIsolatedAgentDir(fn: () => Promise<void>): Promise<void> {
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = GATE_AGENT_DIR
+  try {
+    await fn()
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previous
+  }
+}
+
+async function seedRunStart(
+  ref: string,
+  options?: {
+    mode?: 'work' | 'personal'
+    oneshot?: boolean
+    features?: { plan: PlanFeatureSet }
+  },
+): Promise<void> {
+  const event: FlowRunEvent = {
+    kind: 'run-start',
+    at: '2026-12-03T07:00:00.000Z',
+    ref,
+    mode: options?.mode ?? 'personal',
+  }
+  if (options?.oneshot === true) {
+    event.oneshot = true
+  }
+  if (options?.features !== undefined) {
+    event.features = options.features
+  }
+  await recordRunEvent(GATE_AGENT_DIR, event)
 }
 
 test('specApprove: happy path pins the config workspace and reports ok', async () => {
@@ -402,31 +447,69 @@ test('spec_approve tool: missing receipt falls back to edit + record', async () 
   })
 })
 
-// AIDEV-NOTE: PMR-J6TW — oneshot exemption: a ticket carrying the
-// `oneshot` label skips the receipt gate entirely (the oneshot route
-// PMR-3HMZ never produces one) and approveSpec's own oneshot handling
-// keeps the `plan` label off the edit.
-test('spec_approve tool: oneshot ticket skips the receipt gate', async () => {
+// AIDEV-NOTE: PMR-J6TW — oneshot exemption: a ticket journaled with the
+// run-start oneshot snapshot skips the receipt gate entirely (the oneshot
+// route PMR-3HMZ never produces one) and approveSpec's own oneshot handling
+// keeps the `plan` label off the edit. PMR-M4D5 2.2 — the exemption
+// additionally requires the JOURNALED plan feature set's oneshotRouting=on,
+// so this test journals an old-shape personal run-start (no features key →
+// built-in personal defaults): the old-journal fallback keeps the
+// exemption.
+test('spec_approve tool: journaled oneshot snapshot skips the receipt gate (old-shape journal, PMR-M4D5 fallback)', async () => {
   const receipts = memReceipts()
   const execute = specApproveExecute(receipts)
-  await withFakeAven(async () => {
-    writeFileSync(ANSWER_FILE, '')
-    writeFileSync(LABELS_FILE, '["oneshot"]')
-    try {
-      const result = await execute('t9', { ref: 'PMR-ONE1' })
-      assert.equal(result.isError, undefined)
-      assert.equal(result.details.ok, true)
-      const args = lastArgs()
-      assert.ok(args.includes('edit'))
-      assert.ok(!args.includes('--label'))
-      assert.deepEqual(receipts.entries[0], {
-        ref: 'PMR-ONE1',
-        command: 'spec_approve',
-        target: 'plan',
-      })
-    } finally {
-      writeFileSync(LABELS_FILE, '[]')
-    }
+  await withIsolatedAgentDir(async () => {
+    await seedRunStart('PMR-ONE1', { oneshot: true })
+    await withFakeAven(async () => {
+      writeFileSync(ANSWER_FILE, '')
+      writeFileSync(LABELS_FILE, '["oneshot"]')
+      try {
+        const result = await execute('t9', { ref: 'PMR-ONE1' })
+        assert.equal(result.isError, undefined)
+        assert.equal(result.details.ok, true)
+        const args = lastArgs()
+        assert.ok(args.includes('edit'))
+        assert.ok(!args.includes('--label'))
+        assert.deepEqual(receipts.entries[0], {
+          ref: 'PMR-ONE1',
+          command: 'spec_approve',
+          target: 'plan',
+        })
+      } finally {
+        writeFileSync(LABELS_FILE, '[]')
+      }
+    })
+  })
+})
+
+test('spec_approve tool: journaled oneshotRouting=off refuses the oneshot leg (PMR-M4D5)', async () => {
+  const receipts = memReceipts()
+  const execute = specApproveExecute(receipts)
+  await withIsolatedAgentDir(async () => {
+    // A run-start with oneshot:true BUT a journaled feature set whose
+    // oneshotRouting is off (work defaults): the feature bound refuses
+    // the exemption and the receipt gate applies.
+    await seedRunStart('PMR-FEATOFF', {
+      mode: 'work',
+      oneshot: true,
+      features: { plan: { ...BUILTIN_MODES.work.features.plan } },
+    })
+    await withFakeAven(async () => {
+      writeFileSync(ANSWER_FILE, '')
+      writeFileSync(LABELS_FILE, '["oneshot"]')
+      try {
+        const result = await execute('m4d5', { ref: 'PMR-FEATOFF' })
+        assert.equal(result.isError, true)
+        assert.match(
+          result.content[0].text,
+          /\/flow answer PMR-FEATOFF approve/,
+        )
+        assert.ok(!lastArgs().includes('edit'))
+        assert.equal(receipts.entries.length, 0)
+      } finally {
+        writeFileSync(LABELS_FILE, '[]')
+      }
+    })
   })
 })
 

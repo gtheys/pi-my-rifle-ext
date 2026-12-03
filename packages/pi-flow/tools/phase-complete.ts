@@ -52,6 +52,7 @@ import {
   type ReceiptJournal,
   readOneshotSnapshot,
   readRouteConfirmedCurrent,
+  readRunFeatures,
   readRunMode,
   readSpecAnswerBinding,
   specAnswerBindingRefusal,
@@ -186,13 +187,13 @@ export function registerPhaseCompleteTool(
     name: 'flow_phase_complete',
     label: 'flow phase complete',
     description:
-      'Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for oneshot tickets, which complete plan receipt-free when the run-start journaled the oneshot snapshot OR the run carries a current plan.route-confirmed step-output together with the live oneshot label (PMR-AYMZ); a mid-run oneshot label alone refuses, and its recovery is re-running /flow <ref>, never the approve answer. The feedback phase additionally requires close-out evidence before done — every run needs a gh-pr-create effect journaled by flow_land (personal delivers via PR, PMR-V31Z) — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.',
+      'Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for oneshot tickets, which complete plan receipt-free when the run-start journaled the oneshot snapshot OR the run carries a current plan.route-confirmed step-output together with the live oneshot label (PMR-AYMZ), both requiring the journaled plan feature set to have oneshotRouting on (PMR-M4D5); a mid-run oneshot label alone refuses, and its recovery is re-running /flow <ref>, never the approve answer. The feedback phase additionally requires close-out evidence before done — every run needs a gh-pr-create effect journaled by flow_land (personal delivers via PR, PMR-V31Z) — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.',
     promptSnippet:
       'Gated lifecycle-label completion for PIV flow phases (plan/implement/validate/feedback).',
     promptGuidelines: [
       'Call flow_phase_complete to close a flow phase — never run `aven edit <ref> --label <lifecycle>` yourself; that mutation is blocked.',
       'A refusal carries the gate reason (missing prior phase); run the missing phase, do not retry the call.',
-      'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. The receipt is also FRESHNESS-checked (PMR-N0D5): a refusal naming a stale plan-revision binding or a missing binding means the plan changed after the approval was recorded — the human re-runs `/flow answer <ref> approve` once the plan is final, then the gate re-checks. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt): the exemption fires from the run-start oneshot snapshot, or mid-run when a current `plan.route-confirmed` step-output is journaled AND the live `oneshot` label is present (PMR-AYMZ). A refusal naming the oneshot route as not exempt means neither leg holds — the recovery is the human re-running `/flow <ref>` (the fresh run-start snapshots the label), NEVER `/flow answer <ref> approve`: a oneshot has no plan file, so the approve receipt cannot bind.',
+      'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. The receipt is also FRESHNESS-checked (PMR-N0D5): a refusal naming a stale plan-revision binding or a missing binding means the plan changed after the approval was recorded — the human re-runs `/flow answer <ref> approve` once the plan is final, then the gate re-checks. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt): the exemption fires from the run-start oneshot snapshot, or mid-run when a current `plan.route-confirmed` step-output is journaled AND the live `oneshot` label is present (PMR-AYMZ) — both legs additionally require the journaled plan feature set to have oneshotRouting on (PMR-M4D5). A refusal naming the oneshot route as not exempt means neither leg holds — the recovery is the human re-running `/flow <ref>` (the fresh run-start snapshots the label), NEVER `/flow answer <ref> approve`: a oneshot has no plan file, so the approve receipt cannot bind.',
       'flow_phase_complete(feedback) is close-out gated: every mode needs the gh-pr-create effect declared via `flow_land <ref>` first (personal delivers via PR, PMR-V31Z), then re-call. The gate re-verifies even when done is already recorded — never bypass it with raw aven commands.',
     ],
     parameters: Type.Object({
@@ -328,10 +329,15 @@ export function registerPhaseCompleteTool(
       // `aven add --label oneshot`, the legitimate human-directed oneshot
       // setup path, without blocking unrelated filings whenever any flow is
       // active. Residual risk is accepted at the prompt level (PMR-ZM8J):
-      // the gate performs NO mode check — "personal mode" is the inherited
+      // the gate performs NO mode check — "personal mode" was the inherited
       // prompt-level bound (the human drives the session in the sanctioned
-      // flow), not an enforcement claim; a work-mode run whose agent sets
-      // the label would mint the exemption too. Aven's ticket
+      // flow), not an enforcement claim. PMR-M4D5 2.2 narrows that gap: the
+      // exemption legs now also require the JOURNALED plan feature set's
+      // oneshotRouting=on (the freeze reader above), so a config whose mode
+      // turns oneshotRouting off refuses the legs — still not a mode check
+      // (a custom work mode with oneshotRouting=on keeps the legs), but a
+      // journaled-feature bound instead of a purely prompt-inherited one.
+      // Aven's ticket
       // history makes a rogue self-label auditable after the fact. Revisit
       // this seam if the trust model ever needs enforced label provenance.
       // PMR-AYMZ: the confirmed-route leg extends this same trust shape —
@@ -377,14 +383,40 @@ export function registerPhaseCompleteTool(
       //   • Yolo rides planYoloFn (production: isYoloRunCurrent — bit
       //     journaled after the latest run-start, non-terminal loop, else
       //     no exemption).
+      //   • PMR-M4D5 2.2: BOTH oneshot legs additionally require the
+      //     journaled plan feature set's oneshotRouting=on (readRunFeatures;
+      //     null read refuses the leg, absent features key resolves to the
+      //     journaled mode's built-in defaults).
       //   • The approve answer is BOUND to the plan revision: a plan edit
       //     after the answer, an unbound journaled answer, or an
       //     unresolvable plan revision refuse with the re-answer recovery
       //     (specAnswerBindingRefusal). No journal → standalone
       //     metadata-only gate, unchanged (PMR-FA3D).
       const oneshotSnapshot = await readOneshotSnapshot(params.ref)
+      // AIDEV-NOTE: PMR-M4D5 2.2 — the journaled FEATURE bound on both
+      // oneshot exemption legs: readRunFeatures(ref)'s oneshotRouting must
+      // be true (null read — unreadable journal / no run-start / corrupt
+      // snapshot — refuses the leg; an old journal without a features key
+      // resolves to the built-in defaults FOR THE JOURNALED MODE via the
+      // existing reader). This converts today's prompt-inherited
+      // personal-mode bound (the PMR-ZM8J gap) into a real journaled-feature
+      // bound. Practical effect for default configs is nil: work journals
+      // resolve oneshotRouting=false but never mint the oneshot label
+      // (their prompt composes no route gate), and old personal journals
+      // keep their exemptions (mode default true). The label/journal
+      // conditions below are otherwise EXACTLY as PMR-N0D5/PMR-AYMZ left
+      // them; the yolo leg stays yolo-bit-driven and untouched.
+      const runFeatures = await readRunFeatures(params.ref)
+      let oneshotRoutingOn: boolean
+      if (runFeatures?.oneshotRouting) {
+        oneshotRoutingOn = true
+      } else {
+        oneshotRoutingOn = false
+      }
       let planOneshot: boolean
-      if (oneshotSnapshot !== null) {
+      if (!oneshotRoutingOn) {
+        planOneshot = false
+      } else if (oneshotSnapshot !== null) {
         planOneshot = oneshotSnapshot
       } else {
         planOneshot = labels.includes('oneshot')
@@ -397,9 +429,13 @@ export function registerPhaseCompleteTool(
       // exempt — the live label is the oneshot-ness signal. See the
       // PMR-N0D5 anchor below for the trust model (prompt-level/inherited:
       // no mode check enforces the personal-mode bound, PMR-ZM8J).
+      // PMR-M4D5 2.2 adds the journaled oneshotRouting condition — the
+      // bound is still prompt-level in the trust model, but it is now
+      // READ from the journaled feature set instead of inherited from the
+      // prompt alone.
       const routeConfirmed = await readRouteConfirmedCurrent(params.ref)
       let routeExempt: boolean
-      if (routeConfirmed && labels.includes('oneshot')) {
+      if (oneshotRoutingOn && routeConfirmed && labels.includes('oneshot')) {
         routeExempt = true
       } else {
         routeExempt = false
@@ -426,7 +462,7 @@ export function registerPhaseCompleteTool(
         // text).
         if (labels.includes('oneshot')) {
           return planGateRefusalResult(
-            `flow_phase_complete refused: the oneshot route is not exempt on ${params.ref} — the run-start oneshot snapshot is absent/false and no current plan.route-confirmed step-output is journaled for this run. The live oneshot label alone cannot mint the exemption mid-run (PMR-N0D5 journal-first provenance; PMR-AYMZ adds the confirmed-route leg). A plan.route-confirmed row journaled without ok=true (or stale, before the latest run-start) does not count: the in-run recovery (PMR-4ANM) is re-journaling it via flow_submit with step="plan.route-confirmed", output.phase="plan", ok=true in this run; otherwise Recovery: the human re-runs /flow ${params.ref} — the fresh run-start snapshots the now-present oneshot label and the exemption fires in the new epoch. Do NOT run /flow answer ${params.ref} approve: an oneshot has no plan file, so the approve receipt cannot bind.`,
+            `flow_phase_complete refused: the oneshot route is not exempt on ${params.ref} — the run-start oneshot snapshot is absent/false and no current plan.route-confirmed step-output is journaled for this run. The live oneshot label alone cannot mint the exemption mid-run (PMR-N0D5 journal-first provenance; PMR-AYMZ adds the confirmed-route leg). A plan.route-confirmed row journaled without ok=true (or stale, before the latest run-start) does not count: the in-run recovery (PMR-4ANM) is re-journaling it via flow_submit with step="plan.route-confirmed", output.phase="plan", ok=true in this run; otherwise Recovery: the human re-runs /flow ${params.ref} — the fresh run-start snapshots the now-present oneshot label and the exemption fires in the new epoch. Do NOT run /flow answer ${params.ref} approve: an oneshot has no plan file, so the approve receipt cannot bind. PMR-M4D5: both legs additionally require the journaled plan feature set's oneshotRouting=on — when it is off (or the journal has no readable run-start feature snapshot) neither leg fires regardless of the label or the route journal.`,
           )
         }
         const answer = await readGateAnswer(params.ref, 'spec')

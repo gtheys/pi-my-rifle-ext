@@ -349,8 +349,12 @@ test('yolo: the prompt input carries the yolo bit (PMR yolo plan 2.1)', async ()
 // oneshot plan-gate exemption (with the live oneshot label), still
 // advisory-only versus the human confirmation and the completion label.
 // PMR-4ANM — step 3 names ok=true imperatively (a row without it does
-// not count).
+// not count). PMR-M4D5 2.2 — deliberate contract update: the composed
+// prompt inserts the active-feature summary line after the header (the
+// ONLY delta vs the pre-migration golden text; full equivalence pins live
+// in test/plan-prompt.test.ts).
 const NON_YOLO_PERSONAL_PLAN_PROMPT = `Plan phase (PIV flow). Mode: personal. Ref: TP-1.
+Features(plan): jiraRefs=off avenDirectRead=on epicCreation=on oneshotRouting=on specPath=feature-plan
 Run every raw \`aven\` command from the main checkout (for example, \`cd <main checkout> && aven ...\`); keep implementation in the flow worktree.
 Personal aven flow. Steps:
 

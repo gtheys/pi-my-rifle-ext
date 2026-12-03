@@ -9,7 +9,7 @@
 // Imports are session-side by design (the daemon never reaches this module):
 // implement/retry.ts and the prompt builders are session-side machinery.
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
-import type { LoopRunStatus } from '../run-state.ts'
+import { type LoopRunStatus, readRunFeatures } from '../run-state.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
 import {
   checkCloseout,
@@ -431,9 +431,22 @@ export class FlowSettleEngine {
       )
       return
     }
+    // AIDEV-NOTE: PMR-M4D5 2.2 — flow-driven plan prompts read the JOURNALED
+    // feature snapshot (readRunFeatures at plan-phase start), never live
+    // config: promptInput.features was resolved at /flow start (and a
+    // resume rebuilds it from possibly-edited config), so the plan prompt
+    // composition is pinned to the frozen set like the gates. Null read
+    // (no journal — impossible for a live loop, fail-safe) keeps the
+    // injected input value, which is the same set for the current epoch.
+    let features = this.runState.promptInput.features
+    if (phase === 'plan') {
+      const journaled = await readRunFeatures(this.runState.ref)
+      if (journaled !== null) features = journaled
+    }
     const result = await buildPhasePrompt(phase, {
       ...this.runState.promptInput,
       labels,
+      features,
       ...(phase === 'implement'
         ? {
             epicHasOpenChildren: await this.deps.epicHasOpenChildren(

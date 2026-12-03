@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
 import { createFlowLoop, type FlowLoopDeps } from '../flow/loop.ts'
 import { setActiveFlowRef, setFlowWorktree } from '../flow/worktree-context.ts'
-import type { FlowRunEvent } from '../run-state.ts'
+import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
+import { type FlowRunEvent, recordRunEvent } from '../run-state.ts'
 
 interface Harness {
   deps: FlowLoopDeps
@@ -161,6 +165,58 @@ test('start: work-mode yolo is refused loudly and never starts', async () => {
   assert.equal(h.notifications.length, 1)
   assert.match(h.notifications[0].message, /personal-mode only/)
   assert.equal(h.notifications[0].level, 'warning')
+})
+
+test('start: the plan prompt composes from the JOURNALED feature set (PMR-M4D5 2.2)', async () => {
+  // The loop injects phase prompts for a live run: the plan prompt must read
+  // the journaled run-start snapshot, NOT the input's freshly-resolved set —
+  // a mid-flow config edit (or a resume rebuild) must never flip the
+  // composition. Seed a journal whose features turn epicCreation off, then
+  // start with promptInput features left ABSENT (the fresh-resolution
+  // shape): the sent prompt must follow the journal.
+  const agentDir = mkdtempSync(path.join(tmpdir(), 'pi-flow-loop-feat-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  try {
+    const journaled: PlanFeatureSet = {
+      ...BUILTIN_MODES.personal.features.plan,
+      epicCreation: false,
+    }
+    await recordRunEvent(agentDir, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'TP-1',
+      mode: 'personal',
+      features: { plan: journaled },
+    })
+    const h = makeHarness([])
+    const loop = createFlowLoop(h.deps)
+    await loop.start({
+      ref: 'TP-1',
+      phase: 'plan',
+      // the INJECTED set is the plain default (epicCreation on) — the
+      // sent prompt must follow the JOURNAL, not the input
+      promptInput: {
+        ...PROMPT_INPUT,
+        features: { ...BUILTIN_MODES.personal.features.plan },
+      },
+    })
+    assert.equal(h.sent.length, 1)
+    // the journaled set's composition: no skill invocation, artifact prose
+    assert.ok(!h.sent[0].includes('feature-plan-aven'))
+    assert.match(h.sent[0], /no aven epic or\s+phase\/subtask/)
+    // and the header summary names the journaled set
+    assert.match(
+      h.sent[0],
+      /^Features\(plan\): jiraRefs=off avenDirectRead=on epicCreation=off oneshotRouting=on specPath=feature-plan$/m,
+    )
+  } finally {
+    if (previousAgentDir === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR
+    } else {
+      process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    }
+  }
 })
 
 test('start: personal-mode yolo still starts', async () => {

@@ -32,6 +32,7 @@ import {
   wakeOnGateAnswer,
 } from '../flow/answer-wake.ts'
 import { setAvenSessionCwd } from '../index.ts'
+import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
 import {
   createReceiptJournal,
   type FlowRunEvent,
@@ -191,6 +192,13 @@ async function withFreshEnv(fn: () => Promise<void>): Promise<void> {
 const T0 = '2026-12-01T00:00:00.000Z'
 const T1 = '2026-12-01T00:01:00.000Z'
 const T2 = '2026-12-01T00:02:00.000Z'
+
+// AIDEV-NOTE: PMR-M4D5 2.2 — the journaled-feature gate tests seed run-start
+// events with an explicit features snapshot; this is the off-routing set
+// (work defaults: oneshotRouting=false).
+const WORK_PLAN_FEATURES: PlanFeatureSet = {
+  ...BUILTIN_MODES.work.features.plan,
+}
 const T3 = '2026-12-01T00:03:00.000Z'
 const T4 = '2026-12-01T00:04:00.000Z'
 
@@ -1001,15 +1009,49 @@ test('spec_approve: run-start oneshot snapshot exempts even after the label is r
   })
 })
 
-test('spec_approve: truly standalone calls (no journal) keep the live-label oneshot fallback', async () => {
+// AIDEV-NOTE: PMR-M4D5 2.2 — deliberate contract update: the pre-M4D5
+// standalone live-label fallback is retired. With no journal there is no
+// journaled feature snapshot, readRunFeatures answers null, and the
+// journaled-feature bound (oneshotRouting must be on) refuses the leg
+// fail-closed — the live oneshot label alone no longer exempts.
+test('spec_approve: truly standalone calls (no journal) keep the receipt gate (journaled-feature bound, PMR-M4D5)', async () => {
   resetFakeAven()
   writeFileSync(LABEL_STATE, 'oneshot\n')
   writeFileSync(ANSWER_FILE, '')
   const execute = specApproveExecute()
   await withFreshEnv(async () => {
     const result = await execute('n11', { ref: 'PMR-FALONE' })
-    assert.equal(result.isError, undefined)
-    assert.ok(lastAvenArgs().includes('edit'))
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /\/flow answer PMR-FALONE approve/)
+    assert.ok(!lastAvenArgs().includes('edit'))
+  })
+})
+
+// AIDEV-NOTE: PMR-M4D5 2.2 — the journaled FEATURE bound on both tools'
+// oneshot legs: a run-start WITH a features object whose oneshotRouting is
+// off refuses the legs even with a oneshot snapshot (journal-first state)
+// and the live label. The old-shape journal above (absent features key)
+// resolves to the journaled mode's built-in defaults instead.
+test('spec_approve: journaled oneshotRouting=off refuses the snapshot leg (PMR-M4D5)', async () => {
+  resetFakeAven()
+  seedJournal('PMR-FM4D5', [
+    {
+      kind: 'run-start',
+      at: T0,
+      ref: 'PMR-FM4D5',
+      mode: 'work',
+      oneshot: true,
+      features: { plan: { ...WORK_PLAN_FEATURES } },
+    },
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const execute = specApproveExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('n14', { ref: 'PMR-FM4D5' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /\/flow answer PMR-FM4D5 approve/)
+    assert.ok(!lastAvenArgs().includes('edit'))
   })
 })
 
@@ -1212,6 +1254,38 @@ test('flow_phase_complete plan: ok=false route-confirmed does not mint', async (
       result.content[0].text,
       /the oneshot route is not exempt on PMR-FPC10/,
     )
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+  })
+})
+
+test('flow_phase_complete plan: journaled oneshotRouting=off refuses both legs (PMR-M4D5)', async () => {
+  resetFakeAven()
+  // A run-start WITH a features object whose oneshotRouting is off plus a
+  // CURRENT ok=true route confirmation and the live oneshot label: the
+  // journaled-feature bound refuses both legs regardless of the evidence.
+  seedJournal('PMR-FPC11', [
+    {
+      kind: 'run-start',
+      at: T0,
+      ref: 'PMR-FPC11',
+      mode: 'work',
+      oneshot: true,
+      features: { plan: { ...WORK_PLAN_FEATURES } },
+    },
+    routeConfirmed(T1, 'PMR-FPC11', true),
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const execute = phaseCompleteExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('p11', { ref: 'PMR-FPC11', phase: 'plan' })
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content[0].text,
+      /the oneshot route is not exempt on PMR-FPC11/,
+    )
+    // the refusal names the journaled-feature bound
+    assert.match(result.content[0].text, /oneshotRouting=on/)
     assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
   })
 })

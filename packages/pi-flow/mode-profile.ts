@@ -5,6 +5,11 @@
 // prose. PMR-V31Z 1.1 removed the `landingRoute` row: landing is no longer
 // mode-keyed data (flow_land's route param is optional with default 'pr';
 // the param itself is deleted with the merge-main leg in phase 4).
+// PMR-M4D5 2.2 — the `acceptsJiraRefs` and `artifactRootEnv` rows are
+// REMOVED: they migrated to the config-driven mode registry
+// (mode-registry.ts — features.plan.jiraRefs and modes.<mode>.artifactRoot
+// respectively). baseResolution / branchRule / phases stay here until the
+// implement/validate feature migration (follow-up ticket).
 import type { Phase } from './flow/orchestrate.ts'
 import type { WorkMode } from './work-mode.ts'
 
@@ -22,11 +27,6 @@ export interface ModeProfile {
    *  personal used to re-anchor to merge-base(HEAD, <local branch>) at
    *  gate time). */
   baseResolution: 'recorded-sha' | 'recorded-sha-integrity'
-  /** Env var naming the external notes/artifact root for this mode. */
-  artifactRootEnv: 'LLM_NOTES_ROOT' | 'PERSONAL_FEATURES'
-  /** Whether Jira IDs are valid flow/research refs (work repos sync Jira;
-   *  personal repos are aven-only — PMR-PCVK ambiguity rule). */
-  acceptsJiraRefs: boolean
   /** Branch derivation rule for the implement phase. Work mode derives via
    *  jira_create_branch; personal mode's worktree-tool branch carries the
    *  active flow ref — `<type>/<REF>-<slug>`, bare `<type>/<slug>` outside a
@@ -41,15 +41,11 @@ export interface ModeProfile {
 export const MODE_PROFILE: Record<WorkMode, ModeProfile> = {
   work: {
     baseResolution: 'recorded-sha',
-    artifactRootEnv: 'LLM_NOTES_ROOT',
-    acceptsJiraRefs: true,
     branchRule: 'jira_create_branch',
     phases: ['plan', 'implement', 'validate', 'feedback'],
   },
   personal: {
     baseResolution: 'recorded-sha-integrity',
-    artifactRootEnv: 'PERSONAL_FEATURES',
-    acceptsJiraRefs: false,
     branchRule: 'ref-prefixed-slug',
     phases: ['plan', 'implement', 'validate', 'feedback'],
   },
