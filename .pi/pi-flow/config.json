@@ -1,1 +1,1 @@
-{"defaultMode": "personal", "landTestCommand": ["bun", "run", "test"]}
+{"workRoots": ["/home/geert/Code/salaryhero"], "defaultMode": "personal", "landTestCommand": ["bun", "run", "test"]}
