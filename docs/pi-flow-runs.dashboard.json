@@ -1290,6 +1290,11 @@
                                 "index": 3,
                                 "text": "deviation gate rerun"
                               },
+                              "eval_budget_exhausted": {
+                                "color": "red",
+                                "index": 8,
+                                "text": "eval budget exhausted"
+                              },
                               "label_miss": {
                                 "color": "orange",
                                 "index": 2,
@@ -1865,6 +1870,11 @@
                                 "color": "red",
                                 "index": 2,
                                 "text": "escalation"
+                              },
+                              "eval_budget_exhausted": {
+                                "color": "red",
+                                "index": 13,
+                                "text": "eval budget"
                               },
                               "human_ask_pending": {
                                 "color": "light-blue",

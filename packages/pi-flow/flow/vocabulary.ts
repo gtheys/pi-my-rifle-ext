@@ -60,7 +60,10 @@ export type FlowState =
  * journal unreadable, or the probe dep absent — so the run halts
  * fail-closed instead of advancing past feedback; every mode verifies the
  * same PR-effect leg now, the ancestry leg the VE27 text described is
- * superseded).
+ * superseded); `eval_budget_exhausted` was added by PMR-XAS2 (the
+ * rubric-graded flow_eval gate exhausted its round budget during validate,
+ * so the settle halts fail-closed instead of advancing past an unscored
+ * gate).
  */
 export type FlowReason =
   | 'spec_approval_pending'
@@ -68,6 +71,7 @@ export type FlowReason =
   | 'escalation'
   | 'retry_budget_exhausted'
   | 'blocker_budget_exhausted'
+  | 'eval_budget_exhausted'
   | 'label_miss'
   | 'label_reset_failed'
   | 'deviation_gate_rerun'
@@ -98,6 +102,7 @@ export const FLOW_REASONS: readonly FlowReason[] = [
   'escalation',
   'retry_budget_exhausted',
   'blocker_budget_exhausted',
+  'eval_budget_exhausted',
   'label_miss',
   'label_reset_failed',
   'deviation_gate_rerun',
@@ -132,6 +137,14 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   escalation: 'human',
   retry_budget_exhausted: 'machine',
   blocker_budget_exhausted: 'machine',
+  // AIDEV-NOTE: PMR-XAS2 — machine wait: the rubric-graded flow_eval gate
+  // exhausted its round budget during validate (every round scored below).
+  // Nothing interactive to answer; recovery is fixing the failed dimensions
+  // or rerunning /flow <ref>, mirroring blocker_budget_exhausted.
+  // EXPECTED_ACTION and SELF_CLOSING_HUMAN_WAITS deliberately gain no member:
+  // a machine reason never lands on the Waiting-on-me board and never owns an
+  // external running close.
+  eval_budget_exhausted: 'machine',
   label_miss: 'machine',
   // AIDEV-NOTE: PMR-B033 — machine wait: the blocker route-back could not
   // reset the stale implement completion label (removal dep absent, returned
