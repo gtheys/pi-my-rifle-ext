@@ -7,8 +7,18 @@
 // test themselves — the agent locates the artifacts, composes instructions via
 // validate/personal.ts, asks pass/fail via ask_user_question, then records and
 // routes per routePersonalOutcome. Personal mode is never treated as work mode.
+// AIDEV-NOTE: PMR-E3HC 3.1 — the validate-phase feature set drives the
+// composition: evidenceComment selects the Jira evidence-comment ladder step
+// vs the personal prohibition prose; landingRoute selects the landing route
+// vs the no-landing shape that ends validate at the deviation gate. The
+// humanGate/deviationGate data rows still select by mode here until
+// subtasks 3.2/3.3 migrate them, and basePin stays on MODE_PROFILE until
+// 3.3. ocrScout composes nothing in this file — it is a runtime flag
+// (review/review.ts skipOcrScout). The yolo variant below stays
+// yolo-bit-driven (never-flag list) and keeps the personal-default shape.
 
 import { MODE_PROFILE } from '../mode-profile.ts'
+import { BUILTIN_MODES, type ValidateFeatureSet } from '../mode-registry.ts'
 import { DEFAULT_POLL_CONFIG } from './gate.ts'
 import { REVIEW_CONTRACT_PROMPT } from './review-gate.ts'
 
@@ -84,26 +94,28 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
 // route. The contract wording lives in review-gate.ts; review/verdict.ts
 // emits the verdict section natively from those shared constants
 // (PMR-5PCB), and this prompt restates it for artifacts written by hand.
-// AIDEV-NOTE: PMR-C6AK (rewritten by PMR-V31Z 1.2) — the personal branch
-// USED to carry a step-9 human code-review gate (code_review/tuicr ->
-// flow_land merge-main -> local ff-only merge). That gate is DELETED: the
-// personal validate prompt now ends at the deviation gate, whose D5 pass
-// routes call flow_phase_complete(validate) and let the loop advance to the
-// feedback phase — feedback owns the PR delivery. Ordering:
-// human test gate -> review blockers -> deviation gate -> flow_phase_complete.
+// AIDEV-NOTE: PMR-C6AK (rewritten by PMR-V31Z 1.2) — the no-landing branch
+// USED to be the personal branch and carried a step-9 human code-review gate
+// (code_review/tuicr -> flow_land merge-main -> local ff-only merge). That
+// gate is DELETED: the landingRoute=false validate prompt ends at the
+// deviation gate, whose D5 pass routes call flow_phase_complete(validate)
+// and let the loop advance to the feedback phase — feedback owns the PR
+// delivery. Ordering: human test gate -> review blockers -> deviation gate
+// -> flow_phase_complete.
 // AIDEV-NOTE: PMR-S7FQ — two EVIDENCE-ONLY registry names cover the validate
 // boundaries the prompts already ask an agent to journal but that had no name,
 // so every honest flow_submit there drew the registry advisory (flow_submit
 // hints only when the phase registry is non-empty: flow/step-output.ts:301-308):
 //   validate.review-tool = the review tool's blockers_count verdict (step 7/8
-//     below, BOTH modes and the yolo copy) — distinct from
+//     below, BOTH branches and the yolo copy) — distinct from
 //     validate.code-review/H1 (RETIRED by PMR-V31Z: the human code_review
 //     gate is gone; the ad-hoc code_review tool still emits its own ask
 //     step events under that registry name — PMR-V31Z 7.2);
 //   validate.land = the flow_land authorization plus the landing command
-//     (work step 9 push/PR; personal mode journals its PR delivery in the
-//     feedback phase via flow_submit phase=feedback prUrl instead —
-//     PMR-V31Z — so it never emits validate.land).
+//     (landingRoute=true step 9 push/PR; the landingRoute=false shape — the
+//     personal default — journals its PR delivery in the feedback phase via
+//     flow_submit phase=feedback prUrl instead — PMR-V31Z — so it never
+//     emits validate.land).
 // Like validate.spec-diff / validate.aven-notes they have NO machine-emitted
 // step-start/step-stop pair: the flow_submit step-output row is the whole
 // record, so they add no boundary and no Prometheus step window. Rename in
@@ -111,16 +123,33 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
 // `gate-evidence` (the work-mode validate gate) stays FREE-FORM on purpose: it
 // is the unregistered example test/flow-submit-registry.test.ts pins the
 // advisory on, so registering it would break that protected contract.
+// AIDEV-NOTE: PMR-E3HC 3.1 — the branch split below is the landingRoute
+// validate flag, not the mode key: false composes the NO-LANDING shape for
+// ANY mode (the gate stops at the review verdict + fail route and hands off
+// to the deviation gate — "personal ends validate at the deviation gate"),
+// true composes the landing route (flow_phase_complete -> flow_land ->
+// landing command -> validate.land journal) with the push/PR command prose.
+// Under default config every mode keeps today's bytes: work (true) gets the
+// landing route, personal (false) the no-landing shape. Two pieces still
+// ride the `mode` argument until their rows migrate: buildBasePinStep(mode)
+// (basePin, subtask 3.3) and the step-7 target-BASE_SHA clause (it exists
+// because the personal base pin is the recorded flowbase sha — PMR-DQ7Z and
+// PMR-5NZB — so it moves with basePin too). Known dangling reference: a
+// work run with landingRoute=false loses review-gate step 9, but its
+// deviation gate's D5 commentary still names "review-gate step 9" (flow_land)
+// — resolved when subtask 3.2 migrates the deviationGate row and its
+// routing commentary.
 function buildReviewGateSection(
   mode: 'work' | 'personal',
   ref: string,
+  landingRoute: boolean,
 ): string {
-  // AIDEV-NOTE: PMR-V31Z 1.1/1.2 — prompts are route-free: the work step 9
+  // AIDEV-NOTE: PMR-V31Z 1.1/1.2 — prompts are route-free: the landing step
   // below calls flow_land without a route (the tool param is optional,
   // default 'pr'; the param itself dies in phase 4). 1.2 deleted the
-  // personal code-review gate: the personal branch below stops at the
+  // personal code-review gate: the landingRoute=false branch stops at the
   // review tool + blockers and names flow_land nowhere.
-  if (mode === 'personal') {
+  if (!landingRoute) {
     return `
 Review gate — run ONLY after validation has fully passed:
 
@@ -149,11 +178,16 @@ ${buildDeltaReviewStep(ref)}
    it never replaces the gates or the phase-completion label).`
   }
   let landing: string
-  if (mode === 'work') {
+  if (landingRoute) {
     landing = `push the branch and create a PR via
    the gh CLI, then post a Jira comment on
    ${ref} linking the PR URL.`
   } else {
+    // AIDEV-NOTE: unreachable while the landingRoute=false early return
+    // above holds — kept because the FLAG (not the mode) owns the landing
+    // command selection: a future composition that renders landing prose
+    // with landingRoute=false gets the local-merge command bytes (the
+    // pre-PMR-V31Z personal landing shape, preserved verbatim).
     landing = `merge the branch into main LOCALLY —
    git -C <main repo> merge --ff-only <branch> (main repo = first entry of
    \`git worktree list\`). Run the pinned command ALONE, nothing appended —
@@ -314,6 +348,62 @@ export interface ValidatePromptInput {
   // AIDEV-NOTE: /flow --yolo run: gates are skipped and the agent acts
   // autonomously. Personal-only — the work-mode prompt ignores this bit.
   yolo?: boolean
+  /** PMR-E3HC 3.1 — the mode's resolved validate feature set. Flow-driven
+   *  prompts pass the JOURNALED validate slice (featuresOf in
+   *  flow/phase-prompts.ts; the loop overrides every phase from the run
+   *  journal); standalone /validate passes the LIVE registry resolution
+   *  (commandPhaseInput). Absent = the built-in defaults for the mode (the
+   *  same absent-key fallback featuresOf/readRunPhaseFeatures apply), so
+   *  direct builder calls keep the pre-migration behavior. evidenceComment
+   *  and landingRoute drive the composition below; ocrScout is consumed at
+   *  runtime (review/review.ts); humanGate/deviationGate/basePin still
+   *  select by mode until subtasks 3.2/3.3 migrate them. */
+  features?: ValidateFeatureSet
+}
+
+// AIDEV-NOTE: PMR-E3HC 3.1 — the evidenceComment boolean selects the Jira
+// evidence-comment ladder step (true — the work prose) or the personal
+// prohibition prose (false), regardless of the mode. The free-form
+// gate-evidence advisory stays composed in BOTH variants (it journals gate
+// evidence that exists whenever the ladder runs); only its "step 6" clause
+// follows the step it must never replace.
+function buildEvidenceCommentStep(
+  ref: string,
+  evidenceComment: boolean,
+): string {
+  if (evidenceComment) {
+    return `6. Jira evidence comment: via acli, post a comment on ${ref} describing
+   HOW the change was validated — what was deployed, which tests ran, and the
+   evidence from steps 1-5.
+   Advisory: report gate evidence via the flow_submit tool after the gate
+   steps complete — free-form step label (e.g. step="gate-evidence"),
+   output.phase="validate", and validate-legal facts only: prUrl/prNumber/
+   gateTargetIds (command is an implement-phase fact and would be refused).
+   It journals evidence only and never replaces step 6 or the
+   phase-completion label.`
+  }
+  return `Personal-mode validation: there is no cluster — the human is the test
+environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
+Advisory: report gate evidence via the flow_submit tool after the gate
+steps complete — free-form step label (e.g. step="gate-evidence"),
+output.phase="validate", and validate-legal facts only: prUrl/prNumber/
+gateTargetIds (command is an implement-phase fact and would be refused).
+It journals evidence only and never replaces the phase-completion label.`
+}
+
+// AIDEV-NOTE: PMR-E3HC 3.1 — the work body's tracking paragraph follows
+// evidenceComment: with the Jira step composed the phase passes ONLY after
+// the comment lands; without it, after the manual tests (step 5) — and the
+// tracked step list drops jira-comment accordingly.
+function buildCompletionRule(evidenceComment: boolean): string {
+  if (evidenceComment) {
+    return `Completion rule: the phase passes ONLY after the Jira comment from step 6 has
+landed. Track progress against the ordered gate steps
+(minikube, connectivity, queues, deploy, manual-tests, jira-comment).`
+  }
+  return `Completion rule: the phase passes ONLY after the manual tests from step 5
+have passed. Track progress against the ordered gate steps
+(minikube, connectivity, queues, deploy, manual-tests).`
 }
 
 // AIDEV-NOTE: yolo 4.2 (wording swept by PMR-V31Z 1.2) — yolo variant of the
@@ -434,6 +524,14 @@ D5. Route on the returned deviations_count:
 }
 
 export function buildValidatePrompt(input: ValidatePromptInput): string {
+  // AIDEV-NOTE: PMR-E3HC 3.1 — featuresOf-style absent-key fallback (same
+  // contract as ImplementPromptInput.features): an absent slice resolves to
+  // the built-in defaults for the mode, so direct builder calls keep the
+  // pre-migration behavior; flow-driven calls pass the journaled slice.
+  let features = input.features
+  if (features === undefined) {
+    features = BUILTIN_MODES[input.mode].features.validate
+  }
   const header = `Validate phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
   if (input.mode === 'personal') {
     if (input.yolo === true) {
@@ -450,6 +548,14 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
       isOneshot = true
     } else {
       isOneshot = false
+    }
+    // AIDEV-NOTE: PMR-E3HC 3.1 — evidenceComment=true composes the Jira
+    // evidence step after the human-test ladder regardless of the mode
+    // (the flag selects the prose, not the mode); the personal default
+    // (false) renders nothing here, so the default bytes are unchanged.
+    let evidenceBlock = ''
+    if (features.evidenceComment) {
+      evidenceBlock = `\n${buildEvidenceCommentStep(input.ref, true)}\n`
     }
     return `${header}
 Personal-mode validation: there is no cluster — the human is the test
@@ -477,7 +583,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
 5. On "fail": ask the human for a short failure description, record it as an
    aven note on ${input.ref} (append "reviewed-at: <git rev-parse HEAD>") and
    STOP — the flow loop re-runs implement automatically.
-${buildReviewGateSection('personal', input.ref)}
+${evidenceBlock}${buildReviewGateSection('personal', input.ref, features.landingRoute)}
 ${buildDeviationGateSection('personal', input.ref, isOneshot)}`
   }
   const scripts = input.scriptsDir
@@ -497,24 +603,14 @@ or reorder any of them. Every step must succeed before the next one starts.
 5. Manual tests: read the plan's validation notes for the manual checks.
    Collect each check's result from the human via ask_user_question
    (pass/fail + evidence). A single fail fails the gate.
-6. Jira evidence comment: via acli, post a comment on ${input.ref} describing
-   HOW the change was validated — what was deployed, which tests ran, and the
-   evidence from steps 1-5.
-   Advisory: report gate evidence via the flow_submit tool after the gate
-   steps complete — free-form step label (e.g. step="gate-evidence"),
-   output.phase="validate", and validate-legal facts only: prUrl/prNumber/
-   gateTargetIds (command is an implement-phase fact and would be refused).
-   It journals evidence only and never replaces step 6 or the
-   phase-completion label.
+${buildEvidenceCommentStep(input.ref, features.evidenceComment)}
 
-Completion rule: the phase passes ONLY after the Jira comment from step 6 has
-landed. Track progress against the ordered gate steps
-(minikube, connectivity, queues, deploy, manual-tests, jira-comment).
+${buildCompletionRule(features.evidenceComment)}
 
 On ANY step failure: STOP. Write the failing step's name and its full failing
 output as an aven note on ${input.ref}, and report the failure to the human.
 Never continue past a failed step, never mark the phase validated.
-${buildReviewGateSection('work', input.ref)}
+${buildReviewGateSection('work', input.ref, features.landingRoute)}
 ${buildDeviationGateSection('work', input.ref, false)}`
 }
 

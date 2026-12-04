@@ -62,6 +62,7 @@ import {
 import { resolveMode } from '../config.ts'
 import { getActiveFlowRef, getFlowWorktree } from '../flow/worktree-context.ts'
 import { MODE_PROFILE } from '../mode-profile.ts'
+import { readRunPhaseFeatures } from '../run-state.ts'
 import {
   createDaemonAliveProbe,
   createEventWriter,
@@ -108,17 +109,34 @@ import { REVIEW_VERDICT_INSTRUCTIONS } from './verdict.ts'
 let reviewOriginId: string | undefined
 let endReviewInProgress = false
 
-// AIDEV-NOTE: PMR-C6AK — pure gate for the ocr scout skip in
-// spawnReviewJobs. During an active personal-mode flow the GitHub PR is
-// the review surface (PMR-V31Z), so the scout would only add noise; the
-// user kept this skip after the code_review human gate was removed
-// (PMR-V31Z 7.2). A work-mode flow and a manual /review (no active flow)
-// keep ocr.
+// AIDEV-NOTE: PMR-C6AK, re-keyed by PMR-E3HC 3.1 — pure gate for the ocr
+// scout skip in spawnReviewJobs. In-flow the JOURNALED validate feature set
+// decides (the call site reads readRunPhaseFeatures): ocrScout=false skips
+// the scout, ocrScout=true runs it — regardless of the mode. The personal
+// default (false) kept its rationale: during a personal-mode flow the
+// GitHub PR is the review surface (PMR-V31Z), so the scout would only add
+// noise; the user kept this skip after the code_review human gate was
+// removed (PMR-V31Z 7.2); the work default (true) keeps the scout.
+// Fail-closed fallback: a null journaled flag (no journal, corrupt record
+// or validate slice) keeps today's MODE-keyed behavior — that mode literal
+// is the ONLY one this migration keeps, because a review has no injected
+// feature record: when the journal cannot answer, the only honest fallback
+// is the pre-E3HC gate. A standalone /review (no active flow) never skips,
+// and the ocrDelegate picker preset + its pin/dispatch plumbing
+// (ReviewTarget ocrDelegate, buildReviewGatePin) stay flag-free — user
+// choice, not run state.
 export function skipOcrScout(
   activeFlowRef: string | null,
   mode: 'work' | 'personal',
+  ocrScout?: boolean | null,
 ): boolean {
-  return activeFlowRef !== null && mode === 'personal'
+  if (activeFlowRef === null) {
+    return false
+  }
+  if (typeof ocrScout === 'boolean') {
+    return !ocrScout
+  }
+  return mode === 'personal'
 }
 
 // AIDEV-NOTE: PMR-P1ZA — single precondition for every review spawn path
@@ -2176,13 +2194,22 @@ ${result.summary}`
     // ocrDelegate is excluded — the reviewer itself applies the ocr rules.
     // custom is excluded — no diff equivalent.
     let ocrSpawned = false
-    // AIDEV-NOTE: PMR-C6AK — skip the scout during a personal-mode flow:
-    // the code_review human gate is the second opinion there. Manual /review
-    // without an active flow, and work-mode flows, keep ocr.
+    // AIDEV-NOTE: PMR-C6AK, re-keyed by PMR-E3HC 3.1 — in-flow the scout
+    // skip reads the JOURNALED validate ocrScout flag (readRunPhaseFeatures,
+    // the readRunFeatures pattern of tools/phase-complete.ts): false skips,
+    // true runs. A fail-closed journal read (no journal, corrupt record or
+    // validate slice — the null flag into skipOcrScout) falls back to the
+    // mode-keyed gate, so resolveMode stays on the path exactly as before
+    // PMR-E3HC (same lazy-resolution semantics as PMR-1W7N's review-base
+    // thunk: the mode only decides when the journal cannot). One hoisted
+    // getActiveFlowRef() read feeds both the gate and the flag lookup.
     let skipScout = false
-    if (getActiveFlowRef() !== null) {
+    const activeFlowRef = getActiveFlowRef()
+    if (activeFlowRef !== null) {
       const mode = await resolveMode(pi, ctx.cwd)
-      skipScout = skipOcrScout(getActiveFlowRef(), mode)
+      const runFeatures = await readRunPhaseFeatures(activeFlowRef)
+      const journaledOcrScout = runFeatures?.validate?.ocrScout ?? null
+      skipScout = skipOcrScout(activeFlowRef, mode, journaledOcrScout)
     }
     if (!skipScout && (await commandExists(pi, 'ocr'))) {
       let scope: string | null = null
