@@ -232,6 +232,7 @@ import type { LokiSettings } from './telemetry/loki.ts'
 import { registerCodeReviewTool } from './tools/code-review.ts'
 import { buildCodeReviewGatePrompt } from './tools/code-review-parse.ts'
 import { registerDeviationReviewTool } from './tools/deviation.ts'
+import { createEvalLedger, registerFlowEvalTool } from './tools/flow-eval.ts'
 import { registerFlowSubmitTool } from './tools/flow-submit.ts'
 import {
   createLandingState,
@@ -1684,6 +1685,20 @@ export default function (
         await writer.record(event)
       },
     },
+  )
+  // AIDEV-NOTE: PMR-XAS2 — the flow_eval budget is durable like the
+  // attempt-record ledger: eval-record snapshots ride the SAME mode-aware
+  // writer (journal-only while the daemon owns the projection; the fold
+  // consumers scan the raw journal). The tool itself emits NO v2
+  // state-changes (D2 — the validate settle owns every transition), so
+  // unlike registerRunAttemptTool there is no journalV2 seam here.
+  registerFlowEvalTool(
+    pi,
+    createEvalLedger(getAgentDir(), {
+      record: async (event) => {
+        await writer.record(event)
+      },
+    }),
   )
   // AIDEV-NOTE: PMR-CD46 — mode-aware writer so spec_approve receipt
   // writes route journal-only while the daemon owns the projection
