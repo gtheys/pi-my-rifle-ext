@@ -76,7 +76,7 @@ arbitrary.
 
 `/flow` runs the PIV lifecycle — plan → implement → validate → feedback —
 on an existing ticket. Both modes run all four phases
-(`MODE_PROFILE.phases`, `mode-profile.ts:41`); personal `feedback` delivers
+(`MODE_PROFILE.phases`, `mode-profile.ts:25`); personal `feedback` delivers
 the PR (PMR-V31Z)
 and then wraps up (PMR-81SX). Before the flow, the standalone `/brainstorm <topic>`
 command can turn a bare topic into a ticket: question loop (WAIT per

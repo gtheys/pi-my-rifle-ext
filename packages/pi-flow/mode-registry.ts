@@ -181,7 +181,8 @@ export type FeedbackFeatureSnapshot = FeedbackFeatureSet
 /**
  * AIDEV-NOTE: PMR-E3HC — runtime validators for the FULLY-RESOLVED
  * implement/validate/feedback snapshot shapes (journal events, seed reads —
- * consumed by subtask 1.3's journal freeze). Fail-closed mirrors of
+ * consumed by the journal freeze: run-state.ts snapshot validators + the
+ * per-phase readers). Fail-closed mirrors of
  * isPlanFeatureSnapshot: an unknown feature key, a missing key, a
  * non-boolean flag, or a bad enum value all make the snapshot invalid. This
  * validates the resolved form (every key present) — the SPARSE per-key
@@ -392,12 +393,11 @@ function builtinModeCopy(mode: ModeDefinition): ModeDefinition {
  * AIDEV-NOTE: PMR-E3HC — sparse per-phase feature blocks as accepted from
  * config (every key optional): the config-boundary form that
  * resolveModeRegistry merges per-key over BUILTIN_MODES. The config schema
- * (config.ts ModeFeaturesSchema) declares the implement/validate/feedback
- * blocks in the follow-up schema widening (subtask 1.2); until then
- * PiFlowConfig carries the plan block only, so the registry input type
- * (ModeRegistryConfig) derives everything from PiFlowConfig except the mode
- * blocks, which accept all four phases — the registry lands before the
- * schema, and the type stays structurally valid after 1.2. Structural
+ * (config.ts ModeFeaturesSchema) declares all four phase blocks — the
+ * registry input type (ModeRegistryConfig) derives everything from
+ * PiFlowConfig except the mode blocks, which accept this sparse per-phase
+ * form (the landed 1.2 schema widening kept the type structurally valid in
+ * both directions). Structural
  * assignability in BOTH directions (Partial<PiFlowConfig> ⇄
  * ModeRegistryConfig) keeps a roots/artifactRoot rename in config.ts a
  * typecheck error here.

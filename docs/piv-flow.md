@@ -54,7 +54,7 @@ Config: global JSON at `~/.pi/agent/pi-flow/config.json`
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is work mode. Alias for `modes.work.roots` |
-| `modes` | `object` (`work` / `personal` blocks) | built-in defaults | Per mode: `roots` (detection prefixes), `artifactRoot` (external root for this mode's flow documents — specs, plans, notes, brainstorm), `features.plan` (five plan-phase flags). Strict blocks: unknown mode/phase/feature keys are config errors. See [piv-flow-modes.md §2](piv-flow-modes.md) for the full flag table |
+| `modes` | `object` (`work` / `personal` blocks) | built-in defaults | Per mode: `roots` (detection prefixes), `artifactRoot` (external root for this mode's flow documents — specs, plans, notes, brainstorm), `features` (per-phase flags: `plan` five, `implement` one, `validate` six, `feedback` two). Strict blocks: unknown mode/phase/feature keys are config errors. See [piv-flow-modes.md §2](piv-flow-modes.md) for the full flag table |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no configured roots match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 
@@ -260,12 +260,14 @@ On pass the ticket carries the `review-passed` label.
 
 | Mode | Landing |
 | --- | --- |
-| work | In validate: push the branch, create the PR via the gh CLI, then post a Jira comment on the ref linking the PR URL. `flow_land` (route-free since PMR-V31Z) authorizes exactly one `git push` + one `gh pr create` after declaring both effects. |
-| personal | In feedback: `flow_land` as the final integrity gate (review-passed label + `blockers_count` cross-check + land suite), then the ONE authorized push and ONE `gh pr create` — body per `PERSONAL_PR_BODY_SPEC` (`feedback/prompt.ts:33`: TL;DR 2–3 lines, **What changed** / **Why** / **How to test**, bullets, bold key facts). `gh pr view` verifies the URL; `flow_submit` journals `prUrl` with `prMerged=false`. No Jira link step. The open PR is the end state — you merge it on GitHub. |
+| work | In validate: push the branch, create the PR via the gh CLI, then post a Jira comment on the ref linking the PR URL. `flow_land` (route-free since PMR-V31Z) authorizes exactly one `git push` + one `gh pr create` after declaring both effects. Which phase carries the landing step is the validate feature set's `landingRoute` flag (`buildReviewGateSection`, `validate/prompt.ts:156`), not a mode literal: the built-in work set keeps it in validate, the built-in personal set ends validate at the deviation gate. |
+| personal | In feedback: `flow_land` as the final integrity gate (review-passed label + `blockers_count` cross-check + land suite), then the ONE authorized push and one `gh pr create` — body per `PERSONAL_PR_BODY_SPEC` (`feedback/prompt.ts:42`: TL;DR 2–3 lines, **What changed** / **Why** / **How to test**, bullets, bold key facts). `gh pr view` verifies the URL; `flow_submit` journals `prUrl` with `prMerged=false`. No Jira link step. The open PR is the end state — you merge it on GitHub. |
 
 Landing happens only after the review gate reports `blockers_count: 0` and
-the deviation gate is clear — work mode lands right there in validate;
-personal mode lands nothing there and feedback delivers. The phase order
+the deviation gate is clear — with the built-in defaults work lands right
+there in validate, personal lands nothing there and feedback delivers
+(the validate `landingRoute` flag selects which, not the mode —
+`buildReviewGateSection`, `validate/prompt.ts:156`). The phase order
 is data, not prose (`MODE_PROFILE.phases`, `mode-profile.ts:25`); the diff
 base is the validate feature set's `basePin` row (journaled-or-live via
 `shared/base-pin.ts`, PMR-E3HC 3.3 — the mirrored `baseResolution`
