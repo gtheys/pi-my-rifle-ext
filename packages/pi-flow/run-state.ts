@@ -11,6 +11,12 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import type { AnswerChoice } from './aven/client.ts'
 import type { FlowReason, FlowState } from './flow/vocabulary.ts'
 import { FLOW_REASONS, FLOW_STATES } from './flow/vocabulary.ts'
+// AIDEV-NOTE: PMR-XAS2 — MAX_ATTEMPTS (3) is the flow_run_attempt budget
+// constant reused as the eval budget ceiling: latestEvalSince defensively
+// maps a 'below' eval-record carrying attempts >= MAX_ATTEMPTS to 'exhausted'
+// so a drifted tool can never leave the settle routing on the retry path.
+// implement/retry.ts is import-free, so this adds no cycle to the core module.
+import { MAX_ATTEMPTS } from './implement/retry.ts'
 import {
   BUILTIN_MODES,
   FEEDBACK_FEATURE_KEYS,
@@ -467,6 +473,31 @@ export type FlowRunEvent =
     }
   | {
       /**
+       * AIDEV-NOTE: PMR-XAS2 — durable eval ledger: post-transition snapshot
+       * of the flow_eval budget; last-wins per ref. outcome 'passed' resets
+       * attempts to 0 durably; 'below'/'escalate' carry the post-transition
+       * count ('escalate' = the 3rd below-threshold score, budget exhausted).
+       * JOURNAL-ONLY (isJournalOnlyEvent): consumers (the tool seed, the
+       * validate-settle eval gate) scan the raw journal via the pure folds
+       * latestEvalSince / evalAttemptsSinceRunStart; the projection never
+       * models it and old readers ignore the unknown kind (PMR-Z2K7).
+       * Provenance rides the record: baseSha/headSha/diffSha256 pin the exact
+       * bytes scored (gate-target discipline without a GateKind member).
+       */
+      kind: 'eval-record'
+      at: string
+      ref: string
+      tool: 'flow_eval'
+      outcome: 'passed' | 'below' | 'escalate'
+      attempts: number
+      score: number
+      threshold: number
+      baseSha: string
+      headSha: string
+      diffSha256: string
+    }
+  | {
+      /**
        * AIDEV-NOTE: PMR-VDVJ — effect declaration: journaled BEFORE a
        * side-effecting action may run (push / pr create / worktree create /
        * remove / workspace close). Carries the recovery recipe so undo
@@ -500,6 +531,9 @@ export type FlowRunEvent =
  * (PMR-V31Z 5.1) — no writer remains and the membership entry is gone, so
  * an old receipt line hits applyEvent's default (ignored) instead of being
  * modeled. Pinned by the legacy-journal parse test in test/run-state.test.ts.
+ * PMR-XAS2: 'eval-record' joins for the same reason — the flow_eval budget
+ * ledger is scanned from the raw journal by pure folds; the projection never
+ * models it.
  */
 type JournalOnlyKind =
   | 'main-session'
@@ -507,6 +541,7 @@ type JournalOnlyKind =
   | 'step-output'
   | 'step-start'
   | 'step-stop'
+  | 'eval-record'
 
 export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
   const kinds: JournalOnlyKind[] = [
@@ -515,6 +550,7 @@ export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
     'step-output',
     'step-start',
     'step-stop',
+    'eval-record',
   ]
   return kinds.some((k) => k === event.kind)
 }
@@ -1943,6 +1979,99 @@ export function specAnswerBindingRefusal(
     return `the plan changed after the approval was recorded for ${ref} (the journaled approval is bound to a different plan revision than the current plan file) — the answer is stale; re-run /flow answer ${ref} approve once the plan is final`
   }
   return null
+}
+
+// AIDEV-NOTE: PMR-XAS2 — eval-record folds over the raw journal (the event is
+// journal-only, so consumers scan readRunEvents output directly; the
+// projection never models the kind). Both folds share the PMR-N0D5 selection
+// discipline: events for other refs are ignored, records compare by timestamp
+// with `>=` so an equal-`at` tie breaks by file order (last write wins), and
+// the budget fold resets on every run-start (the D4 epoch rule).
+
+export type EvalGateOutcome =
+  | { kind: 'passed' }
+  | { kind: 'below'; attempts: number; score: number; threshold: number }
+  | { kind: 'exhausted'; attempts: number; score: number; threshold: number }
+
+/** The FlowRunEvent member carrying an eval-record (narrowed via Extract). */
+type EvalRecordEvent = Extract<FlowRunEvent, { kind: 'eval-record' }>
+
+/** Map a journal record to the settle outcome. 'escalate' is exhausted by
+ * definition; a 'below' record whose attempts already reached MAX_ATTEMPTS is
+ * defensively exhausted too, so a drifted tool can never keep the settle on
+ * the retry path. */
+function evalGateOutcomeOf(record: EvalRecordEvent): EvalGateOutcome {
+  if (record.outcome === 'passed') return { kind: 'passed' }
+  if (record.outcome === 'escalate' || record.attempts >= MAX_ATTEMPTS) {
+    return {
+      kind: 'exhausted',
+      attempts: record.attempts,
+      score: record.score,
+      threshold: record.threshold,
+    }
+  }
+  return {
+    kind: 'below',
+    attempts: record.attempts,
+    score: record.score,
+    threshold: record.threshold,
+  }
+}
+
+/** Latest eval-record for the ref at/after sinceIso (true-latest by
+ *  timestamp, PMR-5HTN '>=' discipline); null = none. Defensive: a 'below'
+ *  record with attempts >= MAX_ATTEMPTS maps to 'exhausted'. */
+export function latestEvalSince(
+  events: readonly FlowRunEvent[],
+  ref: string,
+  sinceIso: string,
+): EvalGateOutcome | null {
+  let latest: EvalRecordEvent | null = null
+  for (const event of events) {
+    if (event.kind !== 'eval-record') continue
+    if (event.ref !== ref) continue
+    if (!atOrAfter(event.at, sinceIso)) continue
+    if (latest === null || atOrAfter(event.at, latest.at)) latest = event
+  }
+  if (latest === null) return null
+  return evalGateOutcomeOf(latest)
+}
+
+/** Eval budget seed: latest eval-record for the ref at/after the latest
+ *  run-start (no run-start → 0); 'passed' → 0 (D4 epoch reset). */
+export function evalAttemptsSinceRunStart(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): number {
+  let runStartAt: string | null = null
+  let latest: EvalRecordEvent | null = null
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      runStartAt = event.at
+      latest = null
+      continue
+    }
+    if (event.kind !== 'eval-record') continue
+    if (runStartAt === null) continue
+    if (!atOrAfter(event.at, runStartAt)) continue
+    if (latest === null || atOrAfter(event.at, latest.at)) latest = event
+  }
+  if (latest === null) return 0
+  if (latest.outcome === 'passed') return 0
+  return latest.attempts
+}
+
+/** Async wrapper for the settle dep (production closure in index.ts).
+ *  Fail-soft like the other journal readers: a null journal is no record. */
+export async function readLatestEvalRecord(
+  agentDir: string,
+  ref: string,
+  sinceIso: string,
+): Promise<EvalGateOutcome | null> {
+  const events = await readRunEvents(agentDir, ref)
+  if (events === null) return null
+  return latestEvalSince(events, ref, sinceIso)
 }
 
 /**
