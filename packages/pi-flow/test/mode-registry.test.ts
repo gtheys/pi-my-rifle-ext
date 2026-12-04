@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { MODE_PROFILE } from '../mode-profile.ts'
 import {
   BUILTIN_MODES,
   DEFAULT_MODE,
+  FEEDBACK_FEATURE_KEYS,
+  type FeedbackFeatureSet,
+  IMPLEMENT_FEATURE_KEYS,
+  type ImplementFeatureSet,
+  isFeedbackFeatureSnapshot,
+  isImplementFeatureSnapshot,
+  isValidateFeatureSnapshot,
   PLAN_FEATURE_KEYS,
   type PlanFeatureSet,
   resolveModeRegistry,
+  VALIDATE_FEATURE_KEYS,
+  type ValidateFeatureSet,
 } from '../mode-registry.ts'
 import { MODE_KEYS, type ModeKey } from '../work-mode.ts'
 
@@ -211,4 +221,356 @@ test('resolveModeRegistry never mutates BUILTIN_MODES', () => {
 test('ModeKey stays pinned to the two-value union (ISC-A-1)', () => {
   const keys: readonly ModeKey[] = ['work', 'personal']
   assert.deepEqual([...keys], [...MODE_KEYS])
+})
+
+// --------------------------------------------------------------------------
+// AIDEV-NOTE: PMR-E3HC 1.1 — the implement/validate/feedback phase sets clone
+// the plan-phase coverage above (defaults pin, closed keys, absent modes
+// block, per-key merge, no-mutation, throw-naming-paths) plus fail-closed
+// pins for the three new snapshot validators. Plan-phase values and tests
+// stay untouched.
+// --------------------------------------------------------------------------
+
+const WORK_IMPLEMENT_DEFAULTS: ImplementFeatureSet = {
+  branchRule: true,
+}
+const PERSONAL_IMPLEMENT_DEFAULTS: ImplementFeatureSet = {
+  branchRule: false,
+}
+const WORK_VALIDATE_DEFAULTS: ValidateFeatureSet = {
+  evidenceComment: true,
+  ocrScout: true,
+  landingRoute: true,
+  humanGate: 'cluster',
+  deviationGate: 'jira-spec',
+  basePin: 'recorded-sha',
+}
+const PERSONAL_VALIDATE_DEFAULTS: ValidateFeatureSet = {
+  evidenceComment: false,
+  ocrScout: false,
+  landingRoute: false,
+  humanGate: 'human',
+  deviationGate: 'feature-plan',
+  basePin: 'recorded-sha-integrity',
+}
+const WORK_FEEDBACK_DEFAULTS: FeedbackFeatureSet = {
+  prGate: true,
+  prDelivery: false,
+}
+const PERSONAL_FEEDBACK_DEFAULTS: FeedbackFeatureSet = {
+  prGate: false,
+  prDelivery: true,
+}
+
+test('BUILTIN_MODES implement feature defaults match the contract table (PMR-E3HC)', () => {
+  assert.deepEqual(
+    BUILTIN_MODES.work.features.implement,
+    WORK_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(
+    BUILTIN_MODES.personal.features.implement,
+    PERSONAL_IMPLEMENT_DEFAULTS,
+  )
+})
+
+test('BUILTIN_MODES validate feature defaults match the contract table (PMR-E3HC)', () => {
+  assert.deepEqual(BUILTIN_MODES.work.features.validate, WORK_VALIDATE_DEFAULTS)
+  assert.deepEqual(
+    BUILTIN_MODES.personal.features.validate,
+    PERSONAL_VALIDATE_DEFAULTS,
+  )
+  // basePin mirrors MODE_PROFILE.baseResolution verbatim — a mode-profile
+  // row edit without the matching registry edit fails here (and vice versa).
+  assert.equal(
+    BUILTIN_MODES.work.features.validate.basePin,
+    MODE_PROFILE.work.baseResolution,
+  )
+  assert.equal(
+    BUILTIN_MODES.personal.features.validate.basePin,
+    MODE_PROFILE.personal.baseResolution,
+  )
+})
+
+test('BUILTIN_MODES feedback feature defaults match the contract table (PMR-E3HC)', () => {
+  assert.deepEqual(BUILTIN_MODES.work.features.feedback, WORK_FEEDBACK_DEFAULTS)
+  assert.deepEqual(
+    BUILTIN_MODES.personal.features.feedback,
+    PERSONAL_FEEDBACK_DEFAULTS,
+  )
+})
+
+test('IMPLEMENT_FEATURE_KEYS is the closed one-key registry, pinned', () => {
+  assert.deepEqual([...IMPLEMENT_FEATURE_KEYS], ['branchRule'])
+  // Every built-in mode must fully resolve every key — same rule as plan.
+  for (const key of MODE_KEYS) {
+    for (const feature of IMPLEMENT_FEATURE_KEYS) {
+      assert.notEqual(
+        BUILTIN_MODES[key].features.implement[feature],
+        undefined,
+        `BUILTIN_MODES.${key}.features.implement.${feature} must have a default`,
+      )
+    }
+  }
+})
+
+test('VALIDATE_FEATURE_KEYS is the closed six-key registry, pinned', () => {
+  assert.deepEqual(
+    [...VALIDATE_FEATURE_KEYS],
+    [
+      'evidenceComment',
+      'ocrScout',
+      'landingRoute',
+      'humanGate',
+      'deviationGate',
+      'basePin',
+    ],
+  )
+  for (const key of MODE_KEYS) {
+    for (const feature of VALIDATE_FEATURE_KEYS) {
+      assert.notEqual(
+        BUILTIN_MODES[key].features.validate[feature],
+        undefined,
+        `BUILTIN_MODES.${key}.features.validate.${feature} must have a default`,
+      )
+    }
+  }
+})
+
+test('FEEDBACK_FEATURE_KEYS is the closed two-key registry, pinned', () => {
+  assert.deepEqual([...FEEDBACK_FEATURE_KEYS], ['prGate', 'prDelivery'])
+  for (const key of MODE_KEYS) {
+    for (const feature of FEEDBACK_FEATURE_KEYS) {
+      assert.notEqual(
+        BUILTIN_MODES[key].features.feedback[feature],
+        undefined,
+        `BUILTIN_MODES.${key}.features.feedback.${feature} must have a default`,
+      )
+    }
+  }
+})
+
+test('absent modes block → built-in defaults for the new phase sets', () => {
+  const registry = resolveModeRegistry({
+    workRoots: ['/home/geert/Code/salaryhero'],
+  })
+  assert.deepEqual(
+    registry.modes.work.features.implement,
+    WORK_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.personal.features.implement,
+    PERSONAL_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.work.features.validate,
+    WORK_VALIDATE_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.personal.features.validate,
+    PERSONAL_VALIDATE_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.work.features.feedback,
+    WORK_FEEDBACK_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.personal.features.feedback,
+    PERSONAL_FEEDBACK_DEFAULTS,
+  )
+})
+
+test('per-key implement merge: partial block overrides only the given keys', () => {
+  const registry = resolveModeRegistry({
+    modes: {
+      work: { features: { implement: { branchRule: false } } },
+    },
+  })
+  assert.equal(registry.modes.work.features.implement.branchRule, false)
+  // the sibling mode is untouched
+  assert.deepEqual(
+    registry.modes.personal.features.implement,
+    PERSONAL_IMPLEMENT_DEFAULTS,
+  )
+})
+
+test('per-key validate merge: partial block overrides only the given keys', () => {
+  const registry = resolveModeRegistry({
+    modes: {
+      personal: {
+        features: {
+          validate: { humanGate: 'cluster', evidenceComment: true },
+        },
+      },
+    },
+  })
+  assert.equal(registry.modes.personal.features.validate.humanGate, 'cluster')
+  assert.equal(registry.modes.personal.features.validate.evidenceComment, true)
+  // untouched keys keep the built-in defaults
+  assert.equal(registry.modes.personal.features.validate.ocrScout, false)
+  assert.equal(registry.modes.personal.features.validate.landingRoute, false)
+  assert.equal(
+    registry.modes.personal.features.validate.deviationGate,
+    'feature-plan',
+  )
+  assert.equal(
+    registry.modes.personal.features.validate.basePin,
+    'recorded-sha-integrity',
+  )
+  // the sibling mode is untouched
+  assert.deepEqual(
+    registry.modes.work.features.validate,
+    WORK_VALIDATE_DEFAULTS,
+  )
+})
+
+test('per-key feedback merge: partial block overrides only the given keys', () => {
+  const registry = resolveModeRegistry({
+    modes: {
+      work: { features: { feedback: { prDelivery: true } } },
+    },
+  })
+  assert.equal(registry.modes.work.features.feedback.prDelivery, true)
+  // untouched keys keep the built-in defaults
+  assert.equal(registry.modes.work.features.feedback.prGate, true)
+  // the sibling mode is untouched
+  assert.deepEqual(
+    registry.modes.personal.features.feedback,
+    PERSONAL_FEEDBACK_DEFAULTS,
+  )
+})
+
+test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
+  // implement
+  assert.equal(isImplementFeatureSnapshot({ branchRule: true }), true)
+  assert.equal(isImplementFeatureSnapshot({}), false)
+  assert.equal(isImplementFeatureSnapshot({ branchRule: 'yes' }), false)
+  assert.equal(
+    isImplementFeatureSnapshot({ branchRule: true, bogus: 1 }),
+    false,
+  )
+  assert.equal(isImplementFeatureSnapshot(null), false)
+  assert.equal(isImplementFeatureSnapshot('branchRule'), false)
+
+  // validate
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      humanGate: 'cluster',
+      deviationGate: 'jira-spec',
+      basePin: 'recorded-sha',
+    }),
+    true,
+  )
+  assert.equal(isValidateFeatureSnapshot({}), false)
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      humanGate: 'ladder',
+      deviationGate: 'jira-spec',
+      basePin: 'recorded-sha',
+    }),
+    false,
+  )
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      humanGate: 'cluster',
+      deviationGate: 'jira',
+      basePin: 'recorded-sha',
+    }),
+    false,
+  )
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      humanGate: 'cluster',
+      deviationGate: 'jira-spec',
+      basePin: 'merge-base',
+    }),
+    false,
+  )
+  assert.equal(
+    isValidateFeatureSnapshot({ evidenceComment: true, bogus: 1 }),
+    false,
+  )
+
+  // feedback
+  assert.equal(
+    isFeedbackFeatureSnapshot({ prGate: true, prDelivery: false }),
+    true,
+  )
+  assert.equal(isFeedbackFeatureSnapshot({ prGate: true }), false)
+  assert.equal(
+    isFeedbackFeatureSnapshot({ prGate: 1, prDelivery: true }),
+    false,
+  )
+  assert.equal(isFeedbackFeatureSnapshot({ prGate: true, bogus: 1 }), false)
+  assert.equal(isFeedbackFeatureSnapshot(undefined), false)
+})
+
+test('resolveModeRegistry never mutates BUILTIN_MODES (new phase sets)', () => {
+  const snapshot = JSON.parse(
+    JSON.stringify(BUILTIN_MODES),
+  ) as typeof BUILTIN_MODES
+  resolveModeRegistry({
+    modes: {
+      work: {
+        features: {
+          implement: { branchRule: false },
+          validate: {
+            evidenceComment: false,
+            ocrScout: false,
+            landingRoute: false,
+            humanGate: 'human',
+            deviationGate: 'feature-plan',
+            basePin: 'recorded-sha-integrity',
+          },
+          feedback: { prGate: false, prDelivery: true },
+        },
+      },
+      personal: {
+        features: {
+          implement: { branchRule: true },
+          validate: {
+            evidenceComment: true,
+            ocrScout: true,
+            landingRoute: true,
+            humanGate: 'cluster',
+            deviationGate: 'jira-spec',
+            basePin: 'recorded-sha',
+          },
+          feedback: { prGate: true, prDelivery: false },
+        },
+      },
+    },
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(BUILTIN_MODES)), snapshot)
+})
+
+test('workRoots conflict still throws with new-phase feature blocks present', () => {
+  assert.throws(
+    () =>
+      resolveModeRegistry({
+        workRoots: ['/work/a'],
+        modes: {
+          work: {
+            roots: ['/work/b'],
+            features: {
+              implement: { branchRule: false },
+              validate: { humanGate: 'human' },
+              feedback: { prGate: false },
+            },
+          },
+        },
+      }),
+    /workRoots and modes\.work\.roots are both set with different values/,
+  )
 })
