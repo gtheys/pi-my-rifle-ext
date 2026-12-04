@@ -325,6 +325,7 @@ const CUSTOM_VALIDATE: ValidateFeatureSet = {
   evidenceComment: false,
   ocrScout: false,
   landingRoute: false,
+  flowEval: true,
   humanGate: 'human',
   deviationGate: 'feature-plan',
   basePin: 'recorded-sha-integrity',

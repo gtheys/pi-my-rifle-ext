@@ -45,6 +45,7 @@ import {
 } from '../mode-registry.ts'
 import {
   type FlowRunEvent,
+  featuresSnapshotForJournal,
   type PhaseFeatureSnapshots,
   readRunEvents,
   readRunFeatures,
@@ -82,6 +83,7 @@ const CUSTOM_VALIDATE: ValidateFeatureSet = {
   evidenceComment: false,
   ocrScout: false,
   landingRoute: false,
+  flowEval: true,
   humanGate: 'human',
   deviationGate: 'feature-plan',
   basePin: 'recorded-sha-integrity',
@@ -253,6 +255,50 @@ test('freeze: a partially-custom run-start journals only the differing phases', 
       trackRef: 'DP-236',
       features: { implement: { branchRule: false } },
     })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// AIDEV-NOTE: PMR-XAS2 — the flowEval key rides the established per-phase
+// freeze contract: a journaled validate snapshot carrying flowEval: true
+// reads back true through the fail-closed validator (readRunPhaseFeatures),
+// and the built-in flowEval: false stays inside omit-when-default — a
+// default-config run-start never gains a features key just because the
+// registry grew.
+test('freeze: flowEval round trip — journaled true reads back; default set journals no features key', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStart('PMR-FR06', 'work', {
+      validate: { ...BUILTIN_MODES.work.features.validate, flowEval: true },
+    })
+    const phases = await readRunPhaseFeatures('PMR-FR06')
+    assert.ok(phases !== null)
+    assert.equal(phases.validate?.flowEval, true)
+    // The untouched phases fall back to the journaled mode's built-ins.
+    assert.deepEqual(phases.plan, { ...BUILTIN_MODES.work.features.plan })
+    // Default-config write seam: flowEval: false equals the built-in default
+    // → every phase omits → the run-start line carries no features key.
+    assert.equal(
+      featuresSnapshotForJournal('work', BUILTIN_MODES.work.features),
+      undefined,
+    )
+  })
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-flow-freeze-eval-'))
+  try {
+    const statePath = runStatePath(dir, 'PMR-FR06B')
+    assert.ok(statePath !== null)
+    const journalPath = `${statePath.slice(0, -'.json'.length)}.journal.jsonl`
+    await recordRunEvent(dir, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-FR06B',
+      mode: 'work',
+    })
+    const line = JSON.parse(readFileSync(journalPath, 'utf8').trim()) as Record<
+      string,
+      unknown
+    >
+    assert.equal('features' in line, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -143,6 +143,12 @@ const ModeFeaturesSchema = Type.Object(
                 'Landing-step prose in the validate prompt (prompt composition only) (built-in: work true, personal false)',
             }),
           ),
+          flowEval: Type.Optional(
+            Type.Boolean({
+              description:
+                'Rubric-graded flow eval gate: flow_eval tool + validate settle gate during the run (built-in: false for both modes)',
+            }),
+          ),
           humanGate: Type.Optional(
             literalUnion(HUMAN_GATES, {
               description:
