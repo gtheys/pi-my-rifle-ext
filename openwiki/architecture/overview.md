@@ -63,7 +63,7 @@ packages/
 ├── pi-aven-context/          injects live aven workspace state at session_start
 └── pi-flow/                  PIV flow: /brainstorm /plan /implement /validate /feedback
                               + /flow orchestrator, gate tools (flow_phase_complete,
-                              flow_land, flow_run_attempt, spec_approve, flow_submit),
+                              flow_land, flow_run_attempt, flow_eval, spec_approve, flow_submit),
                               flow-status widget, effect gate, run journal + durable
                               run server, /flow-diagram HTML renderer, /flow-cost
                               rollup + three-renderer observability (Prometheus v2

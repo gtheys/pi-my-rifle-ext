@@ -70,6 +70,7 @@ Built-ins: `BUILTIN_MODES` (`mode-registry.ts:280-338`) + `DEFAULT_MODE` (`mode-
 | `features.validate.humanGate` | `'cluster'` | `'human'` | which validate test ladder composes (`buildValidatePrompt`, `validate/prompt.ts:601`) |
 | `features.validate.deviationGate` | `'jira-spec'` | `'feature-plan'` | spec source in the deviation gate (`validate/prompt.ts:252,288`) |
 | `features.validate.basePin` | `'recorded-sha'` | `'recorded-sha-integrity'` | shared base pin: 6a diff-base step (`buildBasePinStep`, `validate/prompt.ts:76`) + machine consumers, journaled-or-live (`shared/base-pin.ts`) |
+| `features.validate.flowEval` | `false` | `false` | graded eval gate (PMR-XAS2): validate prompt eval step (`buildEvalStep`, `validate/prompt.ts:663,707`), validate-settle eval gate (`retryAfterEval`, `flow/loop-settle.ts:456`), `flow_eval` tool guard (`tools/flow-eval.ts:301`); eval fix rounds resend implement with `evalRoundSuffix` (`flow/phase-prompts.ts:328`) and exhaustion halts `eval_budget_exhausted` |
 | `features.feedback.prGate` | `true` | `false` | feedback work PR gate (`workSection`, `feedback/prompt.ts:91`) |
 | `features.feedback.prDelivery` | `false` | `true` | feedback PR delivery + wrap-up (`personalPrDeliverySection`, `feedback/prompt.ts:135`) |
 | `defaultMode` | — | `'personal'` | detection fallback when no roots match |
@@ -107,7 +108,7 @@ registry as `features.plan.jiraRefs` and `modes.<mode>.artifactRoot`.
 > live registry value. `buildBasePinStep` (`validate/prompt.ts`) composes
 > the 6a prompt step from the same row.
 
-Since PMR-E3HC, every phase's prompt composition is feature-flag-driven — the nine non-plan keys in the §2.1 table select the prose (`branchRule`, `evidenceComment`, `ocrScout`, `landingRoute`, `humanGate`, `deviationGate`, `basePin`, `prGate`, `prDelivery`), and no mode literal picks prompt sections anymore. What remains genuinely mode-keyed is branch code only:
+Since PMR-E3HC, every phase's prompt composition is feature-flag-driven — the ten non-plan keys in the §2.1 table select the prose (`branchRule`, `evidenceComment`, `ocrScout`, `landingRoute`, `humanGate`, `deviationGate`, `basePin`, `flowEval`, `prGate`, `prDelivery`), and no mode literal picks prompt sections anymore. What remains genuinely mode-keyed is branch code only:
 
 | Site | Decision |
 | --- | --- |

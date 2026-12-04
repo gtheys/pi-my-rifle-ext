@@ -131,6 +131,7 @@ AIDEV-NOTE in `flow/vocabulary.ts` and the hold itself in §4.
   harmless evidence rather than a lost line.
 - `step-start` / `step-stop` — `{kind, at, ref, phase, step}` — **journal-only** (`isJournalOnlyEvent` true), like
   `main-session`/`spawn-record`/`step-output`: boundary evidence, never modelled in the projection.
+- `eval-record` — `{kind, at, ref, tool: 'flow_eval', outcome: 'passed' | 'below' | 'escalate', attempts, score, threshold, baseSha, headSha, diffSha256}` — **journal-only** (PMR-XAS2): the `flow_eval` budget ledger, last-wins per ref. Consumers scan the raw journal via the pure folds `latestEvalSince` / `evalAttemptsSinceRunStart` (`run-state.ts`); the projection never models it, old readers ignore the unknown kind, and the sha triple pins the exact diff bytes scored (`outcome: 'escalate'` = the 3rd below-threshold score; the settle halt it feeds is `eval_budget_exhausted`).
 
 ## 4. The three-renderer architecture + data flow
 

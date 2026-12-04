@@ -104,7 +104,10 @@ interface ResolvedArtifactRoot {
 // resolveNotesPath / resolveFeaturePath here, and the brainstorm dir in
 // flow/phase-prompts.ts (registry-sourced via commandPhaseInput — the
 // prompt builder is pi-less, so it receives input.artifactRoot instead of
-// calling this helper).
+// calling this helper), and the flow-eval rubric in validate/rubric-path.ts
+// (PMR-XAS2 — mirrors this contract with its own local
+// gitToplevelOrFail/repoNameOrFail pair; a read-time eval INPUT, so the
+// live-config read there is by design, not a freeze-boundary miss).
 async function resolveArtifactRoot(
   pi: ExtensionAPI,
   who: string,
