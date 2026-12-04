@@ -446,6 +446,30 @@ have passed. Track progress against the ordered gate steps
 (minikube, connectivity, queues, deploy, manual-tests).`
 }
 
+// AIDEV-NOTE: PMR-XAS2 — the rubric-graded eval gate step, advisory-style
+// like the evidence-comment advisory: composed in BOTH non-yolo validate
+// bodies (the human ladder and the cluster ladder) when the journaled
+// features.validate.flowEval bit is true; absent/false composes nothing, so
+// the default bytes are unchanged. It is NOT a numbered step — the existing
+// step numbers are pinned — and it sits immediately before the completion
+// rule (in the human body: directly before the review gate section, after
+// the ladder's last routing step): flow_eval scores the worktree diff
+// against the repo rubric after the test gates are green, and its passing
+// score gates flow_phase_complete(validate). The settle engine re-scores on
+// the validate settle and routes back to implement on a below-threshold
+// score (flow/loop-settle.ts, PMR-XAS2 Phase 4), bounded by the 3-attempt
+// eval budget; evalRoundSuffix (flow/phase-prompts.ts) is the fix-round
+// prompt that points the retried agent at the "evaluated-at:" score note.
+function buildEvalStep(ref: string): string {
+  return `Eval gate: call the flow_eval tool with ref=${ref} after the test gates are green.
+It scores the worktree diff against the repo rubric (deterministic checks; the
+judge slot is reported skipped) and posts a structured score note on the ticket.
+A below-threshold score routes the flow back to implement with the failed
+dimensions as feedback, bounded by the 3-attempt budget — fix every failed
+check and call flow_eval again. Do NOT call flow_phase_complete(phase="validate")
+before flow_eval returned a passing score.`
+}
+
 // AIDEV-NOTE: yolo 4.2 (wording swept by PMR-V31Z 1.2) — yolo variant of the
 // personal validate prompt. The human test gate is replaced by the agent
 // running the suite itself via the run_tests tool (pi-test-runner), the
@@ -629,6 +653,15 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
     if (features.evidenceComment) {
       evidenceBlock = `\n${buildEvidenceCommentStep(input.ref, true)}\n`
     }
+    // AIDEV-NOTE: PMR-XAS2 — flowEval=true composes the eval-gate step after
+    // the human-test ladder (and the evidence step when present), before the
+    // review gate — the human body's analogue of "immediately before the
+    // completion rule". Same evidenceBlock shape: a false/absent bit renders
+    // nothing, so the default bytes are unchanged.
+    let evalBlock = ''
+    if (features.flowEval === true) {
+      evalBlock = `\n${buildEvalStep(input.ref)}\n`
+    }
     return `${header}
 Personal-mode validation: there is no cluster — the human is the test
 environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
@@ -655,7 +688,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
 5. On "fail": ask the human for a short failure description, record it as an
    aven note on ${input.ref} (append "reviewed-at: <git rev-parse HEAD>") and
    STOP — the flow loop re-runs implement automatically.
-${evidenceBlock}${buildReviewGateSection(features.basePin, input.ref, features.landingRoute)}
+${evidenceBlock}${evalBlock}${buildReviewGateSection(features.basePin, input.ref, features.landingRoute)}
 ${buildDeviationGateSection(
   input.mode,
   input.ref,
@@ -665,6 +698,14 @@ ${buildDeviationGateSection(
 )}`
   }
   const scripts = input.scriptsDir
+  // AIDEV-NOTE: PMR-XAS2 — flowEval=true composes the eval-gate step
+  // immediately before the completion rule (after the evidence step),
+  // separated by the section's blank-line rhythm; the false/absent default
+  // renders nothing and keeps the bytes identical.
+  let evalBlock = ''
+  if (features.flowEval === true) {
+    evalBlock = `${buildEvalStep(input.ref)}\n\n`
+  }
   return `${header}
 Run the work-mode validation gate. Execute these steps IN ORDER and do not skip
 or reorder any of them. Every step must succeed before the next one starts.
@@ -683,7 +724,7 @@ or reorder any of them. Every step must succeed before the next one starts.
    (pass/fail + evidence). A single fail fails the gate.
 ${buildEvidenceCommentStep(input.ref, features.evidenceComment)}
 
-${buildCompletionRule(features.evidenceComment)}
+${evalBlock}${buildCompletionRule(features.evidenceComment)}
 
 On ANY step failure: STOP. Write the failing step's name and its full failing
 output as an aven note on ${input.ref}, and report the failure to the human.

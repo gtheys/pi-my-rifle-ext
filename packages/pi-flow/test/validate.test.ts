@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it, test } from 'node:test'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 import { parseValidateArgs } from '../validate/args.ts'
 import {
   GATE_STEPS,
@@ -614,4 +615,91 @@ test('buildValidatePrompt: personal step 7 passes the pinned BASE_SHA as the rev
     scriptsDir: null,
   })
   assert.ok(!work.includes('branch: BASE_SHA'))
+})
+
+// --- PMR-XAS2: the rubric-graded eval gate step (features.validate.flowEval) ---
+
+// AIDEV-NOTE: PMR-XAS2 — the step text is the plan's content contract: the
+// words are pinned, the wrapping mirrors the surrounding advisory blocks.
+const EVAL_STEP_R1 = `Eval gate: call the flow_eval tool with ref=R-1 after the test gates are green.
+It scores the worktree diff against the repo rubric (deterministic checks; the
+judge slot is reported skipped) and posts a structured score note on the ticket.
+A below-threshold score routes the flow back to implement with the failed
+dimensions as feedback, bounded by the 3-attempt budget — fix every failed
+check and call flow_eval again. Do NOT call flow_phase_complete(phase="validate")
+before flow_eval returned a passing score.`
+
+test('buildValidatePrompt: flowEval=true composes the eval step before the completion rule in the cluster body (work, PMR-XAS2)', () => {
+  const p = buildValidatePrompt({
+    mode: 'work',
+    ref: 'R-1',
+    scriptsDir: '/s',
+    features: { ...BUILTIN_MODES.work.features.validate, flowEval: true },
+  })
+  assert.ok(p.includes(EVAL_STEP_R1))
+  // before the completion rule, after the evidence step
+  const evalAt = p.indexOf('Eval gate: call the flow_eval tool')
+  const evidenceAt = p.indexOf('6. Jira evidence comment')
+  const completionAt = p.indexOf('Completion rule:')
+  assert.ok(evalAt > evidenceAt, 'eval step after the evidence step')
+  assert.ok(completionAt > evalAt, 'eval step before the completion rule')
+  // advisory-style: no step number of its own, existing numbering untouched
+  assert.doesNotMatch(p, /\n[0-9]+a?\. Eval gate/)
+  assert.ok(p.includes('6. Jira evidence comment'))
+  assert.ok(p.includes('\n7. Call the review tool'))
+})
+
+test('buildValidatePrompt: flowEval=true composes the eval step in the human-ladder body (personal, PMR-XAS2)', () => {
+  const p = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'R-1',
+    scriptsDir: null,
+    features: { ...BUILTIN_MODES.personal.features.validate, flowEval: true },
+  })
+  const evalAt = p.indexOf('Eval gate: call the flow_eval tool with ref=R-1')
+  assert.ok(evalAt > 0, 'eval step composed in the human body')
+  // after the human test ladder (and the absent-by-default evidence step),
+  // before the review gate
+  const ladderEnd = p.indexOf('5. On "fail"')
+  const reviewGate = p.indexOf('Review gate')
+  assert.ok(evalAt > ladderEnd, 'eval step after the human test ladder')
+  assert.ok(reviewGate > evalAt, 'eval step before the review gate')
+  assert.ok(p.includes('flow_eval returned a passing score'))
+})
+
+test('buildValidatePrompt: flowEval absent and false compose byte-identical prompts; true is the exact block insertion (PMR-XAS2)', () => {
+  for (const mode of ['work', 'personal'] as const) {
+    const baseline = buildValidatePrompt({ mode, ref: 'R-1', scriptsDir: '/s' })
+    const explicitFalse = buildValidatePrompt({
+      mode,
+      ref: 'R-1',
+      scriptsDir: '/s',
+      features: { ...BUILTIN_MODES[mode].features.validate, flowEval: false },
+    })
+    assert.equal(explicitFalse, baseline)
+    // flowEval=true is the ONLY byte delta: the eval block, inserted at the
+    // composition point (work: before the completion rule; personal: before
+    // the review gate), nothing else moves.
+    const enabled = buildValidatePrompt({
+      mode,
+      ref: 'R-1',
+      scriptsDir: '/s',
+      features: { ...BUILTIN_MODES[mode].features.validate, flowEval: true },
+    })
+    assert.notEqual(enabled, baseline)
+    if (mode === 'work') {
+      const at = baseline.indexOf('Completion rule:')
+      assert.equal(
+        enabled,
+        `${baseline.slice(0, at)}${EVAL_STEP_R1}\n\n${baseline.slice(at)}`,
+      )
+    } else {
+      const at = baseline.indexOf('Review gate')
+      // slice(0, at) already carries the template + section-leading newlines
+      assert.equal(
+        enabled,
+        `${baseline.slice(0, at)}${EVAL_STEP_R1}\n\n${baseline.slice(at)}`,
+      )
+    }
+  }
 })
