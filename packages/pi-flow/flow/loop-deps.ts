@@ -4,7 +4,7 @@
 // nothing here reaches a runtime closure. loop.ts re-exports both types
 // (`export type { ... } from './loop-deps.ts'`) so index.ts and every loop
 // test harness keep resolving them from flow/loop.ts unchanged.
-import type { FlowRunEvent } from '../run-state.ts'
+import type { EvalGateOutcome, FlowRunEvent } from '../run-state.ts'
 import type { FlowEnv } from './attribution.ts'
 import type { PrEffectProbe } from './lifecycle-policy.ts'
 import type { Phase } from './orchestrate.ts'
@@ -62,6 +62,19 @@ export interface FlowLoopDeps {
    * the plain halt, so a validate failure without blockers never retries.
    */
   hasFreshBlockers?(ref: string, sinceIso: string): Promise<boolean>
+  /**
+   * AIDEV-NOTE: PMR-XAS2 — the validate-settle eval gate's journal read:
+   * latest eval-record for the ref at/after sinceIso (the current validate
+   * round). null = no fresh record / unreadable journal → the gate proceeds
+   * (fail-open BY DESIGN: the eval gate only blocks on a POSITIVE
+   * below-threshold record; the hard validate signals stay fail-closed).
+   * Optional: absent = gate off (existing test harnesses need no changes).
+   * The caller wraps the call — a throwing dep is treated as null.
+   */
+  readLatestEval?(
+    ref: string,
+    sinceIso: string,
+  ): Promise<EvalGateOutcome | null>
   /**
    * PMR-B033: remove a lifecycle label from the ref (the two-gate reset on
    * blocker route-back — PMR-5THZ widened it from the implement gate alone
