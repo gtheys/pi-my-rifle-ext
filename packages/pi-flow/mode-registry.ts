@@ -94,6 +94,14 @@ export interface ValidateFeatureSet {
   ocrScout: boolean
   /** Landing-step prose in the validate prompt (prompt composition only). */
   landingRoute: boolean
+  /**
+   * AIDEV-NOTE: PMR-XAS2 — default-off rollout (built-in: false for both
+   * modes). The flow_eval tool and the settle gate read the JOURNALED
+   * validate snapshot (readRunPhaseFeatures in run-state.ts), never live
+   * config — the freeze contract is the run-start event's validate slice,
+   * fail-closed via isValidateFeatureSnapshot.
+   */
+  flowEval: boolean
   /** Which test ladder runs: devctl-driven local-cluster ladder vs human-as-test-env ladder. */
   humanGate: HumanGate
   /** Which spec source the validate prompt directs the agent to (Jira text + resolve_spec_path vs plan-path/description). */
@@ -107,6 +115,7 @@ export const VALIDATE_FEATURE_KEYS = [
   'evidenceComment',
   'ocrScout',
   'landingRoute',
+  'flowEval',
   'humanGate',
   'deviationGate',
   'basePin',
@@ -210,6 +219,7 @@ export function isValidateFeatureSnapshot(
   if (typeof v.evidenceComment !== 'boolean') return false
   if (typeof v.ocrScout !== 'boolean') return false
   if (typeof v.landingRoute !== 'boolean') return false
+  if (typeof v.flowEval !== 'boolean') return false
   if (!HUMAN_GATES.includes(v.humanGate as HumanGate)) return false
   if (!SPEC_PATHS.includes(v.deviationGate as SpecPath)) return false
   if (!BASE_PINS.includes(v.basePin as BasePin)) return false
@@ -297,6 +307,7 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         evidenceComment: true,
         ocrScout: true,
         landingRoute: true,
+        flowEval: false,
         humanGate: 'cluster',
         deviationGate: 'jira-spec',
         basePin: 'recorded-sha',
@@ -325,6 +336,7 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         evidenceComment: false,
         ocrScout: false,
         landingRoute: false,
+        flowEval: false,
         humanGate: 'human',
         deviationGate: 'feature-plan',
         basePin: 'recorded-sha-integrity',
@@ -487,6 +499,9 @@ export function resolveModeRegistry(config: ModeRegistryConfig): ModeRegistry {
       }
       if (validateBlock.landingRoute !== undefined) {
         validate.landingRoute = validateBlock.landingRoute
+      }
+      if (validateBlock.flowEval !== undefined) {
+        validate.flowEval = validateBlock.flowEval
       }
       if (validateBlock.humanGate !== undefined) {
         validate.humanGate = validateBlock.humanGate

@@ -240,6 +240,7 @@ const WORK_VALIDATE_DEFAULTS: ValidateFeatureSet = {
   evidenceComment: true,
   ocrScout: true,
   landingRoute: true,
+  flowEval: false,
   humanGate: 'cluster',
   deviationGate: 'jira-spec',
   basePin: 'recorded-sha',
@@ -248,6 +249,7 @@ const PERSONAL_VALIDATE_DEFAULTS: ValidateFeatureSet = {
   evidenceComment: false,
   ocrScout: false,
   landingRoute: false,
+  flowEval: false,
   humanGate: 'human',
   deviationGate: 'feature-plan',
   basePin: 'recorded-sha-integrity',
@@ -311,13 +313,14 @@ test('IMPLEMENT_FEATURE_KEYS is the closed one-key registry, pinned', () => {
   }
 })
 
-test('VALIDATE_FEATURE_KEYS is the closed six-key registry, pinned', () => {
+test('VALIDATE_FEATURE_KEYS is the closed seven-key registry, pinned', () => {
   assert.deepEqual(
     [...VALIDATE_FEATURE_KEYS],
     [
       'evidenceComment',
       'ocrScout',
       'landingRoute',
+      'flowEval',
       'humanGate',
       'deviationGate',
       'basePin',
@@ -406,6 +409,9 @@ test('per-key validate merge: partial block overrides only the given keys', () =
   // untouched keys keep the built-in defaults
   assert.equal(registry.modes.personal.features.validate.ocrScout, false)
   assert.equal(registry.modes.personal.features.validate.landingRoute, false)
+  // PMR-XAS2 — flowEval rides the same per-key merge: untouched here, so the
+  // built-in default (false) passes through.
+  assert.equal(registry.modes.personal.features.validate.flowEval, false)
   assert.equal(
     registry.modes.personal.features.validate.deviationGate,
     'feature-plan',
@@ -450,6 +456,23 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
   assert.equal(isImplementFeatureSnapshot('branchRule'), false)
 
   // validate
+  // PMR-XAS2 — the accept case carries flowEval: true: the new boolean is a
+  // first-class member of the frozen validate snapshot.
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      flowEval: true,
+      humanGate: 'cluster',
+      deviationGate: 'jira-spec',
+      basePin: 'recorded-sha',
+    }),
+    true,
+  )
+  assert.equal(isValidateFeatureSnapshot({}), false)
+  // PMR-XAS2 — flowEval is fail-closed like every other key: a missing or
+  // non-boolean flowEval invalidates the snapshot.
   assert.equal(
     isValidateFeatureSnapshot({
       evidenceComment: true,
@@ -459,14 +482,26 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       deviationGate: 'jira-spec',
       basePin: 'recorded-sha',
     }),
-    true,
+    false,
   )
-  assert.equal(isValidateFeatureSnapshot({}), false)
   assert.equal(
     isValidateFeatureSnapshot({
       evidenceComment: true,
       ocrScout: true,
       landingRoute: true,
+      flowEval: 'yes',
+      humanGate: 'cluster',
+      deviationGate: 'jira-spec',
+      basePin: 'recorded-sha',
+    }),
+    false,
+  )
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      flowEval: true,
       humanGate: 'ladder',
       deviationGate: 'jira-spec',
       basePin: 'recorded-sha',
@@ -478,6 +513,7 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       evidenceComment: true,
       ocrScout: true,
       landingRoute: true,
+      flowEval: true,
       humanGate: 'cluster',
       deviationGate: 'jira',
       basePin: 'recorded-sha',
@@ -489,6 +525,7 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       evidenceComment: true,
       ocrScout: true,
       landingRoute: true,
+      flowEval: true,
       humanGate: 'cluster',
       deviationGate: 'jira-spec',
       basePin: 'merge-base',

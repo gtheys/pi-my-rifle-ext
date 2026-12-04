@@ -95,6 +95,10 @@
                       "type": "boolean",
                       "description": "Landing-step prose in the validate prompt (prompt composition only) (built-in: work true, personal false)"
                     },
+                    "flowEval": {
+                      "type": "boolean",
+                      "description": "Rubric-graded flow eval gate: flow_eval tool + validate settle gate during the run (built-in: false for both modes)"
+                    },
                     "humanGate": {
                       "anyOf": [
                         {
@@ -241,6 +245,10 @@
                     "landingRoute": {
                       "type": "boolean",
                       "description": "Landing-step prose in the validate prompt (prompt composition only) (built-in: work true, personal false)"
+                    },
+                    "flowEval": {
+                      "type": "boolean",
+                      "description": "Rubric-graded flow eval gate: flow_eval tool + validate settle gate during the run (built-in: false for both modes)"
                     },
                     "humanGate": {
                       "anyOf": [

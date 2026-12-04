@@ -618,6 +618,7 @@ test('readConfigFile: custom implement/validate/feedback feature sets accepted a
             evidenceComment: false,
             ocrScout: false,
             landingRoute: false,
+            flowEval: true,
             humanGate: 'human',
             deviationGate: 'feature-plan',
             basePin: 'recorded-sha-integrity',
@@ -630,6 +631,7 @@ test('readConfigFile: custom implement/validate/feedback feature sets accepted a
           implement: { branchRule: true },
           validate: {
             evidenceComment: true,
+            flowEval: true,
             humanGate: 'cluster',
             deviationGate: 'jira-spec',
             basePin: 'recorded-sha',
@@ -645,6 +647,7 @@ test('readConfigFile: custom implement/validate/feedback feature sets accepted a
     evidenceComment: false,
     ocrScout: false,
     landingRoute: false,
+    flowEval: true,
     humanGate: 'human',
     deviationGate: 'feature-plan',
     basePin: 'recorded-sha-integrity',
@@ -658,6 +661,7 @@ test('readConfigFile: custom implement/validate/feedback feature sets accepted a
   })
   assert.deepEqual(cfg.modes?.personal?.features?.validate, {
     evidenceComment: true,
+    flowEval: true,
     humanGate: 'cluster',
     deviationGate: 'jira-spec',
     basePin: 'recorded-sha',
@@ -666,6 +670,25 @@ test('readConfigFile: custom implement/validate/feedback feature sets accepted a
     prGate: true,
     prDelivery: false,
   })
+})
+
+// PMR-XAS2 — the flowEval boolean is strict like its siblings: true parses
+// and reads back; a non-boolean is a config error naming the key path.
+test('readConfigFile: features.validate.flowEval true parses; non-boolean throws naming the path (PMR-XAS2)', async (t) => {
+  const ok = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { personal: { features: { validate: { flowEval: true } } } },
+  })
+  const cfg = await readConfigFile(ok)
+  assert.deepEqual(cfg.modes?.personal?.features?.validate, { flowEval: true })
+  const bad = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { work: { features: { validate: { flowEval: 'yes' } } } },
+  })
+  await assert.rejects(
+    readConfigFile(bad),
+    /modes\/work\/features\/validate\/flowEval/,
+  )
 })
 
 // The legacy alias must never silently win or lose: both set + different is a
