@@ -6,6 +6,7 @@ import { resolvePhaseRef } from '../flow/phase-command.ts'
 import type { PhasePromptInput } from '../flow/phase-prompts.ts'
 import { buildPhasePrompt } from '../flow/phase-prompts.ts'
 import { BUILTIN_MODES, type ValidateFeatureSet } from '../mode-registry.ts'
+import { buildValidatePrompt } from '../validate/prompt.ts'
 
 const BASE = {
   mode: 'personal' as const,
@@ -1183,8 +1184,9 @@ test('feedback: non-yolo personal prompt keeps gate wording, no yolo leak (PMR-V
 // deviation gate (both flags false). Under defaults the bytes are the
 // pre-migration prompt, verbatim. ocrScout composes nothing here — it is a
 // runtime flag (review/review.ts skipOcrScout, pinned in
-// test/review-tool.test.ts); humanGate/deviationGate/basePin still select
-// by mode until subtasks 3.2/3.3 migrate them.
+// test/review-tool.test.ts); basePin still selects by mode until subtask
+// 3.3 migrates it (humanGate/deviationGate moved to the data rows in 3.2 —
+// see the composition baselines at the bottom of this file).
 const WORK_VALIDATE_EXPECTED = `Validate phase (PIV flow). Mode: work. Ref: TP-1.
 Run the work-mode validation gate. Execute these steps IN ORDER and do not skip
 or reorder any of them. Every step must succeed before the next one starts.
@@ -1607,4 +1609,238 @@ test('validate: landingRoute=true composes the landing route regardless of mode 
   assert.doesNotMatch(gate, /merge --ff-only/)
   // the base pin still rides the mode until subtask 3.3 (basePin row)
   assert.match(gate, /flowbasesha/)
+})
+
+// AIDEV-NOTE: PMR-E3HC 3.2 — humanGate/deviationGate data-row composition
+// baselines. These are DATA ROWS (enum values), not booleans: the enum picks
+// WHICH ladder / spec-source content composes, regardless of the mode. Under
+// defaults each mode composes only its own content (the byte baselines above
+// pin those bytes); for non-default values the corresponding section
+// composes for any mode. The deviation gate's D5 routing commentary follows
+// the SAME landingRoute flag that composes review-gate step 9, so no flag
+// combination dangles a "review-gate step 9" reference (the 3.1 loose end).
+
+// Ladder body = everything between the header line and the review gate
+// (intro + steps; the evidence/completion flags are part of the body).
+const ladderBodySlice = (prompt: string): string =>
+  prompt.slice(prompt.indexOf('\n') + 1, prompt.indexOf('\nReview gate —'))
+
+const deviationSlice = (prompt: string): string =>
+  prompt.slice(prompt.indexOf('Deviation gate —'))
+
+const d1Slice = (prompt: string): string =>
+  prompt.slice(
+    prompt.indexOf('D1. Resolve the spec source'),
+    prompt.indexOf('D2.'),
+  )
+
+test('validate: humanGate=human composes the human-as-test-env ladder regardless of mode (work)', async () => {
+  // evidenceComment=false matches the personal default so the evidence block
+  // is empty in both bodies and the ladder bytes can be compared directly
+  const humanWork = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ humanGate: 'human', evidenceComment: false }),
+  )
+  const personalDefault = await buildPhasePrompt('validate', BASE)
+  assert.equal(humanWork.kind, 'send')
+  assert.equal(personalDefault.kind, 'send')
+  if (humanWork.kind !== 'send') return
+  if (personalDefault.kind !== 'send') return
+  // the human ladder body is byte-identical to the personal default body
+  assert.equal(
+    ladderBodySlice(humanWork.prompt),
+    ladderBodySlice(personalDefault.prompt),
+  )
+  assert.match(
+    humanWork.prompt,
+    /Personal-mode validation: there is no cluster/,
+  )
+  assert.match(
+    humanWork.prompt,
+    /ask_user_question with exactly\s+two options: "pass" and "fail"/,
+  )
+  assert.doesNotMatch(humanWork.prompt, /Run the work-mode validation gate/)
+  assert.doesNotMatch(humanWork.prompt, /1\. Minikube \(bounded\)/)
+  // no mode literal selects the ladder — the header still names the real
+  // mode, and the gate sections keep riding it (basePin + D3 until 3.3)
+  assert.match(
+    humanWork.prompt,
+    /^Validate phase \(PIV flow\)\. Mode: work\. Ref: TP-1\.$/m,
+  )
+  assert.match(humanWork.prompt, /<base>@\{upstream\}/)
+  assert.match(humanWork.prompt, /mode="work"/)
+  // flags compose independently: with the work-default evidenceComment=true
+  // the human body also carries the Jira evidence step (3.1 semantics)
+  const humanWorkEvidence = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ humanGate: 'human' }),
+  )
+  assert.equal(humanWorkEvidence.kind, 'send')
+  if (humanWorkEvidence.kind !== 'send') return
+  assert.match(humanWorkEvidence.prompt, /6\. Jira evidence comment: via acli/)
+})
+
+test('validate: humanGate=cluster composes the devctl ladder regardless of mode (personal)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ humanGate: 'cluster' }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  assert.match(p, /Run the work-mode validation gate\./)
+  assert.match(p, /1\. Minikube \(bounded\): run `minikube status`/)
+  assert.match(p, /4\. Deploy: use the user's devctl skill/)
+  assert.match(
+    p,
+    /Completion rule: the phase passes ONLY after the manual tests from step 5/,
+  )
+  // the human gate is gone: no human-as-test-env LADDER anywhere (the
+  // prohibition prose itself still appears — personal defaults
+  // evidenceComment=false and 3.1 composes it as the evidence step in
+  // whatever body the humanGate row picked)
+  assert.doesNotMatch(p, /1\. Locate the ticket's plan\/research artifacts/)
+  assert.doesNotMatch(p, /2\. Compose concrete runnable test instructions/)
+  assert.doesNotMatch(p, /two options: "pass" and "fail"\. WAIT/)
+  assert.doesNotMatch(p, /validated by human/)
+  // no mode literal selects the ladder — the header still names the real
+  // mode, and the gate sections keep riding it (basePin + D3 until 3.3)
+  assert.match(
+    p,
+    /^Validate phase \(PIV flow\)\. Mode: personal\. Ref: TP-1\.$/m,
+  )
+  assert.match(p, /flowbasesha/)
+  assert.match(p, /mode="personal"/)
+})
+
+test('validate: the cluster ladder body bytes are mode-independent when the other flags match', () => {
+  const personalCluster = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'TP-1',
+    scriptsDir: '/s',
+    features: {
+      ...BUILTIN_MODES.personal.features.validate,
+      humanGate: 'cluster',
+    },
+  })
+  const workNoEvidence = buildValidatePrompt({
+    mode: 'work',
+    ref: 'TP-1',
+    scriptsDir: '/s',
+    features: {
+      ...BUILTIN_MODES.work.features.validate,
+      evidenceComment: false,
+    },
+  })
+  // same scripts dir + same evidenceComment flag -> the cluster body composes
+  // byte-identically regardless of the mode (same scriptsDir + same
+  // evidence/completion prose in both)
+  assert.equal(
+    ladderBodySlice(personalCluster),
+    ladderBodySlice(workNoEvidence),
+  )
+})
+
+test('validate: deviationGate=feature-plan composes the plan-path spec source regardless of mode (work)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ deviationGate: 'feature-plan' }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  const d1 = d1Slice(p)
+  assert.match(d1, /aven show TP-1 --full/)
+  assert.match(d1, /plan-path/)
+  assert.doesNotMatch(d1, /resolve_spec_path/)
+  assert.doesNotMatch(d1, /via acli/)
+  // routing commentary stays accurate: work defaults landingRoute=true, so
+  // review-gate step 9 exists and D5 keeps naming it
+  assert.match(p, /then flow_land \(review-gate step 9\)\./)
+})
+
+test('validate: deviationGate=jira-spec composes the Jira spec source regardless of mode (personal)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ deviationGate: 'jira-spec' }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  const d1 = d1Slice(p)
+  assert.match(d1, /resolve_spec_path/)
+  assert.match(d1, /via acli/)
+  assert.doesNotMatch(d1, /plan-path/)
+  // routing commentary stays accurate: personal defaults landingRoute=false,
+  // so D5 routes through flow_phase_complete only
+  const d5 = deviationSlice(p)
+  assert.doesNotMatch(d5, /flow_land/)
+  assert.match(d5, /then call the flow_phase_complete tool with/)
+  // the D3 tool param still rides the real mode (machine-gate lookup)
+  assert.match(p, /mode="personal"/)
+})
+
+test('validate: deviationGate=jira-spec wins over the oneshot label (same source precedence as the pre-migration work branch)', async () => {
+  const result = await buildPhasePrompt('validate', {
+    ...BASE,
+    labels: ['oneshot'],
+    features: {
+      ...BUILTIN_MODES.personal.features,
+      validate: {
+        ...BUILTIN_MODES.personal.features.validate,
+        deviationGate: 'jira-spec',
+      },
+    },
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  const d1 = d1Slice(p)
+  assert.match(d1, /resolve_spec_path/)
+  assert.doesNotMatch(p, /ticket description itself/)
+})
+
+test('validate: work + landingRoute=false routes D5 through flow_phase_complete only (no dangling step-9 naming)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ landingRoute: false }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  // review-gate step 9 is not composed, so NOTHING in the prompt may name it
+  assert.doesNotMatch(p, /flow_land/)
+  assert.doesNotMatch(p, /review-gate step 9/)
+  // D5 routes through flow_phase_complete(validate) alone; feedback owns PR
+  // delivery (the PMR-V31Z 1.2 personal shape, for any mode)
+  const d5 = deviationSlice(p)
+  assert.match(d5, /then call the flow_phase_complete tool with/)
+  assert.match(
+    d5,
+    /the loop then advances to the\s+feedback phase, which owns the PR delivery/,
+  )
+  assert.match(d5, /On "accept": call the flow_phase_complete tool with/)
+  // the gate header states it runs before the phase-complete call that ends
+  // the validate phase
+  assert.match(
+    p,
+    /BEFORE the flow_phase_complete\(phase="validate"\) call that\s+ends the validate phase/,
+  )
+})
+
+test('validate: landingRoute=true composes the flow_land D5 routes regardless of mode (personal)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ landingRoute: true }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const d5 = deviationSlice(result.prompt)
+  assert.match(d5, /then continue to flow_phase_complete with/)
+  assert.match(d5, /then flow_land \(review-gate step 9\)\./)
+  assert.match(d5, /On "accept": proceed to flow_phase_complete with/)
+  assert.match(
+    result.prompt,
+    /BEFORE the flow_phase_complete\(phase="validate"\) \/ flow_land calls/,
+  )
 })
