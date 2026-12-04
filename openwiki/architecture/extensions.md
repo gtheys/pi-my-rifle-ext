@@ -478,8 +478,11 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   dashboard JSONs (`docs/pi-flow-{runs,health,orchestrator,subagents,adhoc}.dashboard.json`)
   — refreshed snapshots; the boards are file-provisioned from the homelab repo —
   and the `pi-flow-runs` alert-rule backups (`docs/pi-flow-alerts/`).
-- **Config:** `~/.pi/agent/pi-flow/config.json` — `workRoots` (work-vs-personal
-  mode by path prefix), `avenWorkspace` (pin a workspace, skip inference),
+- **Config:** `~/.pi/agent/pi-flow/config.json` — `modes` registry
+  (`modes.<mode>.roots` path prefixes pick the mode, legacy `workRoots` alias,
+  `modes.<mode>.artifactRoot`, and the per-phase `modes.<mode>.features`
+  flags — plan/implement/validate/feedback, merged over `BUILTIN_MODES`,
+  `mode-registry.ts`), `avenWorkspace` (pin a workspace, skip inference),
   `runServer.enabled` (kill switch for the durable run server daemon, default
   `true`), `viewerPlacement` (default herdr placement for `/flow-view*`),
   `telemetry.*` (OTLP endpoint, content capture policy, `telemetry.loki.*`

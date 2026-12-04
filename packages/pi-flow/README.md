@@ -172,7 +172,7 @@ checkout) instead of machine-wide.
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is `work` mode. Legacy alias: fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence. The first entry is also the parent of the sh-devctl repo (the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts`) |
-| `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5). Per mode: `roots`, `artifactRoot`, `features.plan` — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad `specPath`/`defaultMode` value is a config error naming the key path |
+| `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5). Per mode: `roots`, `artifactRoot`, `features` (per-phase blocks `plan` / `implement` / `validate` / `feedback`, PMR-E3HC) — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad `specPath`/`humanGate`/`deviationGate`/`basePin`/`defaultMode` value is a config error naming the key path |
 | `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins |
 | `modes.<mode>.artifactRoot` | `string` | unset (repo-local fallback) | External root for this mode's flow documents (plans/specs/notes/brainstorm): `<artifactRoot>/<repo>/…`; absent = repo-local `<git-toplevel>/…` fallback. Read live by the resolver tools (they serve standalone use outside flows); `/flow` gates and prompts read the journaled feature snapshot instead, so a mid-flow edit can move only where the next file lands |
 | `modes.<mode>.features.plan.jiraRefs` | `boolean` | work `true`, personal `false` | `/flow` accepts Jira IDs (with the local-epic pull-in) and brainstorm classifies Jira-shaped topics as tickets |
@@ -180,6 +180,15 @@ checkout) instead of machine-wide.
 | `modes.<mode>.features.plan.epicCreation` | `boolean` | `true` (both modes) | Plan prompt creates an aven epic + phase/subtask tree via the skill vs the agent writing the plan artifact itself (still receipt-gated) |
 | `modes.<mode>.features.plan.oneshotRouting` | `boolean` | work `false`, personal `true` | Plan prompt routes through the classifySize + oneshot decision (and yolo composes its self-serve route only when this is on); the oneshot exemption legs in `flow_phase_complete` / `spec_approve` additionally require the journaled value to be on |
 | `modes.<mode>.features.plan.specPath` | `"jira-spec" \| "feature-plan"` | work `"jira-spec"`, personal `"feature-plan"` | Artifact layout the plan phase directs the agent to: `"jira-spec"` → `resolve_spec_path` (`<root>/<repo>/notes/specs/<JIRA>__<slug>.md`), `"feature-plan"` → `resolve_feature_path` (`<root>/<repo>/<date>-<slug>/plan.md`) |
+| `modes.<mode>.features.implement.branchRule` | `boolean` | work `true`, personal `false` | Branch derivation prose in the implement prompt: work uses the `jira_create_branch` tool, personal uses a conventional `<type>/<REF>-<slug>` branch with the ref after the scope in the commit subject |
+| `modes.<mode>.features.validate.evidenceComment` | `boolean` | work `true`, personal `false` | Jira evidence-comment step in the work human-gate ladder vs personal prohibition prose |
+| `modes.<mode>.features.validate.ocrScout` | `boolean` | work `true`, personal `false` | OCR scout + second-opinion delegate in flow reviews (`/review`); off = the scout leg is skipped |
+| `modes.<mode>.features.validate.landingRoute` | `boolean` | work `true`, personal `false` | Landing-step prose in the validate prompt (prompt composition only) |
+| `modes.<mode>.features.validate.humanGate` | `"cluster" \| "human"` | work `"cluster"`, personal `"human"` | Which test ladder the validate phase runs: `"cluster"` = devctl-driven local-cluster ladder, `"human"` = human-as-test-env ladder |
+| `modes.<mode>.features.validate.deviationGate` | `"jira-spec" \| "feature-plan"` | work `"jira-spec"`, personal `"feature-plan"` | Spec source the validate prompt directs the agent to: `"jira-spec"` = Jira text + `resolve_spec_path`, `"feature-plan"` = plan-path/description |
+| `modes.<mode>.features.validate.basePin` | `"recorded-sha" \| "recorded-sha-integrity"` | work `"recorded-sha"`, personal `"recorded-sha-integrity"` | Shared diff-base pin for the review/deviation diff range and its machine consumers |
+| `modes.<mode>.features.feedback.prGate` | `boolean` | work `true`, personal `false` | Feedback-phase work steps: `/sonarqube` + `/pr-quality` triage (mechanical fixes committed, behavioral findings become new tasks) |
+| `modes.<mode>.features.feedback.prDelivery` | `boolean` | work `false`, personal `true` | Personal PR-delivery chain in feedback: `flow_land` → push → `gh pr create` → verify → notes → `flow_submit` |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no mode's `roots` match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 | `yolo` | `boolean` | `false` | Run `/flow` phases without confirmation gates. Only applies when the `--yolo` flag is absent on the invocation — an explicit flag wins over config |
@@ -216,6 +225,21 @@ checkout) instead of machine-wide.
           "epicCreation": true,
           "oneshotRouting": false,
           "specPath": "jira-spec"
+        },
+        "implement": {
+          "branchRule": true
+        },
+        "validate": {
+          "evidenceComment": true,
+          "ocrScout": true,
+          "landingRoute": true,
+          "humanGate": "cluster",
+          "deviationGate": "jira-spec",
+          "basePin": "recorded-sha"
+        },
+        "feedback": {
+          "prGate": true,
+          "prDelivery": false
         }
       }
     },
@@ -228,6 +252,21 @@ checkout) instead of machine-wide.
           "epicCreation": true,
           "oneshotRouting": true,
           "specPath": "feature-plan"
+        },
+        "implement": {
+          "branchRule": false
+        },
+        "validate": {
+          "evidenceComment": false,
+          "ocrScout": false,
+          "landingRoute": false,
+          "humanGate": "human",
+          "deviationGate": "feature-plan",
+          "basePin": "recorded-sha-integrity"
+        },
+        "feedback": {
+          "prGate": false,
+          "prDelivery": true
         }
       }
     }
