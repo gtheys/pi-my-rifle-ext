@@ -418,7 +418,8 @@ test('freeze: the base-pin gate seam reads the journaled validate slice, never l
     )
     // An OLD-shape journal (run-start without a features key) answers with
     // the journaled mode's built-in basePin — exactly the pre-E3HC
-    // MODE_PROFILE.baseResolution semantics (defaults byte-identical).
+    // recorded-sha semantics, byte-identical to the retired
+    // MODE_PROFILE.baseResolution row.
     await journalRunStart('PMR-FR05B', 'work', undefined)
     assert.equal(
       await resolveBasePin('PMR-FR05B', 'work', AGENT_DIR),

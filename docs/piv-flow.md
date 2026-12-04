@@ -265,11 +265,11 @@ On pass the ticket carries the `review-passed` label.
 
 Landing happens only after the review gate reports `blockers_count: 0` and
 the deviation gate is clear — work mode lands right there in validate;
-personal mode lands nothing there and feedback delivers. Routing is data,
-not prose (`mode-profile.ts:41-57`); the diff base is the validate feature
-set's `basePin` row (journaled-or-live via `shared/base-pin.ts`, PMR-E3HC
-3.3 — the `baseResolution` profile row it mirrors is consumer-less until
-Phase 5).
+personal mode lands nothing there and feedback delivers. The phase order
+is data, not prose (`MODE_PROFILE.phases`, `mode-profile.ts:25`); the diff
+base is the validate feature set's `basePin` row (journaled-or-live via
+`shared/base-pin.ts`, PMR-E3HC 3.3 — the mirrored `baseResolution`
+profile row was retired in PMR-E3HC 5.1).
 
 ## 6. `/flow <ref>` — the orchestrator
 

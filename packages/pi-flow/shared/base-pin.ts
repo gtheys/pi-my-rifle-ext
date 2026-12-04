@@ -26,8 +26,9 @@ import type { WorkMode } from '../work-mode.ts'
 /**
  * The basePin value a mode's resolved registry carries — the standalone
  * fallback shape (equals BUILTIN_MODES[mode].features.validate.basePin
- * under default config; basePin rows mirror MODE_PROFILE.baseResolution
- * verbatim until the Phase 5 retirement).
+ * under default config). The validate `basePin` registry row is the base
+ * pin's single home: the MODE_PROFILE.baseResolution row it used to mirror
+ * was retired in PMR-E3HC 5.1.
  */
 export function basePinForMode(
   registry: ModeRegistry,

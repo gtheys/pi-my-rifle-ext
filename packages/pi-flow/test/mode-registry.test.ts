@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { MODE_PROFILE } from '../mode-profile.ts'
 import {
   BUILTIN_MODES,
   DEFAULT_MODE,
@@ -279,15 +278,14 @@ test('BUILTIN_MODES validate feature defaults match the contract table (PMR-E3HC
     BUILTIN_MODES.personal.features.validate,
     PERSONAL_VALIDATE_DEFAULTS,
   )
-  // basePin mirrors MODE_PROFILE.baseResolution verbatim — a mode-profile
-  // row edit without the matching registry edit fails here (and vice versa).
-  assert.equal(
-    BUILTIN_MODES.work.features.validate.basePin,
-    MODE_PROFILE.work.baseResolution,
-  )
+  // The basePin defaults pin the retired MODE_PROFILE.baseResolution
+  // values byte-for-byte (PMR-E3HC 5.1 removed the profile row — the
+  // registry row is the base pin's single home, so these literals are the
+  // behavioral contract).
+  assert.equal(BUILTIN_MODES.work.features.validate.basePin, 'recorded-sha')
   assert.equal(
     BUILTIN_MODES.personal.features.validate.basePin,
-    MODE_PROFILE.personal.baseResolution,
+    'recorded-sha-integrity',
   )
 })
 

@@ -48,7 +48,7 @@ flowchart TD
 
 ## 2. Where mode-keyed data lives now
 
-Two homes, one rule: **config-owned values live in the mode registry; the not-yet-migrated mode rows stay in `MODE_PROFILE`** (`mode-profile.ts:41`). Prose stays in the prompt modules.
+Two homes, one rule: **config-owned values live in the mode registry; the one non-configurable mode row (`phases`) stays in `MODE_PROFILE`** (`mode-profile.ts:25`). Prose stays in the prompt modules.
 
 ### 2.1 The mode registry (config-owned)
 
@@ -67,12 +67,10 @@ Built-ins: `BUILTIN_MODES` (`mode-registry.ts:96-124`) + `DEFAULT_MODE` (`mode-r
 
 The per-phase feature record is **frozen into the run journal at `/flow` start** (run-start `features` snapshot — since PMR-E3HC a per-phase record with `plan`/`implement`/`validate`/`feedback` keys; each phase key is omitted when that phase's set equals the built-in defaults for the journaled mode, and the whole `features` key is omitted when every phase does, so default runs journal byte-identical events and old journals — no `features` key, or a pre-E3HC plan-only record — stay valid; per-phase readers fail closed: `readRunFeatures` (plan slice) / `readRunPhaseFeatures` (all phases), `run-state.ts`). Gates and flow-driven prompts read the journaled sets — a mid-flow config edit never flips a live flow. Resolvers are the documented exception: they read **live config** (standalone tool use has no journal), so a mid-flow `artifactRoot` edit can move only where the next file lands.
 
-### 2.2 The still-hard-coded rows (`MODE_PROFILE`, `mode-profile.ts:41`)
+### 2.2 The remaining hard-coded row (`MODE_PROFILE`, `mode-profile.ts:25`)
 
 | Field | work | personal | Where it is used |
 | --- | --- | --- | --- |
-| `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | **defined, no code consumer since PMR-E3HC 3.3** — see the drift note below |
-| `branchRule` | `jira_create_branch` | `ref-prefixed-slug` | **data without a code consumer** — see the drift note below |
 | `phases` | plan, implement, validate, feedback | plan, implement, validate, feedback | `nextPhase` (`flow/orchestrate.ts:36`) |
 
 Both modes run all four phases. Personal `feedback` delivers the PR and
@@ -82,9 +80,23 @@ owning phase differs (work: validate; personal: feedback). PMR-M4D5 removed
 the `acceptsJiraRefs` and `artifactRootEnv` rows: they migrated into the
 registry as `features.plan.jiraRefs` and `modes.<mode>.artifactRoot`.
 
-> **branchRule has no code consumer (verified 2026-12-03).** Only `mode-profile.ts` defines the row; nothing reads `MODE_PROFILE[mode].branchRule`. The actual branch behavior is prose + tool choice + the entry gate: `implement/prompt.ts` `BRANCH_RULES` (`:46-56`) tells the agent to use `jira_create_branch` (work) vs a ref-prefixed conventional branch (personal); the personal ref injection itself lives in the worktree create path (`worktree/index.ts:176-178`, PMR-902B); and which refs reach the work path at all is the `jiraRefs` entry gate (`index.ts:2491`). The row stays as a placeholder until the implement-phase feature migration (an earlier version of this table cited `worktree/branch.ts:184` as its consumer — that citation was wrong).
->
-> **baseResolution has no code consumer since PMR-E3HC 3.3.** The machine consumers (`tools/deviation.ts` deviation gate, `review/review.ts` branch-review base, `tools/code-review-parse.ts` tuicr opener) read the validate feature set's `basePin` row instead — journaled-or-live via `shared/base-pin.ts`: in-flow the run journal's frozen validate slice answers (a mid-flow `basePin` config edit cannot re-anchor an active gate), standalone tool use resolves the live registry value. `buildBasePinStep` (`validate/prompt.ts`) composes the 6a prompt step from the same row. The `baseResolution` row stays defined (mirrored verbatim by `BUILTIN_MODES[mode].features.validate.basePin`, pinned by `test/mode-registry.test.ts`) until the Phase 5 retirement.
+> **PMR-E3HC 5.1 retired the last two decision rows.** `branchRule`
+> (verified consumer-less 2026-12-03): the branch behavior it used to
+> gesture at is prose + tool choice + the entry gate — `implement/prompt.ts`
+> `BRANCH_RULES` (`:46-56`), now selected by the implement feature set's
+> `branchRule` flag (journaled slice via `featuresOf`); the personal ref
+> injection lives in the worktree create path (`worktree/index.ts:176-178`,
+> PMR-902B); and which refs reach the work path at all is the `jiraRefs`
+> entry gate (`index.ts:2491`). An earlier version of this table cited
+> `worktree/branch.ts:184` as the row's consumer — that citation was wrong.
+> `baseResolution`: the machine consumers (`tools/deviation.ts` deviation
+> gate, `review/review.ts` branch-review base, `tools/code-review-parse.ts`
+> tuicr opener) read the validate feature set's `basePin` row instead since
+> PMR-E3HC 3.3 — journaled-or-live via `shared/base-pin.ts`: in-flow the
+> run journal's frozen validate slice answers (a mid-flow `basePin` config
+> edit cannot re-anchor an active gate), standalone tool use resolves the
+> live registry value. `buildBasePinStep` (`validate/prompt.ts`) composes
+> the 6a prompt step from the same row.
 
 Mode-keyed decisions that are **not** in either table (they are prose or branch code):
 
@@ -92,7 +104,7 @@ Mode-keyed decisions that are **not** in either table (they are prose or branch 
 | --- | --- |
 | `flow/loop.ts:251` | `--yolo` is refused in work mode |
 | `plan/prompt.ts:418-475` | the plan prompt composes from the journaled feature set: no route gate when `oneshotRouting` is off (work default), no inline aven steps when `avenDirectRead` is off |
-| `implement/prompt.ts:46-56` | branch derivation + commit-subject ref rule (the prose behind the `branchRule` row) |
+| `implement/prompt.ts:46-56` | branch derivation + commit-subject ref rule (the prose the implement feature set's `branchRule` flag selects) |
 | `validate/prompt.ts:114,220,436+` | review gate + deviation gate appended to both modes; the work branch keeps its landing step (flow_land → push → PR), the personal branch ends at the deviation gate and names flow_land nowhere (PMR-V31Z 1.2 deleted the personal code-review gate) |
 | `validate/review-gate.ts:28` | the `blockers_count` contract the review gate parses (mode-agnostic) |
 | `feedback/prompt.ts:86,165-169` | work PR gate vs personal PR-delivery + wrap-up (`personalPrDeliverySection`, ONE section for yolo and non-yolo) |
