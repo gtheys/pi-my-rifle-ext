@@ -10,7 +10,11 @@
 // implement/retry.ts and the prompt builders are session-side machinery.
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
 import { BUILTIN_MODES } from '../mode-registry.ts'
-import { type LoopRunStatus, readRunPhaseFeatures } from '../run-state.ts'
+import {
+  type EvalGateOutcome,
+  type LoopRunStatus,
+  readRunPhaseFeatures,
+} from '../run-state.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
 import {
   checkCloseout,
@@ -19,7 +23,11 @@ import {
 } from './lifecycle-policy.ts'
 import type { FlowLoopDeps, FlowLoopState } from './loop-deps.ts'
 import { PHASE_LABEL, type Phase } from './orchestrate.ts'
-import { buildPhasePrompt, fixRoundSuffix } from './phase-prompts.ts'
+import {
+  buildPhasePrompt,
+  evalRoundSuffix,
+  fixRoundSuffix,
+} from './phase-prompts.ts'
 import { isPrePromptSettle } from './turn-generation.ts'
 import type { V2EmissionGuard } from './v2-emission.ts'
 import { v2StateForStatus } from './v2-resume.ts'
@@ -195,6 +203,14 @@ export class FlowSettleEngine {
         )
         if (retried) return
       }
+      // AIDEV-NOTE: PMR-XAS2 — graded eval gate: runs AFTER the blockers guard
+      // (review blockers are the harder signal; the eval is re-scored after the
+      // fix round) and BEFORE the label-present/missing split (PMR-5THZ hoist
+      // rationale: a stale 'review-passed' must not survive a below-threshold
+      // eval). Feature freeze: the JOURNALED validate slice decides (PMR-E3HC) —
+      // null journal / null (corrupt) slice / flowEval false = gate off.
+      const evalRouted = await this.retryAfterEval()
+      if (evalRouted) return
     }
     if (!labels.includes(label)) {
       // AIDEV-NOTE: PMR-5THZ — validate never reaches this generic wait: the
@@ -367,27 +383,10 @@ export class FlowSettleEngine {
     // labels: a stale 'review-passed' must not survive the route-back
     // either, because the next implement settle's nextPhase would then
     // skip a fresh validation and jump straight to feedback on the old
-    // pass. removeAvenLabel is idempotent for absent labels
-    // (aven/client.ts), so both removals run unconditionally; EITHER one
-    // failing (dep absent / false / throw) halts fail-closed with
-    // label_reset_failed and consumes no retry.
-    const removeLabel = this.deps.removeAvenLabel
-    let reset = false
-    if (removeLabel !== undefined) {
-      try {
-        const removedImplement = await removeLabel(
-          state.ref,
-          PHASE_LABEL.implement,
-        )
-        const removedValidate = await removeLabel(
-          state.ref,
-          PHASE_LABEL.validate,
-        )
-        reset = removedImplement && removedValidate
-      } catch {
-        reset = false
-      }
-    }
+    // pass. Since PMR-XAS2 the reset mechanics live verbatim in
+    // resetImplementAndValidateLabels — shared with the eval gate's
+    // route-back so both paths prove the identical reset semantics.
+    const reset = await this.resetImplementAndValidateLabels(state.ref)
     if (!reset) {
       await this.host.halt(
         'validate',
@@ -413,6 +412,99 @@ export class FlowSettleEngine {
     // AIDEV-NOTE: the blockers live in the aven note, not in loop state — the
     // suffix points the retried agent at it so the retry fixes something.
     await this.sendPhasePrompt('implement', fixRoundSuffix(state.ref))
+    return true
+  }
+
+  // AIDEV-NOTE: PMR-XAS2 — the PMR-5THZ two-label reset extracted VERBATIM
+  // from retryAfterBlockers so BOTH route-backs (review blockers and the
+  // eval gate) share the exact reset semantics: absent dep → false
+  // (fail-closed), both removals ('active' AND 'review-passed') inside one
+  // try/catch, conjunction decides. Behavior-identical to the pre-extraction
+  // body — the existing PMR-B033/PMR-5THZ pins in test/loop.test.ts prove it,
+  // and the eval-gate matrix in test/loop-eval-gate.test.ts reuses the same
+  // failure knobs. removeAvenLabel is idempotent for absent labels
+  // (aven/client.ts), so both removals run unconditionally; EITHER one
+  // failing (dep absent / false / throw) yields false and the CALLER halts
+  // fail-closed with label_reset_failed, consuming no retry.
+  private async resetImplementAndValidateLabels(ref: string): Promise<boolean> {
+    const removeLabel = this.deps.removeAvenLabel
+    let reset = false
+    if (removeLabel !== undefined) {
+      try {
+        const removedImplement = await removeLabel(ref, PHASE_LABEL.implement)
+        const removedValidate = await removeLabel(ref, PHASE_LABEL.validate)
+        reset = removedImplement && removedValidate
+      } catch {
+        reset = false
+      }
+    }
+    return reset
+  }
+
+  // AIDEV-NOTE: PMR-XAS2 — the rubric-graded eval route-back, mirroring
+  // retryAfterBlockers' structure. The JOURNALED validate slice arms the gate
+  // (readRunPhaseFeatures — PMR-E3HC freeze; a null journal / corrupt slice /
+  // flowEval false means gate off), then the optional readLatestEval dep
+  // supplies the freshest EvalGateOutcome at/after validateStartedAt (the
+  // current validate round). Fail-open BY DESIGN (plan D3): a null status
+  // (no fresh record / unreadable journal / THROWING dep — wrapped here) or a
+  // 'passed' record never blocks; the gate only acts on a POSITIVE
+  // below-threshold outcome — the hard validate signals stay fail-closed.
+  // 'exhausted' halts eval_budget_exhausted; 'below' routes back through the
+  // SAME two-label reset helper as the blockers path. The eval budget lives
+  // in the journaled eval-record ledger (D1), never in loop state.
+  private async retryAfterEval(): Promise<boolean> {
+    const state = this.runState
+    if (state === null) return false
+    const journaled = await readRunPhaseFeatures(state.ref)
+    if (journaled?.validate?.flowEval !== true) return false
+    if (this.deps.readLatestEval === undefined) return false
+    let status: EvalGateOutcome | null = null
+    try {
+      status = await this.deps.readLatestEval(
+        state.ref,
+        state.validateStartedAt,
+      )
+    } catch {
+      status = null
+    }
+    if (status === null || status.kind === 'passed') return false
+    if (status.kind === 'exhausted') {
+      await this.host.halt(
+        'validate',
+        `eval score ${status.score}/${status.threshold} below threshold after ${status.attempts} fix rounds (budget exhausted) — fix the failed rubric dimensions on ${state.ref} and rerun /flow ${state.ref}`,
+        'eval_budget_exhausted',
+      )
+      return true
+    }
+    const reset = await this.resetImplementAndValidateLabels(state.ref)
+    if (!reset) {
+      await this.host.halt(
+        'validate',
+        `could not reset the stale "${PHASE_LABEL.implement}" and "${PHASE_LABEL.validate}" labels on ${state.ref} — the implement fix round would auto-advance on them; check aven and rerun /flow ${state.ref}`,
+        'label_reset_failed',
+      )
+      return true
+    }
+    // AIDEV-NOTE: PMR-XAS2 — blockerRetries is deliberately NOT incremented:
+    // the blockers budget and the eval budget are INDEPENDENT (the eval
+    // budget lives in the journaled eval-record ledger, D1), so an eval
+    // route-back must never consume a blockers retry and vice versa.
+    this.deps.journal({
+      kind: 'note',
+      at: now(),
+      ref: state.ref,
+      text: `validate eval scored ${status.score}/${status.threshold} — below threshold; re-running implement (eval retry ${status.attempts}/${MAX_ATTEMPTS - 1})`,
+    })
+    this.snapshot('running')
+    this.deps.notify(
+      `/flow ${state.ref}: validate eval scored ${status.score}/${status.threshold} — below threshold; re-running implement (eval retry ${status.attempts}/${MAX_ATTEMPTS - 1})`,
+      'info',
+    )
+    // AIDEV-NOTE: like the blockers route-back, the rubric feedback lives in
+    // the aven note, not in loop state — evalRoundSuffix points the retried
+    // agent at the "evaluated-at:" score note listing the failed dimensions.
+    await this.sendPhasePrompt('implement', evalRoundSuffix(state.ref))
     return true
   }
 
