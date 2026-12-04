@@ -4,7 +4,7 @@
 // and bug routing are pi-flow's own playbooks: worktree isolation (PMR-NJYY),
 // branch derivation (driven by the implement feature set's branchRule flag —
 // jira_create_branch tool prose when on, ref-injected conventional branch
-// when off — see BRANCH_RULES / PMR-902B), per-task test+commit cycle,
+// when off — see branchRules / PMR-902B), per-task test+commit cycle,
 // retry budget, escalation.
 
 import { BUILTIN_MODES, type ImplementFeatureSet } from '../mode-registry.ts'
