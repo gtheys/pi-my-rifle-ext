@@ -2,15 +2,25 @@
 // /implement command (same pattern as plan/prompt.ts). Plan routing hands off
 // to the implement-plan-aven skill BY NAME — never reimplemented here. Oneshot
 // and bug routing are pi-flow's own playbooks: worktree isolation (PMR-NJYY),
-// branch derivation (jira_create_branch for work refs; ref-injected
-// conventional branch for personal — feat/<REF>-<slug> during an active flow,
-// bare feat/<slug> outside one, see BRANCH_RULES / PMR-902B), per-task
-// test+commit cycle, retry budget, escalation.
+// branch derivation (driven by the implement feature set's branchRule flag —
+// jira_create_branch tool prose when on, ref-injected conventional branch
+// when off — see BRANCH_RULES / PMR-902B), per-task test+commit cycle,
+// retry budget, escalation.
+
+import { BUILTIN_MODES, type ImplementFeatureSet } from '../mode-registry.ts'
 
 export interface ImplementPromptInput {
   mode: 'work' | 'personal'
   ref: string
   route: 'oneshot' | 'plan' | 'bug'
+  /** PMR-E3HC 2.1 — the mode's resolved implement feature set. Flow-driven
+   *  prompts pass the JOURNALED implement slice (featuresOf in
+   *  flow/phase-prompts.ts; the loop overrides every phase from the run
+   *  journal); standalone /implement passes the LIVE registry resolution
+   *  (commandPhaseInput). Absent = the built-in defaults for the mode (the
+   *  same absent-key fallback featuresOf/readRunPhaseFeatures apply), so
+   *  direct builder calls keep the pre-migration behavior. */
+  features?: ImplementFeatureSet
 }
 
 function commonRules(ref: string): string {
@@ -43,18 +53,47 @@ Hard rules for every task in this phase:
 // prompts/git.md's Jira rule). The plan route's `Subtask: <subtask-ref>`
 // trailer mandate stays byte-identical: this rule sits beside it, and the
 // review gates still derive per-subtask diff ranges from those trailers.
-const BRANCH_RULES = `
+// AIDEV-NOTE: PMR-E3HC 2.1 — the block composes from the implement feature
+// set's branchRule boolean (journaled slice via featuresOf; BUILTIN_MODES
+// fallback when absent) instead of the mode key: true renders the work
+// jira_create_branch tool prose, false the personal conventional branch +
+// ref-after-scope commit subject — regardless of mode. No mode literal
+// selects the prose. The convention lines themselves are byte-identical to
+// the pre-migration shared block; under defaults each mode now composes only
+// its own prose (the pre-migration block carried both). The shared
+// `Subtask: <subtask-ref>` tail stays in BOTH variants — subtask attribution
+// is mode-independent (the review gates derive diff ranges from trailers).
+// Byte baselines: test/phase-prompts.test.ts (WORK_*/PERSONAL_*_EXPECTED).
+const SUBTASK_TRAILER_TAIL = `The Subtask: <subtask-ref> trailer rule is unchanged and still required.`
+
+function branchRules(features: ImplementFeatureSet): string {
+  if (features.branchRule) {
+    return `
 Branch derivation:
 - Work mode: create the branch via the jira_create_branch tool for the ticket ref.
+${SUBTASK_TRAILER_TAIL}`
+  }
+  return `
+Branch derivation:
 - Personal mode: create a conventional branch from the ticket slug via the
   worktree tool — during an active flow the ref is injected automatically
   (feat/<REF>-<slug>, e.g. feat/PMR-AB12-add-save-button); outside a flow,
   bare feat/<slug>.
 Commit subjects (personal mode): embed the flow ref after the scope —
 type(scope): [REF] subject (e.g. feat(pi-flow): [PMR-AB12] add retry budget).
-The Subtask: <subtask-ref> trailer rule is unchanged and still required.`
+${SUBTASK_TRAILER_TAIL}`
+}
 
 export function buildImplementPrompt(input: ImplementPromptInput): string {
+  // AIDEV-NOTE: PMR-E3HC 2.1 — featuresOf-style absent-key fallback (same
+  // contract as PhasePromptInput.features): an absent slice resolves to the
+  // built-in defaults for the mode, so direct builder calls keep the
+  // pre-migration behavior; flow-driven calls pass the journaled slice.
+  let features = input.features
+  if (features === undefined) {
+    features = BUILTIN_MODES[input.mode].features.implement
+  }
+  const rules = branchRules(features)
   const header = `Implement phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}. Route: ${input.route}.`
 
   // AIDEV-NOTE: PMR-JVJN — the plan route used to forbid starting a
@@ -67,7 +106,7 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
     return `${header}
 Invoke the user's implement-plan-aven skill (engineering:implement-plan-aven)
 for ${input.ref} and follow its workflow exactly.
-${BRANCH_RULES}${commonRules(input.ref)}
+${rules}${commonRules(input.ref)}
 - Walk the epic's subtasks IN ORDER (aven epic list) — subtasks carry no
   dependencies (PMR-JVJN); execution order is the N./N.M title prefix
   sort, and only phases chain via aven deps.
@@ -86,7 +125,7 @@ Reproduce-first bug flow for ${input.ref}:
 1. Read the research artifact's evidence and REPRODUCE the bug first — write a failing test that demonstrates it.
 2. Fix the bug; the test must turn green and prove the fix.
 3. Run the full test suite, then commit.
-${BRANCH_RULES}${commonRules(input.ref)}`
+${rules}${commonRules(input.ref)}`
   }
 
   return `${header}
@@ -94,5 +133,5 @@ Oneshot flow for ${input.ref}:
 1. Implement the change in a single implement -> test -> commit cycle.
 2. Run the test suite; it must be green before the commit lands.
 3. Once tests are green AND the commit landed, apply the PHASE COMPLETION LABEL rule above (flow_phase_complete with phase="implement").
-${BRANCH_RULES}${commonRules(input.ref)}`
+${rules}${commonRules(input.ref)}`
 }

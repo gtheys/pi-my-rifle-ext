@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PERSONAL_PR_BODY_SPEC } from '../feedback/prompt.ts'
 import { buildPhasePrompt } from '../flow/phase-prompts.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 
 const BASE = {
   mode: 'personal' as const,
@@ -162,12 +163,14 @@ test('implement: bug route without open children stays bug (PMR-7GQ3)', async ()
   assert.match(result.prompt, /Route: bug/)
 })
 
-// AIDEV-NOTE: PMR-902B 2.1 — text-pin the personal-flow branch/commit
-// conventions in EVERY implement route. BRANCH_RULES is interpolated into the
-// plan, bug and oneshot prompts, so the conventions must show up in all three
-// (ISC-6). The plan route keeps its own `Subtask: <subtask-ref>` trailer
-// mandate byte-identical (ISC-A-2) — the ref rule sits beside it, never
-// replaces it.
+// AIDEV-NOTE: PMR-902B 2.1 — the personal-flow branch/commit conventions
+// used to be text-pinned per route here (ISC-6); since PMR-E3HC 2.1 they are
+// pinned by the composition-equivalence byte baselines below, which carry
+// the exact branchRule=false bytes in EVERY implement route for both modes.
+// The plan route's `Subtask: <subtask-ref>` trailer mandate stays
+// byte-identical (ISC-A-2) — the ref rule sits beside it, never replaces it:
+// SUBTASK_TRAILER_RULE keeps its DF9B-side pin below and its exact bytes are
+// inside the plan-route baselines.
 const SUBTASK_TRAILER_RULE = `- EVERY commit message ends with a \`Subtask: <subtask-ref>\` trailer naming
   the subtask it implements (e.g. "Subtask: PMR-AB12"). The review gates
   derive per-subtask diff ranges from these trailers; a commit without the
@@ -179,48 +182,319 @@ const IMPLEMENT_ROUTES: [string, readonly string[]][] = [
   ['oneshot', ['planned']],
 ]
 
-test('implement: every personal route states the ref-injected branch shape (PMR-902B)', async () => {
-  for (const [route, labels] of IMPLEMENT_ROUTES) {
-    const result = await buildPhasePrompt('implement', { ...BASE, labels })
-    assert.equal(result.kind, 'send')
-    if (result.kind !== 'send') continue
-    assert.ok(
-      result.prompt.includes(`Route: ${route}`),
-      `expected the ${route} route prompt`,
-    )
-    // Branch: <type>/<REF>-<slug> during an active flow, bare feat/<slug> outside.
-    assert.match(result.prompt, /feat\/<REF>-<slug>/)
-    assert.match(result.prompt, /feat\/PMR-AB12-add-save-button/)
-    assert.match(result.prompt, /bare feat\/<slug>/)
-  }
+// AIDEV-NOTE: PMR-E3HC 2.1 — full composition-equivalence byte baselines
+// (mirroring test/plan-prompt.test.ts): the EXACT implement prompt bytes
+// under DEFAULT config for both modes across all three routes, pinned as
+// literals so a future default flip fails the test. The calls omit
+// `features`, so the BUILTIN fallback via featuresOf supplies each mode's
+// default implement set; the prose is selected by the branchRule boolean,
+// never by a mode literal: true renders the work jira_create_branch prose,
+// false the personal conventional <type>/<REF>-<slug> branch + ref-after-
+// scope commit subject. The convention lines are byte-identical to the
+// pre-migration shared block; the deliberate delta is that each mode now
+// composes only its own prose (the pre-migration block carried both).
+// These literals subsume the PMR-902B text pins they replace (ref-injected
+// branch shape, ref-after-scope subject, the shared `Subtask:` trailer
+// tail in every route, the ISC-A-2 plan-route trailer mandate).
+const WORK_PLAN_EXPECTED = `Implement phase (PIV flow). Mode: work. Ref: TP-1. Route: plan.
+Invoke the user's implement-plan-aven skill (engineering:implement-plan-aven)
+for TP-1 and follow its workflow exactly.
+
+Branch derivation:
+- Work mode: create the branch via the jira_create_branch tool for the ticket ref.
+The Subtask: <subtask-ref> trailer rule is unchanged and still required.
+Hard rules for every task in this phase:
+- Implement ONLY inside an isolated git worktree (PMR-NJYY rule). The main checkout is read-only.
+- Retry budget: the flow_run_attempt tool owns it. Run each test attempt and
+  report the outcome via flow_run_attempt (ref=TP-1, result with ok,
+  lastError, commands, hypothesis). The tool permits 3 total attempts (2
+  retries); its escalation result (a tool error naming the commands, last
+  error, and hypothesis, also recorded as an aven note) means STOP and
+  escalate to the human — never silently continue past a red test or past an
+  escalation.
+- Report step evidence via the flow_submit tool after each meaningful
+  boundary (plan written, test run, gate-relevant check) — advisory
+  journaling only, never a substitute for the phase-completion label.
+- Each task = implement -> run tests -> commit. A task is done only when its test run is green AND the commit landed in the worktree.
+- Follow the repo's commit discipline; use conventional commit subjects.
+- Empty verification commits (evidence markers with no diff): use \`chore:\` — or \`docs:\` only if documentation actually changed — never \`test:\` merely because a test command ran (PMR-DF9B).
+- PHASE COMPLETION LABEL: when ALL work for this phase is green and committed, call the flow_phase_complete tool with ref=TP-1 and phase="implement" — it applies the "active" label after re-checking the gates, and its result confirms the label landed. NEVER set the ticket status to "done" in this phase; later phases own that. Direct aven label edits on lifecycle labels are blocked.
+
+- Walk the epic's subtasks IN ORDER (aven epic list) — subtasks carry no
+  dependencies (PMR-JVJN); execution order is the N./N.M title prefix
+  sort, and only phases chain via aven deps.
+- EACH subtask gets its own test run + commit; mark it done only then.
+- When spawning a subagent to implement a subtask, pass the subtask's ref as the spawn's \`subtask\` parameter (subagent tool) so cost attribution follows the work (PI_FLOW_SUBTASK env stamp + journal note). Omit it for scouts and general-purpose workers.
+- EVERY commit message ends with a \`Subtask: <subtask-ref>\` trailer naming
+  the subtask it implements (e.g. "Subtask: PMR-AB12"). The review gates
+  derive per-subtask diff ranges from these trailers; a commit without the
+  trailer is unattributed and will be surfaced as such.
+- Keep working until ALL subtasks are done (each marked done only after its own test run + commit); then set the "active" label on TP-1 — never mark the epic status done in this phase.`
+
+const WORK_BUG_EXPECTED = `Implement phase (PIV flow). Mode: work. Ref: TP-1. Route: bug.
+Reproduce-first bug flow for TP-1:
+1. Read the research artifact's evidence and REPRODUCE the bug first — write a failing test that demonstrates it.
+2. Fix the bug; the test must turn green and prove the fix.
+3. Run the full test suite, then commit.
+
+Branch derivation:
+- Work mode: create the branch via the jira_create_branch tool for the ticket ref.
+The Subtask: <subtask-ref> trailer rule is unchanged and still required.
+Hard rules for every task in this phase:
+- Implement ONLY inside an isolated git worktree (PMR-NJYY rule). The main checkout is read-only.
+- Retry budget: the flow_run_attempt tool owns it. Run each test attempt and
+  report the outcome via flow_run_attempt (ref=TP-1, result with ok,
+  lastError, commands, hypothesis). The tool permits 3 total attempts (2
+  retries); its escalation result (a tool error naming the commands, last
+  error, and hypothesis, also recorded as an aven note) means STOP and
+  escalate to the human — never silently continue past a red test or past an
+  escalation.
+- Report step evidence via the flow_submit tool after each meaningful
+  boundary (plan written, test run, gate-relevant check) — advisory
+  journaling only, never a substitute for the phase-completion label.
+- Each task = implement -> run tests -> commit. A task is done only when its test run is green AND the commit landed in the worktree.
+- Follow the repo's commit discipline; use conventional commit subjects.
+- Empty verification commits (evidence markers with no diff): use \`chore:\` — or \`docs:\` only if documentation actually changed — never \`test:\` merely because a test command ran (PMR-DF9B).
+- PHASE COMPLETION LABEL: when ALL work for this phase is green and committed, call the flow_phase_complete tool with ref=TP-1 and phase="implement" — it applies the "active" label after re-checking the gates, and its result confirms the label landed. NEVER set the ticket status to "done" in this phase; later phases own that. Direct aven label edits on lifecycle labels are blocked.
+`
+
+const WORK_ONESHOT_EXPECTED = `Implement phase (PIV flow). Mode: work. Ref: TP-1. Route: oneshot.
+Oneshot flow for TP-1:
+1. Implement the change in a single implement -> test -> commit cycle.
+2. Run the test suite; it must be green before the commit lands.
+3. Once tests are green AND the commit landed, apply the PHASE COMPLETION LABEL rule above (flow_phase_complete with phase="implement").
+
+Branch derivation:
+- Work mode: create the branch via the jira_create_branch tool for the ticket ref.
+The Subtask: <subtask-ref> trailer rule is unchanged and still required.
+Hard rules for every task in this phase:
+- Implement ONLY inside an isolated git worktree (PMR-NJYY rule). The main checkout is read-only.
+- Retry budget: the flow_run_attempt tool owns it. Run each test attempt and
+  report the outcome via flow_run_attempt (ref=TP-1, result with ok,
+  lastError, commands, hypothesis). The tool permits 3 total attempts (2
+  retries); its escalation result (a tool error naming the commands, last
+  error, and hypothesis, also recorded as an aven note) means STOP and
+  escalate to the human — never silently continue past a red test or past an
+  escalation.
+- Report step evidence via the flow_submit tool after each meaningful
+  boundary (plan written, test run, gate-relevant check) — advisory
+  journaling only, never a substitute for the phase-completion label.
+- Each task = implement -> run tests -> commit. A task is done only when its test run is green AND the commit landed in the worktree.
+- Follow the repo's commit discipline; use conventional commit subjects.
+- Empty verification commits (evidence markers with no diff): use \`chore:\` — or \`docs:\` only if documentation actually changed — never \`test:\` merely because a test command ran (PMR-DF9B).
+- PHASE COMPLETION LABEL: when ALL work for this phase is green and committed, call the flow_phase_complete tool with ref=TP-1 and phase="implement" — it applies the "active" label after re-checking the gates, and its result confirms the label landed. NEVER set the ticket status to "done" in this phase; later phases own that. Direct aven label edits on lifecycle labels are blocked.
+`
+
+const PERSONAL_PLAN_EXPECTED = `Implement phase (PIV flow). Mode: personal. Ref: TP-1. Route: plan.
+Invoke the user's implement-plan-aven skill (engineering:implement-plan-aven)
+for TP-1 and follow its workflow exactly.
+
+Branch derivation:
+- Personal mode: create a conventional branch from the ticket slug via the
+  worktree tool — during an active flow the ref is injected automatically
+  (feat/<REF>-<slug>, e.g. feat/PMR-AB12-add-save-button); outside a flow,
+  bare feat/<slug>.
+Commit subjects (personal mode): embed the flow ref after the scope —
+type(scope): [REF] subject (e.g. feat(pi-flow): [PMR-AB12] add retry budget).
+The Subtask: <subtask-ref> trailer rule is unchanged and still required.
+Hard rules for every task in this phase:
+- Implement ONLY inside an isolated git worktree (PMR-NJYY rule). The main checkout is read-only.
+- Retry budget: the flow_run_attempt tool owns it. Run each test attempt and
+  report the outcome via flow_run_attempt (ref=TP-1, result with ok,
+  lastError, commands, hypothesis). The tool permits 3 total attempts (2
+  retries); its escalation result (a tool error naming the commands, last
+  error, and hypothesis, also recorded as an aven note) means STOP and
+  escalate to the human — never silently continue past a red test or past an
+  escalation.
+- Report step evidence via the flow_submit tool after each meaningful
+  boundary (plan written, test run, gate-relevant check) — advisory
+  journaling only, never a substitute for the phase-completion label.
+- Each task = implement -> run tests -> commit. A task is done only when its test run is green AND the commit landed in the worktree.
+- Follow the repo's commit discipline; use conventional commit subjects.
+- Empty verification commits (evidence markers with no diff): use \`chore:\` — or \`docs:\` only if documentation actually changed — never \`test:\` merely because a test command ran (PMR-DF9B).
+- PHASE COMPLETION LABEL: when ALL work for this phase is green and committed, call the flow_phase_complete tool with ref=TP-1 and phase="implement" — it applies the "active" label after re-checking the gates, and its result confirms the label landed. NEVER set the ticket status to "done" in this phase; later phases own that. Direct aven label edits on lifecycle labels are blocked.
+
+- Walk the epic's subtasks IN ORDER (aven epic list) — subtasks carry no
+  dependencies (PMR-JVJN); execution order is the N./N.M title prefix
+  sort, and only phases chain via aven deps.
+- EACH subtask gets its own test run + commit; mark it done only then.
+- When spawning a subagent to implement a subtask, pass the subtask's ref as the spawn's \`subtask\` parameter (subagent tool) so cost attribution follows the work (PI_FLOW_SUBTASK env stamp + journal note). Omit it for scouts and general-purpose workers.
+- EVERY commit message ends with a \`Subtask: <subtask-ref>\` trailer naming
+  the subtask it implements (e.g. "Subtask: PMR-AB12"). The review gates
+  derive per-subtask diff ranges from these trailers; a commit without the
+  trailer is unattributed and will be surfaced as such.
+- Keep working until ALL subtasks are done (each marked done only after its own test run + commit); then set the "active" label on TP-1 — never mark the epic status done in this phase.`
+
+const PERSONAL_BUG_EXPECTED = `Implement phase (PIV flow). Mode: personal. Ref: TP-1. Route: bug.
+Reproduce-first bug flow for TP-1:
+1. Read the research artifact's evidence and REPRODUCE the bug first — write a failing test that demonstrates it.
+2. Fix the bug; the test must turn green and prove the fix.
+3. Run the full test suite, then commit.
+
+Branch derivation:
+- Personal mode: create a conventional branch from the ticket slug via the
+  worktree tool — during an active flow the ref is injected automatically
+  (feat/<REF>-<slug>, e.g. feat/PMR-AB12-add-save-button); outside a flow,
+  bare feat/<slug>.
+Commit subjects (personal mode): embed the flow ref after the scope —
+type(scope): [REF] subject (e.g. feat(pi-flow): [PMR-AB12] add retry budget).
+The Subtask: <subtask-ref> trailer rule is unchanged and still required.
+Hard rules for every task in this phase:
+- Implement ONLY inside an isolated git worktree (PMR-NJYY rule). The main checkout is read-only.
+- Retry budget: the flow_run_attempt tool owns it. Run each test attempt and
+  report the outcome via flow_run_attempt (ref=TP-1, result with ok,
+  lastError, commands, hypothesis). The tool permits 3 total attempts (2
+  retries); its escalation result (a tool error naming the commands, last
+  error, and hypothesis, also recorded as an aven note) means STOP and
+  escalate to the human — never silently continue past a red test or past an
+  escalation.
+- Report step evidence via the flow_submit tool after each meaningful
+  boundary (plan written, test run, gate-relevant check) — advisory
+  journaling only, never a substitute for the phase-completion label.
+- Each task = implement -> run tests -> commit. A task is done only when its test run is green AND the commit landed in the worktree.
+- Follow the repo's commit discipline; use conventional commit subjects.
+- Empty verification commits (evidence markers with no diff): use \`chore:\` — or \`docs:\` only if documentation actually changed — never \`test:\` merely because a test command ran (PMR-DF9B).
+- PHASE COMPLETION LABEL: when ALL work for this phase is green and committed, call the flow_phase_complete tool with ref=TP-1 and phase="implement" — it applies the "active" label after re-checking the gates, and its result confirms the label landed. NEVER set the ticket status to "done" in this phase; later phases own that. Direct aven label edits on lifecycle labels are blocked.
+`
+
+const PERSONAL_ONESHOT_EXPECTED = `Implement phase (PIV flow). Mode: personal. Ref: TP-1. Route: oneshot.
+Oneshot flow for TP-1:
+1. Implement the change in a single implement -> test -> commit cycle.
+2. Run the test suite; it must be green before the commit lands.
+3. Once tests are green AND the commit landed, apply the PHASE COMPLETION LABEL rule above (flow_phase_complete with phase="implement").
+
+Branch derivation:
+- Personal mode: create a conventional branch from the ticket slug via the
+  worktree tool — during an active flow the ref is injected automatically
+  (feat/<REF>-<slug>, e.g. feat/PMR-AB12-add-save-button); outside a flow,
+  bare feat/<slug>.
+Commit subjects (personal mode): embed the flow ref after the scope —
+type(scope): [REF] subject (e.g. feat(pi-flow): [PMR-AB12] add retry budget).
+The Subtask: <subtask-ref> trailer rule is unchanged and still required.
+Hard rules for every task in this phase:
+- Implement ONLY inside an isolated git worktree (PMR-NJYY rule). The main checkout is read-only.
+- Retry budget: the flow_run_attempt tool owns it. Run each test attempt and
+  report the outcome via flow_run_attempt (ref=TP-1, result with ok,
+  lastError, commands, hypothesis). The tool permits 3 total attempts (2
+  retries); its escalation result (a tool error naming the commands, last
+  error, and hypothesis, also recorded as an aven note) means STOP and
+  escalate to the human — never silently continue past a red test or past an
+  escalation.
+- Report step evidence via the flow_submit tool after each meaningful
+  boundary (plan written, test run, gate-relevant check) — advisory
+  journaling only, never a substitute for the phase-completion label.
+- Each task = implement -> run tests -> commit. A task is done only when its test run is green AND the commit landed in the worktree.
+- Follow the repo's commit discipline; use conventional commit subjects.
+- Empty verification commits (evidence markers with no diff): use \`chore:\` — or \`docs:\` only if documentation actually changed — never \`test:\` merely because a test command ran (PMR-DF9B).
+- PHASE COMPLETION LABEL: when ALL work for this phase is green and committed, call the flow_phase_complete tool with ref=TP-1 and phase="implement" — it applies the "active" label after re-checking the gates, and its result confirms the label landed. NEVER set the ticket status to "done" in this phase; later phases own that. Direct aven label edits on lifecycle labels are blocked.
+`
+
+test('implement composition equivalence: work plan route renders the pinned branchRule=true bytes', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    mode: 'work',
+    labels: ['planned', 'plan'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, WORK_PLAN_EXPECTED)
 })
 
-test('implement: every personal route states the ref-after-scope commit subject (PMR-902B)', async () => {
-  for (const [, labels] of IMPLEMENT_ROUTES) {
-    const result = await buildPhasePrompt('implement', { ...BASE, labels })
-    assert.equal(result.kind, 'send')
-    if (result.kind !== 'send') continue
-    // Subject: type(scope): [REF] subject — ref AFTER the scope (user-decided).
-    assert.match(result.prompt, /type\(scope\): \[REF\] subject/)
-    assert.match(
-      result.prompt,
-      /feat\(pi-flow\): \[PMR-AB12\] add retry budget/,
-    )
-    assert.match(
-      result.prompt,
-      /Subtask: <subtask-ref> trailer rule is unchanged/,
-    )
-  }
+test('implement composition equivalence: work bug route renders the pinned branchRule=true bytes', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    mode: 'work',
+    labels: ['planned', 'bug'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, WORK_BUG_EXPECTED)
 })
 
-test('implement: plan route keeps the Subtask: trailer mandate byte-identical (PMR-902B ISC-A-2)', async () => {
+test('implement composition equivalence: work oneshot route renders the pinned branchRule=true bytes', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    mode: 'work',
+    labels: ['planned'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, WORK_ONESHOT_EXPECTED)
+})
+
+test('implement composition equivalence: personal plan route renders the pinned branchRule=false bytes', async () => {
   const result = await buildPhasePrompt('implement', {
     ...BASE,
     labels: ['planned', 'plan'],
   })
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
-  assert.ok(result.prompt.includes(SUBTASK_TRAILER_RULE))
+  assert.equal(result.prompt, PERSONAL_PLAN_EXPECTED)
+})
+
+test('implement composition equivalence: personal bug route renders the pinned branchRule=false bytes', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned', 'bug'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, PERSONAL_BUG_EXPECTED)
+})
+
+test('implement composition equivalence: personal oneshot route renders the pinned branchRule=false bytes', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, PERSONAL_ONESHOT_EXPECTED)
+})
+
+// AIDEV-NOTE: PMR-E3HC 2.1 — flag on/off composition cases: the branchRule
+// boolean — not the mode key — selects the branch prose, so flipping it must
+// re-prose ANY mode's prompt. True renders the work jira_create_branch
+// prose; false the personal conventional branch + ref-after-scope commit
+// subject (the PMR-902B conventions, unchanged bytes).
+test('implement: branchRule=true composes the work branch prose regardless of mode (PMR-E3HC)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned'],
+    features: {
+      ...BUILTIN_MODES.personal.features,
+      implement: { branchRule: true },
+    },
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /jira_create_branch/)
+  assert.doesNotMatch(result.prompt, /feat\/<REF>-<slug>/)
+  assert.doesNotMatch(result.prompt, /Commit subjects \(personal mode\)/)
+})
+
+test('implement: branchRule=false composes the conventional branch prose regardless of mode (PMR-E3HC)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    mode: 'work',
+    labels: ['planned'],
+    features: {
+      ...BUILTIN_MODES.work.features,
+      implement: { branchRule: false },
+    },
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  // Branch: <type>/<REF>-<slug> during an active flow, bare feat/<slug> outside.
+  assert.match(result.prompt, /feat\/<REF>-<slug>/)
+  assert.match(result.prompt, /feat\/PMR-AB12-add-save-button/)
+  // Subject: type(scope): [REF] subject — ref AFTER the scope (user-decided).
+  assert.match(result.prompt, /type\(scope\): \[REF\] subject/)
+  assert.match(
+    result.prompt,
+    /Subtask: <subtask-ref> trailer rule is unchanged/,
+  )
+  assert.doesNotMatch(result.prompt, /jira_create_branch/)
 })
 
 // AIDEV-NOTE: PMR-DF9B — empty verification evidence-marker commits (no diff;
