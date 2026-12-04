@@ -1,0 +1,98 @@
+{
+  "version": 1,
+  "threshold": 80,
+  "dimensions": [
+    {
+      "id": "spec-adherence",
+      "label": "Spec adherence",
+      "checks": [],
+      "judge": {
+        "promptHint": "Does the diff implement the ticket's acceptance criteria and plan.md without unrequested scope?"
+      }
+    },
+    {
+      "id": "test-coverage",
+      "label": "Test coverage",
+      "checks": [
+        {
+          "id": "tests-paired-with-source",
+          "kind": "paths-paired-if",
+          "weight": 25,
+          "when": "packages/pi-flow/**/*.ts",
+          "then": "packages/pi-flow/test/**/*.test.ts",
+          "description": "source changes under packages/pi-flow must land with test changes"
+        }
+      ]
+    },
+    {
+      "id": "regression-safety",
+      "label": "Regression safety",
+      "checks": [
+        {
+          "id": "suite-green",
+          "kind": "command-clean",
+          "weight": 30,
+          "command": "bun run test",
+          "description": "the repo test suite exits 0 in the flow worktree"
+        }
+      ]
+    },
+    {
+      "id": "conventions",
+      "label": "Conventions",
+      "checks": [
+        {
+          "id": "no-ternaries",
+          "kind": "pattern-absent",
+          "weight": 8,
+          "pattern": "[^?.]\\?[^?:]{1,80}:",
+          "description": "added lines contain no ternary expressions (heuristic — see the eval-core AIDEV note)"
+        },
+        {
+          "id": "ts-import-suffix",
+          "kind": "pattern-absent",
+          "weight": 7,
+          "pattern": "^import\\s+[^;]*from\\s+['\"][.][^'\"]*(?<!\\.ts)['\"]",
+          "description": "relative imports carry an explicit .ts suffix"
+        },
+        {
+          "id": "aidev-anchors",
+          "kind": "pattern-present",
+          "weight": 5,
+          "pattern": "^\\+.*AIDEV-",
+          "minCount": 1,
+          "description": "the diff carries at least one AIDEV- anchor comment"
+        },
+        {
+          "id": "biome-clean",
+          "kind": "command-clean",
+          "weight": 10,
+          "command": "bun run lint",
+          "description": "Biome lint exits 0 in the flow worktree"
+        }
+      ]
+    },
+    {
+      "id": "docs-schema-sync",
+      "label": "Docs & schema sync",
+      "checks": [
+        {
+          "id": "schema-mirror-sync",
+          "kind": "paths-paired-if",
+          "weight": 10,
+          "when": "packages/pi-flow/config.ts",
+          "then": "packages/pi-flow/config.schema.json",
+          "description": "a config schema change must regenerate its checked-in mirror"
+        },
+        {
+          "id": "docs-paired-with-flow-code",
+          "kind": "paths-paired-if",
+          "weight": 5,
+          "when": "packages/pi-flow/flow/**/*.ts",
+          "then": "openwiki/**",
+          "description": "flow-module changes land with openwiki updates where the contract requires"
+        }
+      ]
+    }
+  ]
+}
