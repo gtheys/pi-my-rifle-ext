@@ -286,6 +286,19 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   is re-resolved after the verdict (moved = `stale`, gate re-runs); accepted
   and rejected verdicts are journaled as `gate-decision` events citing the
   pinned `targetId`),
+  `flow_eval` (validate-phase graded eval gate, PMR-XAS2: resolves the bound
+  flow worktree + the SAME pinned diff range the deviation gate uses, scores
+  it against a TypeBox-validated rubric (`resolveRubricPath`:
+  `<artifactRoot>/<repo>/rubrics/flow-eval-rubric.json`, else repo-local
+  `flow-eval-rubric.json`, else the shipped `validate/default-rubric.json`;
+  deterministic checks only — the `judge` slot is validated and reported
+  skipped), posts the structured `evaluated-at:` score note on the ref and
+  journals an `eval-record` budget event (last-wins; after the 3rd
+  below-threshold score the tool refuses further calls for the ref); at the
+  validate settle a fresh below-threshold record routes back to implement
+  with per-dimension feedback (`evalRoundSuffix`, two-label reset) and an
+  exhausted budget halts `eval_budget_exhausted`; feature-gated
+  `features.validate.flowEval`, default off, journaled),
   `code_review` (STANDALONE ad-hoc human-review tool since PMR-V31Z 7.2 —
   no flow phase calls it and a verdict carries no run-journal authority:
   resolves the ref's worktree incl. external ones (binding → aven note →

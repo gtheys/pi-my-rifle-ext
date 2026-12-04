@@ -35,7 +35,7 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   `gh pr create` — route-free since PMR-V31Z; the PR is the delivery in
   both modes.
 - `flow_run_attempt` — records each test attempt against the retry budget.
-- `deviation_review` / `code_review` — validate-phase gates (see step 3).
+- `deviation_review` / `code_review` / `flow_eval` — validate-phase gates (see step 3; `flow_eval` is the feature-gated graded eval gate, default off).
 - `spec_publish` — publishes an approved plan after `spec_approve`.
 - `spec_approve` — the only path from plan-state `review` → `approved`,
   receipt-gated: the HUMAN runs `/flow answer <ref> approve` first (human-only
@@ -86,7 +86,14 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
    halt) was deleted with the merge-main mechanism — landing is route-free
    PR delivery owned by feedback. Work still lands inside validate:
    `flow_land` → push + PR + Jira evidence comment. `flow_land` is
-   single-use and ref-scoped.
+   single-use and ref-scoped. When the journaled validate slice has
+   `flowEval: true` (default off, PMR-XAS2), the prompt adds an eval step
+   and the settle runs the **eval gate**: the agent's `flow_eval` tool
+   scores the pinned diff against the repo's rubric (posts the
+   `evaluated-at:` score note, journals an `eval-record` event); a
+   below-threshold score routes back to implement with `evalRoundSuffix`
+   feedback (3-attempt budget in the journal), and the exhausted budget
+   halts `eval_budget_exhausted`.
 4. **Feedback** — work: `/sonarqube` + `/pr-quality` triage (mechanical
    fixes committed; anything behavioral → new task through the gates);
    personal: the **PR-delivery phase** (`personalPrDeliverySection`,
