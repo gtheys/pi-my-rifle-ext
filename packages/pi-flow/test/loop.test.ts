@@ -198,7 +198,7 @@ test('start: the plan prompt composes from the JOURNALED feature set (PMR-M4D5 2
       // sent prompt must follow the JOURNAL, not the input
       promptInput: {
         ...PROMPT_INPUT,
-        features: { ...BUILTIN_MODES.personal.features.plan },
+        features: { ...BUILTIN_MODES.personal.features },
       },
     })
     assert.equal(h.sent.length, 1)

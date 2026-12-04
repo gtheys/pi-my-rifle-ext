@@ -65,8 +65,9 @@ export interface PlanPromptInput {
    *  receipt-gated prose (documented edge case). */
   yolo?: boolean
   /** The mode's resolved plan feature set. Flow-driven prompts pass the
-   *  JOURNALED snapshot (readRunFeatures); standalone /plan passes the LIVE
-   *  registry resolution (commandPhaseInput). */
+   *  JOURNALED plan slice (the loop reads readRunPhaseFeatures and overrides
+   *  every phase); standalone /plan passes the LIVE registry resolution
+   *  (commandPhaseInput). */
   features: PlanFeatureSet
 }
 

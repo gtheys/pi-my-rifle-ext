@@ -13,10 +13,23 @@ import type { FlowReason, FlowState } from './flow/vocabulary.ts'
 import { FLOW_REASONS, FLOW_STATES } from './flow/vocabulary.ts'
 import {
   BUILTIN_MODES,
+  FEEDBACK_FEATURE_KEYS,
+  type FeedbackFeatureSet,
+  type FeedbackFeatureSnapshot,
+  IMPLEMENT_FEATURE_KEYS,
+  type ImplementFeatureSet,
+  type ImplementFeatureSnapshot,
+  isFeedbackFeatureSnapshot,
+  isImplementFeatureSnapshot,
   isPlanFeatureSnapshot,
+  isValidateFeatureSnapshot,
+  type ModeFeatures,
   PLAN_FEATURE_KEYS,
   type PlanFeatureSet,
   type PlanFeatureSnapshot,
+  VALIDATE_FEATURE_KEYS,
+  type ValidateFeatureSet,
+  type ValidateFeatureSnapshot,
 } from './mode-registry.ts'
 import { isFullSha, sha256Hex } from './validate/gate-target.ts'
 import type { WorkMode } from './work-mode.ts'
@@ -42,6 +55,19 @@ export type GateDecisionStatus =
   | 'echo-missing'
   | 'target-mismatch'
   | 'stale'
+
+/**
+ * The per-phase feature snapshot record the run-start event carries. Each
+ * phase key is present only when that phase's resolved set differs from the
+ * built-in defaults for the journaled mode (per-phase omit-when-default —
+ * featuresSnapshotForJournal).
+ */
+export interface PhaseFeatureSnapshots {
+  plan?: PlanFeatureSnapshot
+  implement?: ImplementFeatureSnapshot
+  validate?: ValidateFeatureSnapshot
+  feedback?: FeedbackFeatureSnapshot
+}
 
 // AIDEV-NOTE: PMR-4S6V — command receipts: one per COMMITTED gate
 // transition; duplicates adopt the stored receipt instead of repeating the
@@ -150,21 +176,30 @@ export type FlowRunEvent =
        * at start, for old journals and new non-oneshot runs alike. */
       oneshot?: boolean
       /**
-       * AIDEV-NOTE: PMR-M4D5 — plan-phase feature freeze AT run-start: the
-       * FULLY-RESOLVED plan feature set (all five closed keys) the /flow
-       * entry resolved, journaled so mid-flow config edits never flip a live
-       * flow (gates/prompts read this snapshot, not live config). Additive
-       * only — the projection ignores it (the applyEvent run-start fold
-       * builds its state from fixed fields; pinned by
-       * test/run-state-tracking.test.ts). The key is OMITTED (never written
-       * as undefined) when the set equals the built-in defaults for the
-       * journaled mode (featuresSnapshotForJournal), so default-config
-       * run-start lines stay byte-identical to the pre-M4D5 shape and old
-       * journals (no key) stay valid. Readers: readRunFeatures — absent key
-       * resolves to the built-in defaults FOR THE JOURNALED MODE; an invalid
-       * snapshot (unknown key / bad value, isPlanFeatureSnapshot) fails
-       * closed to null. */
-      features?: { plan: PlanFeatureSnapshot }
+       * AIDEV-NOTE: PMR-M4D5 — feature freeze AT run-start: the
+       * FULLY-RESOLVED feature sets the /flow entry resolved, journaled so
+       * mid-flow config edits never flip a live flow (gates/prompts read
+       * these snapshots, not live config). Additive only — the projection
+       * ignores it (the applyEvent run-start fold builds its state from
+       * fixed fields; pinned by test/run-state-tracking.test.ts). The key is
+       * OMITTED (never written as undefined) when EVERY phase equals the
+       * built-in defaults for the journaled mode
+       * (featuresSnapshotForJournal), so default-config run-start lines stay
+       * byte-identical to the pre-M4D5 shape and old journals (no key) stay
+       * valid. Readers (runPhaseFeaturesFromEvents / readRunFeatures /
+       * readRunPhaseFeatures): an absent record AND an absent phase key
+       * resolve to the built-in defaults FOR THE JOURNALED MODE; an invalid
+       * snapshot (unknown key / bad value, is<Phase>FeatureSnapshot) fails
+       * closed to null.
+       * AIDEV-NOTE: PMR-E3HC — widened from the plan-only record to the
+       * PER-PHASE record (plan/implement/validate/feedback, each optional):
+       * each phase is omitted when its set equals the built-in defaults, so
+       * an implement-only custom config journals features.implement without
+       * a plan key. The phase validators landed in the SAME change as the
+       * first writer of these keys (the run-start re-journal in index.ts) —
+       * journal parsing is lenient and would otherwise silently no-op them.
+       */
+      features?: PhaseFeatureSnapshots
     }
   | {
       kind: 'phase-start'
@@ -516,28 +551,84 @@ export function runTracking(
 
 /**
  * AIDEV-NOTE: PMR-M4D5 — the run-start journal write seam's omit-when-default
- * decision: return the frozen snapshot ONLY when the resolved set differs
- * from the built-in defaults for the journaled mode, so a default-config
- * run-start event is byte-identical to the pre-M4D5 shape (the features key
- * is never written as undefined — same discipline as title/oneshot). The
- * caller assigns the snapshot onto the event only when this returns a value.
+ * decision. AIDEV-NOTE: PMR-E3HC — widened to the PER-PHASE record: each
+ * phase is snapshotted ONLY when its resolved set differs from the built-in
+ * defaults for the journaled mode; when every phase matches, the whole
+ * features key is omitted (the caller assigns the record onto the event only
+ * when this returns a value) — a default-config run-start event stays
+ * byte-identical to the pre-M4D5 shape (the key is never written as
+ * undefined, same discipline as title/oneshot), and a default phase never
+ * changes the line next to a custom one.
  */
 export function featuresSnapshotForJournal(
   mode: WorkMode,
-  features: PlanFeatureSet,
-): { plan: PlanFeatureSnapshot } | undefined {
-  const defaults = BUILTIN_MODES[mode].features.plan
-  for (const key of PLAN_FEATURE_KEYS) {
-    if (features[key] !== defaults[key]) {
-      return { plan: { ...features } }
-    }
+  features: ModeFeatures,
+): PhaseFeatureSnapshots | undefined {
+  const defaults = BUILTIN_MODES[mode].features
+  const snapshots: PhaseFeatureSnapshots = {}
+  if (anyKeyDiffers(features.plan, defaults.plan, PLAN_FEATURE_KEYS)) {
+    snapshots.plan = { ...features.plan }
   }
-  return undefined
+  if (
+    anyKeyDiffers(
+      features.implement,
+      defaults.implement,
+      IMPLEMENT_FEATURE_KEYS,
+    )
+  ) {
+    snapshots.implement = { ...features.implement }
+  }
+  if (
+    anyKeyDiffers(features.validate, defaults.validate, VALIDATE_FEATURE_KEYS)
+  ) {
+    snapshots.validate = { ...features.validate }
+  }
+  if (
+    anyKeyDiffers(features.feedback, defaults.feedback, FEEDBACK_FEATURE_KEYS)
+  ) {
+    snapshots.feedback = { ...features.feedback }
+  }
+  if (
+    snapshots.plan === undefined &&
+    snapshots.implement === undefined &&
+    snapshots.validate === undefined &&
+    snapshots.feedback === undefined
+  ) {
+    return undefined
+  }
+  return snapshots
+}
+
+/** True when any closed-registry key of a phase's set differs from the default. */
+function anyKeyDiffers<T extends object>(
+  features: T,
+  defaults: T,
+  keys: readonly (keyof T)[],
+): boolean {
+  for (const key of keys) {
+    if (features[key] !== defaults[key]) return true
+  }
+  return false
 }
 
 /** Fresh copy of a mode's built-in plan defaults (never expose BUILTIN_MODES). */
 function builtinPlanFeatures(mode: WorkMode): PlanFeatureSet {
   return { ...BUILTIN_MODES[mode].features.plan }
+}
+
+/** Fresh copy of a mode's built-in implement defaults (never expose BUILTIN_MODES). */
+function builtinImplementFeatures(mode: WorkMode): ImplementFeatureSet {
+  return { ...BUILTIN_MODES[mode].features.implement }
+}
+
+/** Fresh copy of a mode's built-in validate defaults (never expose BUILTIN_MODES). */
+function builtinValidateFeatures(mode: WorkMode): ValidateFeatureSet {
+  return { ...BUILTIN_MODES[mode].features.validate }
+}
+
+/** Fresh copy of a mode's built-in feedback defaults (never expose BUILTIN_MODES). */
+function builtinFeedbackFeatures(mode: WorkMode): FeedbackFeatureSet {
+  return { ...BUILTIN_MODES[mode].features.feedback }
 }
 
 export interface RunInputRecord {
@@ -1468,31 +1559,108 @@ export async function readRunMode(ref: string): Promise<WorkMode | null> {
 }
 
 /**
+ * The per-phase feature freeze read over journal events. Each slice follows
+ * the plan-phase fallback contract independently; null = fail-closed (no
+ * run-start, or an invalid snapshot for that slice).
+ */
+export interface RunPhaseFeatures {
+  plan: PlanFeatureSet | null
+  implement: ImplementFeatureSet | null
+  validate: ValidateFeatureSet | null
+  feedback: FeedbackFeatureSet | null
+}
+
+/**
+ * AIDEV-NOTE: PMR-E3HC — the fail-closed per-phase fold shared by every
+ * reader below; exactly the plan-phase fallback semantics per phase:
+ *   - absent features record (old journals, default-config runs) → built-in
+ *     defaults for the journaled mode;
+ *   - absent phase key inside a record (per-phase omit-when-default) →
+ *     built-in defaults for the journaled mode;
+ *   - valid phase snapshot → the journaled snapshot;
+ *   - invalid phase snapshot (unknown key / bad value) → null (fail closed);
+ *   - corrupt record (features not an object — journal parsing is lenient)
+ *     → null (fail closed; never a partial trust of a corrupt event).
+ */
+function phaseFeaturesOf<S>(
+  mode: WorkMode,
+  record: unknown,
+  pick: (snapshots: PhaseFeatureSnapshots) => unknown,
+  isValid: (value: unknown) => value is S,
+  builtin: (mode: WorkMode) => S,
+): S | null {
+  if (record === undefined) return builtin(mode)
+  if (typeof record !== 'object' || record === null) return null
+  const snapshot = pick(record as PhaseFeatureSnapshots)
+  if (snapshot === undefined) return builtin(mode)
+  if (isValid(snapshot)) return snapshot
+  return null
+}
+
+/**
  * AIDEV-NOTE: PMR-M4D5 — PURE feature-freeze provenance over journal events,
  * mirroring readRunMode: the LAST run-start event wins, and the answer is
  * null when the journal has no run-start (fail-closed — consumers refuse or
  * fall back per policy). The ONLY non-null fallback: a run-start WITHOUT a
- * features key (old journals, default-config runs) resolves to the built-in
- * defaults FOR THE JOURNALED MODE — never live config. A run-start WITH an
- * invalid features object (unknown key / bad value, isPlanFeatureSnapshot)
- * makes the event invalid and the read fail closed (null) — never a partial
- * trust of a corrupt snapshot.
+ * features key (old journals, default-config runs) — and, since PMR-E3HC, a
+ * features record WITHOUT a plan key (per-phase omit-when-default) —
+ * resolves to the built-in defaults FOR THE JOURNALED MODE — never live
+ * config. A run-start WITH an invalid plan features object (unknown key /
+ * bad value, isPlanFeatureSnapshot) makes the event invalid and the read
+ * fail closed (null) — never a partial trust of a corrupt snapshot.
  */
 export function runFeaturesFromEvents(
   events: readonly FlowRunEvent[],
 ): PlanFeatureSet | null {
-  let features: PlanFeatureSet | null = null
+  return runPhaseFeaturesFromEvents(events).plan
+}
+
+/**
+ * AIDEV-NOTE: PMR-E3HC — the PER-PHASE pure feature-freeze provenance over
+ * journal events (see phaseFeaturesOf for the per-phase fallback contract):
+ * the LAST run-start event wins per phase, and each slice is fail-closed
+ * (null) independently — a corrupt implement slice never poisons a valid
+ * plan slice. The plan slice is exactly runFeaturesFromEvents.
+ */
+export function runPhaseFeaturesFromEvents(
+  events: readonly FlowRunEvent[],
+): RunPhaseFeatures {
+  let plan: PlanFeatureSet | null = null
+  let implement: ImplementFeatureSet | null = null
+  let validate: ValidateFeatureSet | null = null
+  let feedback: FeedbackFeatureSet | null = null
   for (const event of events) {
     if (event.kind !== 'run-start') continue
-    if (event.features === undefined) {
-      features = builtinPlanFeatures(event.mode)
-    } else if (isPlanFeatureSnapshot(event.features.plan)) {
-      features = event.features.plan
-    } else {
-      features = null
-    }
+    plan = phaseFeaturesOf(
+      event.mode,
+      event.features,
+      (snapshots) => snapshots.plan,
+      isPlanFeatureSnapshot,
+      builtinPlanFeatures,
+    )
+    implement = phaseFeaturesOf(
+      event.mode,
+      event.features,
+      (snapshots) => snapshots.implement,
+      isImplementFeatureSnapshot,
+      builtinImplementFeatures,
+    )
+    validate = phaseFeaturesOf(
+      event.mode,
+      event.features,
+      (snapshots) => snapshots.validate,
+      isValidateFeatureSnapshot,
+      builtinValidateFeatures,
+    )
+    feedback = phaseFeaturesOf(
+      event.mode,
+      event.features,
+      (snapshots) => snapshots.feedback,
+      isFeedbackFeatureSnapshot,
+      builtinFeedbackFeatures,
+    )
   }
-  return features
+  return { plan, implement, validate, feedback }
 }
 
 /**
@@ -1507,6 +1675,23 @@ export async function readRunFeatures(
   const events = await readRunEvents(getAgentDir(), ref)
   if (events === null) return null
   return runFeaturesFromEvents(events)
+}
+
+/**
+ * AIDEV-NOTE: PMR-E3HC — journal-backed PER-PHASE feature freeze read (see
+ * runPhaseFeaturesFromEvents for the per-phase contract). Same read path as
+ * readRunFeatures: the run JOURNAL, not the projection — the journal is the
+ * evidence record and the only thing guaranteed to exist for standalone tool
+ * use. ONE journal read serves every phase (the loop's per-phase prompt
+ * override uses this instead of four separate reads). A null return = no
+ * readable journal (fail-closed; callers keep their injected record).
+ */
+export async function readRunPhaseFeatures(
+  ref: string,
+): Promise<RunPhaseFeatures | null> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return null
+  return runPhaseFeaturesFromEvents(events)
 }
 
 /**

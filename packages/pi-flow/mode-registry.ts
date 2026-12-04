@@ -266,6 +266,14 @@ export interface ModeDefinition {
  * deviationGate spec sources, prGate work-only, prDelivery personal-only);
  * basePin rows are MODE_PROFILE.baseResolution copied verbatim.
  */
+/**
+ * The fully-resolved per-phase feature record for one mode
+ * (ModeDefinition.features): plan/implement/validate/feedback slices, every
+ * key of every slice present. The form threaded through prompt inputs, the
+ * resume seed merge and the run-start journal write seam.
+ */
+export type ModeFeatures = ModeDefinition['features']
+
 export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
   work: {
     roots: [],

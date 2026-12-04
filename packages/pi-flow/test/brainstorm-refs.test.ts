@@ -8,6 +8,7 @@ import {
   findTicketBrainstormTarget,
 } from '../flow/jira-ref.ts'
 import { buildPhasePrompt } from '../flow/phase-prompts.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 
 // --- args ---
 
@@ -226,12 +227,17 @@ test('phase-prompts: features.jiraRefs drives the ticket classification', async 
     ...BASE,
     mode: 'personal',
     ref: 'PMR-5900',
+    // PMR-E3HC — the input carries the per-phase record; the brainstorm
+    // classification reads the plan slice (jiraRefs on).
     features: {
-      jiraRefs: true,
-      avenDirectRead: true,
-      epicCreation: true,
-      oneshotRouting: true,
-      specPath: 'feature-plan',
+      ...BUILTIN_MODES.personal.features,
+      plan: {
+        jiraRefs: true,
+        avenDirectRead: true,
+        epicCreation: true,
+        oneshotRouting: true,
+        specPath: 'feature-plan',
+      },
     },
     brainstorm: { kind: 'feature', text: 'DP-257', refHint: 'explicit' },
     findTicketRef: async () => ({ kind: 'epic', ref: 'PMR-ABC1' }),

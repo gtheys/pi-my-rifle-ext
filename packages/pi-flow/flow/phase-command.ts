@@ -73,10 +73,10 @@ export async function commandPhaseInput(
   const { stdout } = await pi.exec('git', ['rev-parse', '--show-toplevel'], {})
   const config = await loadConfig(input.cwd ?? process.cwd())
   // AIDEV-NOTE: PMR-M4D5 2.2 — ONE registry resolution feeds both the
-  // artifactRoot (2.1 seam) and the plan feature set (this subtask): the
+  // artifactRoot (2.1 seam) and the feature record (this subtask): the
   // standalone surfaces (standalone /plan, /brainstorm) are live-config
   // reads — the journal freeze governs only flow gates and flow-driven
-  // prompts (the loop overrides with readRunFeatures at plan-phase send).
+  // prompts (the loop overrides with readRunPhaseFeatures at phase send).
   const registry = resolveModeRegistry(config)
   return {
     mode: input.mode,
@@ -93,11 +93,12 @@ export async function commandPhaseInput(
     // freeze boundary: where files land is never journal-frozen).
     artifactRoot: registry.modes[input.mode].artifactRoot,
     // AIDEV-NOTE: PMR-M4D5 2.2 — the LIVE registry resolution of the mode's
-    // plan feature set; drives the plan prompt composition and the
-    // brainstorm jiraRefs classification. The /flow loop overrides this
-    // with the journaled snapshot (flow/loop-settle.ts) so a mid-flow
-    // config edit never flips a live run.
-    features: registry.modes[input.mode].features.plan,
+    // feature record; drives prompt composition and the brainstorm jiraRefs
+    // classification. PMR-E3HC — the FULL per-phase record
+    // (plan/implement/validate/feedback), not just the plan slice. The
+    // /flow loop overrides this with the journaled snapshots
+    // (flow/loop-settle.ts) so a mid-flow config edit never flips a live run.
+    features: registry.modes[input.mode].features,
     labels: input.labels ?? [],
     // AIDEV-NOTE: read-only ticket lookup for ticket brainstorming — jira-ref epic
     // first (labels land there, /flow resumes clean), then the jira-key synced
