@@ -118,7 +118,11 @@ test('real git: rebased personal flow REFUSES the stable-range integrity check; 
   // the new main tip, NOT the recorded creation-time shaA → fail-closed
   // 'diverged' refusal with human-routed recovery. Never a re-anchored
   // moving base, never upstream commits presented as flow work (ISC-2).
-  const personal = await resolveDeviationRange(exec, wt, 'personal')
+  const personal = await resolveDeviationRange(
+    exec,
+    wt,
+    'recorded-sha-integrity',
+  )
   assert.equal(personal.ok, false)
   if (!personal.ok) {
     assert.match(personal.reason, /diverged/)
@@ -133,7 +137,7 @@ test('real git: rebased personal flow REFUSES the stable-range integrity check; 
   // Work: the recorded flowbasesha still anchors the range, so the rebased-in
   // main commit IS part of its spread. Deliberate pin — ISC-4 (this is the
   // behavior the plan promises to keep byte-for-byte, not an oversight).
-  const work = await resolveDeviationRange(exec, wt, 'work')
+  const work = await resolveDeviationRange(exec, wt, 'recorded-sha')
   assert.equal(work.ok, true)
   if (work.ok) {
     assert.equal(work.value.flowRange.baseSha, shaA)
@@ -159,7 +163,11 @@ test('real git: unrebased personal flow base equals the recorded flowbasesha', a
   // sha recorded at worktree create, so the stable-range integrity probe
   // passes and the gate resolves the SAME range as before (new path, values
   // identical — ISC-1).
-  const personal = await resolveDeviationRange(exec, wt, 'personal')
+  const personal = await resolveDeviationRange(
+    exec,
+    wt,
+    'recorded-sha-integrity',
+  )
   assert.equal(personal.ok, true)
   if (personal.ok) {
     assert.equal(personal.value.flowRange.baseSha, base.value.sha)

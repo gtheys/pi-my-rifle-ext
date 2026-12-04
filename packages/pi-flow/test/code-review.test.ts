@@ -357,13 +357,15 @@ for (const failing of ['/repo', '/session']) {
 
 // --- openTuicrReview: exec-injected open sequence ---
 
-// AIDEV-NOTE: PMR-5NZB — the opener takes the flow MODE (derived by the
-// caller from the resolved worktree, PMR-K74M) and resolves every range
-// through the shared resolvers: personal → resolveStableRange (recorded
-// creation-time flowbasesha + integrity probe, fail-closed on
-// diverged/no-sha/corrupt-sha), work → readFlowBase + resolveFlowRange
-// (recorded sha ?? branch, NO integrity probe — byte-consistent with the
-// work gates), unbound → the legacy 'main' fallback via resolveFlowRange.
+// AIDEV-NOTE: PMR-5NZB, re-keyed by PMR-E3HC 3.3 — the opener takes the
+// basePin data row (resolved journaled-or-live by the caller; the mode it
+// replaced was derived from the resolved worktree, PMR-K74M) and resolves
+// every range through the shared resolvers: 'recorded-sha-integrity' →
+// resolveStableRange (recorded creation-time flowbasesha + integrity probe,
+// fail-closed on diverged/no-sha/corrupt-sha), 'recorded-sha' →
+// readFlowBase + resolveFlowRange (recorded sha ?? branch, NO integrity
+// probe — byte-consistent with the recorded-sha gates), unbound → the
+// legacy 'main' fallback via resolveFlowRange.
 // No hand-rolled `git -C <path> merge-base` remains, so these fakes key on
 // the {cwd}-opts call shapes of shared/flow-base.ts + shared/diff-base.ts.
 
@@ -477,7 +479,7 @@ test('openTuicrReview: personal bound opens the recorded flowbasesha range', asy
   const result = await openTuicrReview(
     'PMR-ABC1',
     '/repo/.wt/a',
-    'personal',
+    'recorded-sha-integrity',
     deps,
   )
   assert.equal(result.ok, true)
@@ -549,7 +551,7 @@ test('openTuicrReview: personal diverged refuses fail-closed with the manual com
   const result = await openTuicrReview(
     'PMR-ABC1',
     '/repo/.wt/a',
-    'personal',
+    'recorded-sha-integrity',
     deps,
   )
   assert.equal(result.ok, false)
@@ -567,7 +569,7 @@ test('openTuicrReview: personal missing flowbasesha refuses (no-sha)', async () 
   const result = await openTuicrReview(
     'PMR-ABC1',
     '/repo/.wt/a',
-    'personal',
+    'recorded-sha-integrity',
     deps,
   )
   assert.equal(result.ok, false)
@@ -588,7 +590,7 @@ test('openTuicrReview: personal unresolvable flowbasesha refuses (corrupt-sha)',
   const result = await openTuicrReview(
     'PMR-ABC1',
     '/repo/.wt/a',
-    'personal',
+    'recorded-sha-integrity',
     deps,
   )
   assert.equal(result.ok, false)
@@ -609,7 +611,12 @@ test('openTuicrReview: work bound opens the recorded sha WITHOUT the integrity p
     probeMergeBase: OPENER_MOVED_SHA,
     rangeMergeBase: OPENER_BASE_SHA,
   })
-  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', 'work', deps)
+  const result = await openTuicrReview(
+    'PMR-ABC1',
+    '/repo/.wt/a',
+    'recorded-sha',
+    deps,
+  )
   assert.equal(result.ok, true)
   if (result.ok) {
     assert.equal(
@@ -631,17 +638,27 @@ test('openTuicrReview: work legacy worktree (no sha) ranges against the recorded
     flowbase: 'develop',
     rangeMergeBase: 'base123',
   })
-  const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', 'work', deps)
+  const result = await openTuicrReview(
+    'PMR-ABC1',
+    '/repo/.wt/a',
+    'recorded-sha',
+    deps,
+  )
   assert.equal(result.ok, true)
   if (result.ok) {
     assert.equal(result.command, 'cd /repo/.wt/a && tuicr tui -r base123..HEAD')
   }
 })
 
-for (const mode of ['personal', 'work'] as const) {
-  test(`openTuicrReview: unbound worktree keeps the legacy main fallback (${mode})`, async () => {
+for (const basePin of ['recorded-sha-integrity', 'recorded-sha'] as const) {
+  test(`openTuicrReview: unbound worktree keeps the legacy main fallback (${basePin})`, async () => {
     const { deps, calls } = openerDeps({ rangeMergeBase: 'abc123' })
-    const result = await openTuicrReview('PMR-ABC1', '/repo/.wt/a', mode, deps)
+    const result = await openTuicrReview(
+      'PMR-ABC1',
+      '/repo/.wt/a',
+      basePin,
+      deps,
+    )
     assert.equal(result.ok, true)
     if (result.ok) {
       assert.equal(
@@ -666,7 +683,7 @@ test('openTuicrReview: empty range refuses with the manual command', async () =>
   const result = await openTuicrReview(
     'PMR-ABC1',
     '/repo/.wt/a',
-    'personal',
+    'recorded-sha-integrity',
     deps,
   )
   assert.equal(result.ok, false)
@@ -681,7 +698,7 @@ test('openTuicrReview: tab create failure is fail-closed with manual command', a
   const result = await openTuicrReview(
     'PMR-ABC1',
     '/repo/.wt/a',
-    'personal',
+    'recorded-sha-integrity',
     deps,
   )
   assert.equal(result.ok, false)
@@ -696,7 +713,7 @@ test('openTuicrReview: unresolvable merge-base fails closed', async () => {
   const result = await openTuicrReview(
     'PMR-ABC1',
     '/repo/.wt/a',
-    'personal',
+    'recorded-sha-integrity',
     deps,
   )
   assert.equal(result.ok, false)

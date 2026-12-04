@@ -6,8 +6,9 @@
 // (no reflog): main advancing alone never moves it, any rebase or
 // base-merge does. Fail-closed on divergence — never fall back to a moving
 // base, never consult <base>@{upstream} (PMR-MH1Y/DQ7Z). This module
-// REPLACES the PMR-7N3D gate-time merge-base policy for personal mode; work
-// mode never comes here (MODE_PROFILE[mode].baseResolution gates the call).
+// REPLACES the PMR-7N3D gate-time merge-base policy for the integrity pin;
+// the 'recorded-sha' pin never comes here (the basePin validate data row
+// gates the call — journaled-or-live via shared/base-pin.ts, PMR-E3HC 3.3).
 // Keep this module cycle-free: it imports flow-base.ts and diff-base.ts
 // only.
 import { type Exec, type FlowRange, resolveFlowRange } from './diff-base.ts'

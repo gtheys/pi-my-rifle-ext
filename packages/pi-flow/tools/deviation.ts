@@ -22,8 +22,7 @@ import type { SubagentResult } from '@gtheys/pi-interactive-subagents'
 import { Type } from 'typebox'
 import { loadConfig } from '../config.ts'
 import { healFlowBinding } from '../flow/binding-heal.ts'
-import { MODE_PROFILE } from '../mode-profile.ts'
-import { resolveModeRegistry } from '../mode-registry.ts'
+import { type BasePin, resolveModeRegistry } from '../mode-registry.ts'
 import {
   buildDeviationReviewPrompt,
   checkDiffLinesRead,
@@ -37,6 +36,7 @@ import {
   createEventWriter,
   type EventWriter,
 } from '../server/writer.ts'
+import { resolveBasePin } from '../shared/base-pin.ts'
 import {
   commitMessagesForRange,
   diffForRange,
@@ -125,19 +125,24 @@ export async function resolveDeviationCwd(
 // resolver (shared/diff-base.ts, same one pi-review uses) -> diff + commit
 // messages. Missing base, unresolvable base or empty range is an error —
 // the gate never runs on an empty diff.
-// AIDEV-NOTE: PMR-5NZB — the baseRef handed to the shared resolver is
-// mode-keyed data (MODE_PROFILE[mode].baseResolution), so BOTH gates resolve
-// personal mode through the ONE shared stable-range resolver
-// (shared/stable-range.ts) and can never disagree (PMR-R4AP). PMR-K74M: the
-// mode itself is DERIVED inside execute (deriveGateMode) — a wrong
-// LLM-supplied params.mode can no longer flip the base, which makes the
-// never-disagree claim literally true. personal: the recorded creation-time
-// flowbasesha, integrity-probed — merge-base(HEAD, <local flowbase branch>)
-// must EQUAL the recorded sha; a mid-flow rebase or base-merge refuses
-// fail-closed ('diverged') instead of re-anchoring to a moving base. NEVER
-// the base's upstream ref (PMR-MH1Y/DQ7Z). work: the flowbasesha recorded
-// at worktree create (legacy fallback: the branch) — byte-for-byte the
-// previous behavior.
+// AIDEV-NOTE: PMR-5NZB, re-keyed by PMR-E3HC 3.3 — the baseRef handed to
+// the shared resolver is the basePin data row (the validate feature set's
+// basePin — journaled-or-live via shared/base-pin.ts), so BOTH gates
+// resolve the integrity-pinned mode through the ONE shared stable-range
+// resolver (shared/stable-range.ts) and can never disagree (PMR-R4AP).
+// PMR-K74M: the mode itself is DERIVED inside execute (deriveGateMode) — a
+// wrong LLM-supplied params.mode can no longer flip the base, which makes
+// the never-disagree claim literally true. PMR-E3HC 3.3 extends the same
+// freeze to CONFIG: in-flow the pin comes from the run journal's frozen
+// validate slice, so a mid-flow basePin config edit cannot re-anchor an
+// active gate; the derived mode is only the fallback key for standalone
+// use (no journal → live registry value). integrity pin: the recorded
+// creation-time flowbasesha, integrity-probed — merge-base(HEAD, <local
+// flowbase branch>) must EQUAL the recorded sha; a mid-flow rebase or
+// base-merge refuses fail-closed ('diverged') instead of re-anchoring to a
+// moving base. NEVER the base's upstream ref (PMR-MH1Y/DQ7Z).
+// 'recorded-sha' pin: the flowbasesha recorded at worktree create (legacy
+// fallback: the branch) — byte-for-byte the previous behavior.
 // AIDEV-NOTE: PMR-7N3D (REPLACED by PMR-5NZB — kept as history) — personal
 // mode used to resolve the gate-time base as merge-base(HEAD, <local
 // flowbase branch>): rebase-aware, because a mid-flow rebase (PMR-1KAE)
@@ -186,12 +191,12 @@ export function tryRemove(dir: string): void {
 export async function resolveDeviationRange(
   exec: Exec,
   cwd: string,
-  mode: ModeKey,
+  basePin: BasePin,
 ): Promise<ResolvedRangeResult> {
   let range: FlowRange
-  if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
-    // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
-    // stable-range resolver; its typed refusal becomes the gate's
+  if (basePin === 'recorded-sha-integrity') {
+    // AIDEV-NOTE: PMR-5NZB — the integrity pin resolves through the ONE
+    // shared stable-range resolver; its typed refusal becomes the gate's
     // fail-closed {ok:false} with the recovery text intact.
     const stable = await resolveStableRange(exec, cwd)
     if (!stable.ok) {
@@ -199,9 +204,10 @@ export async function resolveDeviationRange(
     }
     range = stable.value
   } else {
-    // AIDEV-NOTE: PMR-5NZB — work mode byte-for-byte unchanged: the
-    // recorded flowbasesha (legacy fallback: the recorded branch) anchors
-    // the range; no integrity probe, no stable-range resolver.
+    // AIDEV-NOTE: PMR-5NZB — the 'recorded-sha' pin is byte-for-byte
+    // unchanged: the recorded flowbasesha (legacy fallback: the recorded
+    // branch) anchors the range; no integrity probe, no stable-range
+    // resolver.
     const base = await readFlowBase(exec, cwd)
     if (!base.ok) return base
     const baseRef = base.value.sha ?? base.value.branch
@@ -483,7 +489,11 @@ export function registerDeviationReviewTool(
       // no longer flip the base between the recorded sha and the local
       // merge-base (they diverge exactly after a mid-flow rebase). A
       // derivation failure is fail-closed — never a silent params.mode
-      // fallback.
+      // fallback. PMR-E3HC 3.3 — the derived mode is now only the basePin
+      // FALLBACK key: resolveBasePin answers from the run journal's frozen
+      // validate slice whenever one exists (in-flow), so neither
+      // params.mode nor a mid-flow basePin config edit can re-anchor an
+      // active gate; with no journal the live registry value applies.
       let mode: ModeKey
       try {
         mode = await deriveGateMode(exec, cwd)
@@ -495,7 +505,11 @@ export function registerDeviationReviewTool(
           { isError: true },
         )
       }
-      const resolved = await resolveDeviationRange(exec, cwd, mode)
+      const resolved = await resolveDeviationRange(
+        exec,
+        cwd,
+        await resolveBasePin(params.ref, mode, cwd),
+      )
       if (!resolved.ok) {
         return toolResult(
           `deviation_review: cannot resolve the diff range — ${resolved.reason}. No reviewer was spawned. Tell the human; NEVER treat this as 0 deviations.`,

@@ -61,13 +61,13 @@ import {
 } from '../adhoc/tracker.ts'
 import { resolveMode } from '../config.ts'
 import { getActiveFlowRef, getFlowWorktree } from '../flow/worktree-context.ts'
-import { MODE_PROFILE } from '../mode-profile.ts'
 import { readRunPhaseFeatures } from '../run-state.ts'
 import {
   createDaemonAliveProbe,
   createEventWriter,
   type EventWriter,
 } from '../server/writer.ts'
+import { resolveBasePin } from '../shared/base-pin.ts'
 import { type Exec, getMergeBase } from '../shared/diff-base.ts'
 import { readFlowBase } from '../shared/flow-base.ts'
 import {
@@ -393,19 +393,19 @@ export async function resolveBranchRefForReview(
 ): Promise<BranchReviewRef> {
   const recorded = await readFlowBase(execOf(pi), cwd)
   if (!recorded.ok) return { kind: 'legacy', ref: requestedBranch }
-  // AIDEV-NOTE: PMR-1W7N — the mode is resolved LAZILY, only once a flow
-  // base is actually recorded: a non-flow branch review (or a hermetic mock
-  // test) never touches pi-flow config, so a malformed config file cannot
-  // turn the friendly empty-range refusal into a raw tool exception.
-  let resolvedMode: WorkMode
-  if (typeof mode === 'function') {
-    resolvedMode = await mode()
-  } else {
-    resolvedMode = mode
-  }
-  if (MODE_PROFILE[resolvedMode].baseResolution === 'recorded-sha-integrity') {
-    // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
-    // stable-range resolver; its typed refusal becomes the gate's
+  // AIDEV-NOTE: PMR-1W7N, re-keyed by PMR-E3HC 3.3 — the base pin resolves
+  // LAZILY, only once a flow base is actually recorded: a non-flow branch
+  // review (or a hermetic mock test) never touches pi-flow config, so a
+  // malformed config file cannot turn the friendly empty-range refusal into
+  // a raw tool exception. resolveBasePin answers from the journaled
+  // validate slice first (a standalone review has no active flow ref, so
+  // the journal read is skipped) and only falls back to the live registry —
+  // which is what resolves the mode thunk. A mid-flow basePin config edit
+  // therefore cannot re-anchor an active review's base either.
+  const basePin = await resolveBasePin(getActiveFlowRef(), mode, cwd)
+  if (basePin === 'recorded-sha-integrity') {
+    // AIDEV-NOTE: PMR-5NZB — the integrity pin resolves through the ONE
+    // shared stable-range resolver; its typed refusal becomes the gate's
     // fail-closed 'refuse' with the recovery text intact. A no-binding
     // race (the base vanished between the read above and the probe) keeps
     // the legacy non-flow behavior rather than refusing.
@@ -418,9 +418,10 @@ export async function resolveBranchRefForReview(
     }
     return { kind: 'resolved', sha: stable.value.baseSha }
   }
-  // AIDEV-NOTE: PMR-5NZB — work mode byte-for-byte unchanged: the recorded
-  // flowbasesha anchors the review; a legacy worktree without one keeps
-  // the requested branch. No integrity probe, no stable-range resolver.
+  // AIDEV-NOTE: PMR-5NZB — the 'recorded-sha' pin is byte-for-byte
+  // unchanged: the recorded flowbasesha anchors the review; a legacy
+  // worktree without one keeps the requested branch. No integrity probe,
+  // no stable-range resolver.
   if (recorded.value.sha !== null) {
     return { kind: 'resolved', sha: recorded.value.sha }
   }

@@ -71,7 +71,7 @@ The per-phase feature record is **frozen into the run journal at `/flow` start**
 
 | Field | work | personal | Where it is used |
 | --- | --- | --- | --- |
-| `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | `tools/deviation.ts:192`, `validate/prompt.ts:60`, `review/review.ts:388`, `shared/stable-range.ts` |
+| `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | **defined, no code consumer since PMR-E3HC 3.3** — see the drift note below |
 | `branchRule` | `jira_create_branch` | `ref-prefixed-slug` | **data without a code consumer** — see the drift note below |
 | `phases` | plan, implement, validate, feedback | plan, implement, validate, feedback | `nextPhase` (`flow/orchestrate.ts:36`) |
 
@@ -83,6 +83,8 @@ the `acceptsJiraRefs` and `artifactRootEnv` rows: they migrated into the
 registry as `features.plan.jiraRefs` and `modes.<mode>.artifactRoot`.
 
 > **branchRule has no code consumer (verified 2026-12-03).** Only `mode-profile.ts` defines the row; nothing reads `MODE_PROFILE[mode].branchRule`. The actual branch behavior is prose + tool choice + the entry gate: `implement/prompt.ts` `BRANCH_RULES` (`:46-56`) tells the agent to use `jira_create_branch` (work) vs a ref-prefixed conventional branch (personal); the personal ref injection itself lives in the worktree create path (`worktree/index.ts:176-178`, PMR-902B); and which refs reach the work path at all is the `jiraRefs` entry gate (`index.ts:2491`). The row stays as a placeholder until the implement-phase feature migration (an earlier version of this table cited `worktree/branch.ts:184` as its consumer — that citation was wrong).
+>
+> **baseResolution has no code consumer since PMR-E3HC 3.3.** The machine consumers (`tools/deviation.ts` deviation gate, `review/review.ts` branch-review base, `tools/code-review-parse.ts` tuicr opener) read the validate feature set's `basePin` row instead — journaled-or-live via `shared/base-pin.ts`: in-flow the run journal's frozen validate slice answers (a mid-flow `basePin` config edit cannot re-anchor an active gate), standalone tool use resolves the live registry value. `buildBasePinStep` (`validate/prompt.ts`) composes the 6a prompt step from the same row. The `baseResolution` row stays defined (mirrored verbatim by `BUILTIN_MODES[mode].features.validate.basePin`, pinned by `test/mode-registry.test.ts`) until the Phase 5 retirement.
 
 Mode-keyed decisions that are **not** in either table (they are prose or branch code):
 
@@ -378,7 +380,7 @@ sequenceDiagram
 | feedback 2 | outcome summary note exists before `done`; `review-feedback` tickets | agent; **you** if a section is empty | `feedback/triage.ts` (`canClose`, `outcomeSummary`) |
 | cleanup | worktree removed at done; branch kept while the PR is open, deleted once it merges | automatic | `decideAutoBranchDelete` (`worktree/remove-guards.ts:55`) over `ghPrState` (`worktree/index.ts:550`) |
 
-Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: upstream can drift independently of the recorded base (`buildBasePinStep` `validate/prompt.ts:52`, `shared/stable-range.ts`, `MODE_PROFILE.baseResolution: recorded-sha-integrity`).
+Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: upstream can drift independently of the recorded base (`buildBasePinStep` `validate/prompt.ts:52`, `shared/stable-range.ts`; the pin selection is the validate feature set's `basePin` row, default `recorded-sha-integrity` — journaled-or-live via `shared/base-pin.ts`, PMR-E3HC 3.3).
 
 ### 6.2 Personal mode: what you run
 
@@ -413,7 +415,7 @@ note and the loop routes back to implement.
 | Worktree | always | always |
 | Commit message | conventional, Jira link | `type(scope): [REF] subject` |
 | Validate evidence | minikube, scripts, devctl deploy, manual checks, Jira comment | human runs composed steps |
-| Diff base | recorded `flowbasesha` (`baseResolution: recorded-sha`) | recorded `flowbasesha` + merge-base integrity check, never upstream (`baseResolution: recorded-sha-integrity`) |
+| Diff base | recorded `flowbasesha` (validate `basePin: recorded-sha`) | recorded `flowbasesha` + merge-base integrity check, never upstream (validate `basePin: recorded-sha-integrity`) |
 | Review gate | review tool + deviation gate, then `flow_land` lands | review tool + deviation gate — phase ends, lands nothing |
 | Land | validate's landing step: `flow_land` → authorized `git push` + `gh pr create` | feedback's delivery section: `flow_land` → authorized `git push` + `gh pr create` |
 | Push | yes, one push | yes, one push (PMR-V31Z; only in feedback, only after `flow_land`) |

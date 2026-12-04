@@ -1534,9 +1534,11 @@ test('validate: evidenceComment=true composes the Jira evidence step regardless 
 // flow_land -> landing route with the push/PR command and the
 // validate.land journal row; false composes the no-landing shape that ends
 // validate at the deviation gate (the PMR-V31Z 1.2 personal shape, for ANY
-// mode). buildBasePinStep still rides the mode until subtask 3.3 migrates
-// the basePin row, so the cross-mode equivalence below pins the gate bytes
-// modulo the 6a base-pin step.
+// mode). Since 3.3 the 6a base-pin step rides the basePin data row, not the
+// mode: the cross-mode equivalence below (work flag-off vs personal default)
+// spans two DIFFERENT basePin values ('recorded-sha' vs
+// 'recorded-sha-integrity'), so it still pins the gate bytes modulo the 6a
+// base-pin step.
 const stripBasePin = (gate: string): string => {
   const start = gate.indexOf('6a. Pin the diff base')
   const end = gate.indexOf('7. Call the review tool')
@@ -1581,7 +1583,9 @@ test('validate: landingRoute=false ends the review gate at the deviation gate (w
   // the deviation gate's step-9 naming (work D5 commentary) is subtask
   // 3.2's deviationGate scope and stays untouched here.
   // cross-mode equivalence: the no-landing gate bytes equal the personal
-  // default gate bytes except the 6a base-pin step (mode rides until 3.3)
+  // default gate bytes except the 6a base-pin step (basePin-keyed since 3.3:
+  // work flag-off carries 'recorded-sha', the personal default
+  // 'recorded-sha-integrity')
   assert.equal(
     stripBasePin(workGate),
     stripBasePin(reviewGateSlice(personalDefault.prompt)),
@@ -1607,7 +1611,9 @@ test('validate: landingRoute=true composes the landing route regardless of mode 
   // the landing command is the flag-on (work) prose: push + PR
   assert.match(gate, /push the branch and create a PR via/)
   assert.doesNotMatch(gate, /merge --ff-only/)
-  // the base pin still rides the mode until subtask 3.3 (basePin row)
+  // the basePin row (personal default 'recorded-sha-integrity') keeps the
+  // recorded-SHA prose even with landingRoute=true — the two rows compose
+  // independently
   assert.match(gate, /flowbasesha/)
 })
 
@@ -1662,7 +1668,9 @@ test('validate: humanGate=human composes the human-as-test-env ladder regardless
   assert.doesNotMatch(humanWork.prompt, /Run the work-mode validation gate/)
   assert.doesNotMatch(humanWork.prompt, /1\. Minikube \(bounded\)/)
   // no mode literal selects the ladder — the header still names the real
-  // mode, and the gate sections keep riding it (basePin + D3 until 3.3)
+  // mode, and the D3 deviation_review param prose keeps riding it (the tool
+  // derives its own mode); the 6a step rides basePin (work default
+  // 'recorded-sha' → upstream prose)
   assert.match(
     humanWork.prompt,
     /^Validate phase \(PIV flow\)\. Mode: work\. Ref: TP-1\.$/m,
@@ -1704,7 +1712,9 @@ test('validate: humanGate=cluster composes the devctl ladder regardless of mode 
   assert.doesNotMatch(p, /two options: "pass" and "fail"\. WAIT/)
   assert.doesNotMatch(p, /validated by human/)
   // no mode literal selects the ladder — the header still names the real
-  // mode, and the gate sections keep riding it (basePin + D3 until 3.3)
+  // mode, and the D3 deviation_review param prose keeps riding it (the tool
+  // derives its own mode); the 6a step rides basePin (personal default
+  // 'recorded-sha-integrity' → recorded-SHA prose)
   assert.match(
     p,
     /^Validate phase \(PIV flow\)\. Mode: personal\. Ref: TP-1\.$/m,
@@ -1843,4 +1853,71 @@ test('validate: landingRoute=true composes the flow_land D5 routes regardless of
     result.prompt,
     /BEFORE the flow_phase_complete\(phase="validate"\) \/ flow_land calls/,
   )
+})
+
+// AIDEV-NOTE: PMR-E3HC 3.3 — basePin data-row composition baselines. Like
+// the 3.2 data rows, the enum picks WHICH 6a diff-base prose composes,
+// regardless of the mode: 'recorded-sha' composes the upstream merge-base
+// resolution (work pushes, so upstream tracks the real base — PMR-TPN7),
+// 'recorded-sha-integrity' composes the recorded creation-time SHA + the
+// integrity cross-check (PMR-5NZB). Under defaults each mode composes only
+// its own prose (the WORK/PERSONAL byte baselines above pin those bytes —
+// unchanged by this migration); the cross-value assertions below pin the
+// flag-keyed selection for ANY mode. The machine consumers
+// (tools/deviation.ts, review/review.ts, tools/code-review-parse.ts) read
+// the same row journaled-or-live — see test/feature-freeze.test.ts for the
+// gate-level freeze pins.
+
+test('validate: basePin=recorded-sha-integrity composes the recorded-SHA + integrity prose regardless of mode (work)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ basePin: 'recorded-sha-integrity' }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  // the integrity branch prose: recorded flowbasesha + merge-base cross-check
+  assert.match(p, /flowbasesha/)
+  assert.match(p, /Integrity\s+cross-check/)
+  assert.doesNotMatch(p, /<base>@\{upstream\}/)
+})
+
+test('validate: basePin=recorded-sha composes the upstream merge-base prose regardless of mode (personal)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ basePin: 'recorded-sha' }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  assert.match(p, /<base>@\{upstream\}/)
+  assert.match(p, /falling back to `git merge-base HEAD <base>`/)
+  assert.doesNotMatch(p, /flowbasesha/)
+})
+
+test('validate: the yolo personal prompt reads the same basePin row', () => {
+  // personal default (recorded-sha-integrity): the recorded-SHA prose —
+  // byte-identical to the pre-3.3 yolo prompt
+  const yoloDefault = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'TP-1',
+    scriptsDir: '/s',
+    yolo: true,
+  })
+  assert.match(yoloDefault, /flowbasesha/)
+  assert.match(yoloDefault, /Integrity\s+cross-check/)
+  // a personal config with basePin='recorded-sha' flips the yolo 6a step too:
+  // the flag picks the pin, the yolo bit only keeps the personal-default SHAPE
+  const yoloSha = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'TP-1',
+    scriptsDir: '/s',
+    yolo: true,
+    features: {
+      ...BUILTIN_MODES.personal.features.validate,
+      basePin: 'recorded-sha',
+    },
+  })
+  assert.match(yoloSha, /<base>@\{upstream\}/)
+  assert.doesNotMatch(yoloSha, /flowbasesha/)
 })

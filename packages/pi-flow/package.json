@@ -141,6 +141,7 @@
     "server/pending.ts",
     "server/staleness.ts",
     "server/writer.ts",
+    "shared/base-pin.ts",
     "shared/diff-base.ts",
     "shared/flow-base.ts",
     "shared/sonarqube-utils.ts",
