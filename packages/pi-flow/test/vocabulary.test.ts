@@ -29,7 +29,7 @@ test('FLOW_STATES is the v2 state enum (6 values)', () => {
   )
 })
 
-test('FLOW_REASONS is the v2 reason enum (14 values)', () => {
+test('FLOW_REASONS is the v2 reason enum (15 values)', () => {
   assert.deepEqual(
     [...FLOW_REASONS],
     [
@@ -38,6 +38,10 @@ test('FLOW_REASONS is the v2 reason enum (14 values)', () => {
       'escalation',
       'retry_budget_exhausted',
       'blocker_budget_exhausted',
+      // PMR-XAS2: the rubric-graded flow_eval gate exhausted its round
+      // budget during validate — fail-closed halt, machine wait (fix the
+      // failed dimensions or rerun /flow <ref>).
+      'eval_budget_exhausted',
       'label_miss',
       // PMR-B033: blocker route-back could not reset the stale implement
       // completion label — fail-closed halt, machine wait.
