@@ -43,6 +43,25 @@ import {
 
 isolateProcessGitEnv()
 
+// AIDEV-NOTE: PMR-E3HC 3.3 — the review base resolves its basePin
+// journaled-or-live (shared/base-pin.ts): with no active flow journal the
+// fallback loads pi-flow config, so every resolveBranchRefForReview test
+// below isolates the GLOBAL agent dir (same seam as
+// test/config-worktree.test.ts) — BUILTIN defaults on any machine, never
+// the runner's real config.
+const AGENT_DIR = mkdtempSync(path.join(tmpdir(), 'pi-flow-rev-base-agent-'))
+
+async function withAgentDir<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = AGENT_DIR
+  try {
+    return await fn()
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previous
+  }
+}
+
 const exec = makeSandboxExec()
 
 // Full-shape pi.exec wrapper over the same isolated real git — used by the
@@ -176,99 +195,117 @@ test('real git: commit review of the worktree HEAD verifies non-stale through th
 })
 
 test('real git: rebased flow base — personal refuses (integrity), work recorded sha, pin carries it (PMR-5NZB)', async () => {
-  const { repo, wt, shaA } = await setupFlow()
-  // Another flow lands on main (touches other.txt), then our branch is
-  // rebased onto the moved main — the mid-flow rebase that used to move
-  // the review base silently (PMR-7N3D policy, replaced by PMR-5NZB).
-  commit(repo, 'other.txt', 'unrelated-main-commit')
-  git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'rebase', '-q', 'main')
+  await withAgentDir(async () => {
+    const { repo, wt, shaA } = await setupFlow()
+    // Another flow lands on main (touches other.txt), then our branch is
+    // rebased onto the moved main — the mid-flow rebase that used to move
+    // the review base silently (PMR-7N3D policy, replaced by PMR-5NZB).
+    commit(repo, 'other.txt', 'unrelated-main-commit')
+    git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'rebase', '-q', 'main')
 
-  // Personal: the rebase breaks the stable-range integrity probe
-  // (merge-base(HEAD, flowbase) !== flowbasesha) → fail-closed refusal
-  // naming the integrity failure and the human recovery — never a
-  // moving-base review.
-  const personal = await resolveBranchRefForReview(
-    makeRealPi(),
-    'main',
-    wt,
-    'personal',
-  )
-  assert.equal(personal.kind, 'refuse')
-  if (personal.kind === 'refuse') {
-    assert.match(personal.reason, /integrity check failed/)
-    assert.match(personal.reason, /STOP and ask the human/)
-  }
+    // Personal: the rebase breaks the stable-range integrity probe
+    // (merge-base(HEAD, flowbase) !== flowbasesha) → fail-closed refusal
+    // naming the integrity failure and the human recovery — never a
+    // moving-base review.
+    const personal = await resolveBranchRefForReview(
+      makeRealPi(),
+      'main',
+      wt,
+      'personal',
+    )
+    assert.equal(personal.kind, 'refuse')
+    if (personal.kind === 'refuse') {
+      assert.match(personal.reason, /integrity check failed/)
+      assert.match(personal.reason, /STOP and ask the human/)
+    }
 
-  // Work: the recorded sha still anchors — deliberately unchanged (ISC-4).
-  const work = await resolveBranchRefForReview(makeRealPi(), 'main', wt, 'work')
-  assert.equal(work.kind, 'resolved')
-  if (work.kind !== 'resolved') {
-    assert.fail('work mode must resolve the recorded sha')
-  }
-  assert.equal(work.sha, shaA)
+    // Work: the recorded sha still anchors — deliberately unchanged (ISC-4).
+    const work = await resolveBranchRefForReview(
+      makeRealPi(),
+      'main',
+      wt,
+      'work',
+    )
+    assert.equal(work.kind, 'resolved')
+    if (work.kind !== 'resolved') {
+      assert.fail('work mode must resolve the recorded sha')
+    }
+    assert.equal(work.sha, shaA)
 
-  // PMR-6EEW pin path: the resolved SHA plumbed as target.branch carries
-  // through buildReviewGatePin as the pin's baseSha — no re-resolution
-  // drift downstream.
-  const pin = await buildReviewGatePin(
-    exec,
-    { type: 'baseBranch', branch: work.sha },
-    wt,
-  )
-  assert.ok(pin, 'pin built')
-  if (pin) {
-    assert.equal(pin.baseSha, shaA)
-  }
+    // PMR-6EEW pin path: the resolved SHA plumbed as target.branch carries
+    // through buildReviewGatePin as the pin's baseSha — no re-resolution
+    // drift downstream.
+    const pin = await buildReviewGatePin(
+      exec,
+      { type: 'baseBranch', branch: work.sha },
+      wt,
+    )
+    assert.ok(pin, 'pin built')
+    if (pin) {
+      assert.equal(pin.baseSha, shaA)
+    }
+  })
 })
 
 test('real git: unrebased personal flow resolves the recorded creation-time sha (PMR-5NZB)', async () => {
-  const { wt, shaA } = await setupFlow()
-  // No rebase, no main advance: the stable-range probe passes and the
-  // personal review pins exactly the creation-time flowbasesha (ISC-1).
-  const result = await resolveBranchRefForReview(
-    makeRealPi(),
-    'main',
-    wt,
-    'personal',
-  )
-  assert.deepEqual(result, { kind: 'resolved', sha: shaA })
+  await withAgentDir(async () => {
+    const { wt, shaA } = await setupFlow()
+    // No rebase, no main advance: the stable-range probe passes and the
+    // personal review pins exactly the creation-time flowbasesha (ISC-1).
+    const result = await resolveBranchRefForReview(
+      makeRealPi(),
+      'main',
+      wt,
+      'personal',
+    )
+    assert.deepEqual(result, { kind: 'resolved', sha: shaA })
+  })
 })
 
 test('real git: unbound personal review keeps the legacy requested branch (non-flow)', async () => {
-  const { repo } = await setupFlow()
-  // The session checkout sits on `main` with no branch.main.flowbase
-  // recorded — a plain non-flow branch review. Unbound is NOT a refusal:
-  // the legacy requested branch flows through unchanged.
-  const result = await resolveBranchRefForReview(
-    makeRealPi(),
-    'main',
-    repo,
-    'personal',
-  )
-  assert.deepEqual(result, { kind: 'legacy', ref: 'main' })
+  await withAgentDir(async () => {
+    const { repo } = await setupFlow()
+    // The session checkout sits on `main` with no branch.main.flowbase
+    // recorded — a plain non-flow branch review. Unbound is NOT a refusal:
+    // the legacy requested branch flows through unchanged.
+    const result = await resolveBranchRefForReview(
+      makeRealPi(),
+      'main',
+      repo,
+      'personal',
+    )
+    assert.deepEqual(result, { kind: 'legacy', ref: 'main' })
+  })
 })
 
 test('real git: flow worktree without flowbasesha — personal refuses, work legacy (PMR-5NZB)', async () => {
-  const { wt } = await setupFlow()
-  // Legacy/damaged worktree: the base branch is recorded but the
-  // creation-time SHA is missing.
-  git(wt, 'config', '--unset', 'branch.feat/x.flowbasesha')
+  await withAgentDir(async () => {
+    const { wt } = await setupFlow()
+    // Legacy/damaged worktree: the base branch is recorded but the
+    // creation-time SHA is missing.
+    git(wt, 'config', '--unset', 'branch.feat/x.flowbasesha')
 
-  // Personal: fail-closed refusal with the recovery text.
-  const personal = await resolveBranchRefForReview(
-    makeRealPi(),
-    'main',
-    wt,
-    'personal',
-  )
-  assert.equal(personal.kind, 'refuse')
-  if (personal.kind === 'refuse') {
-    assert.match(personal.reason, /creation-time SHA is missing/)
-    assert.match(personal.reason, /STOP and ask the human/)
-  }
+    // Personal: fail-closed refusal with the recovery text.
+    const personal = await resolveBranchRefForReview(
+      makeRealPi(),
+      'main',
+      wt,
+      'personal',
+    )
+    assert.equal(personal.kind, 'refuse')
+    if (personal.kind === 'refuse') {
+      assert.match(personal.reason, /creation-time SHA is missing/)
+      assert.match(personal.reason, /STOP and ask the human/)
+    }
 
-  // Work: byte-for-byte the pre-PMR-5NZB behavior — sha ?? requestedBranch
-  // → the requested branch (ISC-4).
-  const work = await resolveBranchRefForReview(makeRealPi(), 'main', wt, 'work')
-  assert.deepEqual(work, { kind: 'legacy', ref: 'main' })
+    // Work: byte-for-byte the pre-PMR-5NZB behavior — sha ?? requestedBranch
+    // → the requested branch (ISC-4).
+    const work = await resolveBranchRefForReview(
+      makeRealPi(),
+      'main',
+      wt,
+      'work',
+    )
+    assert.deepEqual(work, { kind: 'legacy', ref: 'main' })
+  })
 })

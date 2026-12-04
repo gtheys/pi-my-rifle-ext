@@ -19,7 +19,13 @@
 // The per-phase mirrors below extend every PMR-M4D5 pin without forking it.
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -46,6 +52,7 @@ import {
   recordRunEvent,
   runStatePath,
 } from '../run-state.ts'
+import { resolveBasePin } from '../shared/base-pin.ts'
 
 const AGENT_DIR = mkdtempSync(path.join(tmpdir(), 'pi-flow-freeze-agent-'))
 
@@ -388,4 +395,100 @@ test('resumeSeedFromEvents: an invalid implement slice does not poison a valid p
     () => true,
   )
   assert.deepEqual(seed.features, { plan: CUSTOM_FEATURES })
+})
+
+// AIDEV-NOTE: PMR-E3HC 3.3 — the base-pin GATE-level freeze. The deviation /
+// code-review / branch-review gates resolve their diff base through
+// resolveBasePin (shared/base-pin.ts): in-flow (a readable journal) the
+// JOURNALED validate slice's basePin decides — a mid-flow config edit of
+// basePin cannot re-anchor an active gate's range; standalone tool use (no
+// journal, or a corrupt validate slice) resolves the LIVE registry value —
+// never a hard-coded default that could differ from config. The journal read
+// is the same fail-closed reader the per-phase freeze pins above prove.
+
+test('freeze: the base-pin gate seam reads the journaled validate slice, never live config', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStart('PMR-FR05', 'work', CUSTOM_SNAPSHOTS)
+    // Live config (absent here) would resolve the WORK default basePin
+    // 'recorded-sha'; the journaled custom validate slice pins
+    // 'recorded-sha-integrity'. The gate seam must answer the JOURNAL.
+    assert.equal(
+      await resolveBasePin('PMR-FR05', 'work', AGENT_DIR),
+      CUSTOM_VALIDATE.basePin,
+    )
+    // An OLD-shape journal (run-start without a features key) answers with
+    // the journaled mode's built-in basePin — exactly the pre-E3HC
+    // MODE_PROFILE.baseResolution semantics (defaults byte-identical).
+    await journalRunStart('PMR-FR05B', 'work', undefined)
+    assert.equal(
+      await resolveBasePin('PMR-FR05B', 'work', AGENT_DIR),
+      BUILTIN_MODES.work.features.validate.basePin,
+    )
+    // A CORRUPT validate slice (unknown key — the reader's fail-closed null)
+    // never answers: the seam falls back to the live registry value (no
+    // config here → the built-in work default).
+    await journalRunStart('PMR-FR05C', 'work', {
+      validate: { mystery: true } as unknown as ValidateFeatureSet,
+    })
+    assert.equal(
+      await resolveBasePin('PMR-FR05C', 'work', AGENT_DIR),
+      BUILTIN_MODES.work.features.validate.basePin,
+    )
+  })
+})
+
+test('freeze: a mid-flow basePin config edit cannot re-anchor an in-flight gate', async () => {
+  await withIsolatedAgentDir(async () => {
+    // Epoch 1: the run journals the WORK default basePin ('recorded-sha').
+    await journalRunStart('PMR-FR07', 'work', {
+      validate: { ...BUILTIN_MODES.work.features.validate },
+    })
+    // The "edit": live config now resolves basePin='recorded-sha-integrity'
+    // for work. An in-flight gate must NEVER see it — the journal answers.
+    const globalDir = path.join(AGENT_DIR, 'pi-flow')
+    mkdirSync(globalDir, { recursive: true })
+    writeFileSync(
+      path.join(globalDir, 'config.json'),
+      JSON.stringify({
+        modes: {
+          work: {
+            features: {
+              validate: { basePin: 'recorded-sha-integrity' },
+            },
+          },
+        },
+      }),
+    )
+    assert.equal(
+      await resolveBasePin('PMR-FR07', 'work', AGENT_DIR),
+      'recorded-sha',
+    )
+  })
+})
+
+test('freeze: standalone base-pin resolution reads the live registry, not a hard-coded default', async () => {
+  await withIsolatedAgentDir(async () => {
+    // No journal exists for this ref (standalone tool use). The global
+    // config override (work → 'recorded-sha-integrity') must be what the
+    // seam resolves — the fallback is the live registry value, never a
+    // built-in literal.
+    const globalDir = path.join(AGENT_DIR, 'pi-flow')
+    mkdirSync(globalDir, { recursive: true })
+    writeFileSync(
+      path.join(globalDir, 'config.json'),
+      JSON.stringify({
+        modes: {
+          work: {
+            features: {
+              validate: { basePin: 'recorded-sha-integrity' },
+            },
+          },
+        },
+      }),
+    )
+    assert.equal(
+      await resolveBasePin('PMR-FR08', 'work', AGENT_DIR),
+      'recorded-sha-integrity',
+    )
+  })
 })

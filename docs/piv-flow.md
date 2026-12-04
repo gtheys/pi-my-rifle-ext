@@ -265,8 +265,11 @@ On pass the ticket carries the `review-passed` label.
 
 Landing happens only after the review gate reports `blockers_count: 0` and
 the deviation gate is clear — work mode lands right there in validate;
-personal mode lands nothing there and feedback delivers. Routing and the
-diff base are data, not prose: `mode-profile.ts:41-57`.
+personal mode lands nothing there and feedback delivers. Routing is data,
+not prose (`mode-profile.ts:41-57`); the diff base is the validate feature
+set's `basePin` row (journaled-or-live via `shared/base-pin.ts`, PMR-E3HC
+3.3 — the `baseResolution` profile row it mirrors is consumer-less until
+Phase 5).
 
 ## 6. `/flow <ref>` — the orchestrator
 

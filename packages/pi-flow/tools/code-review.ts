@@ -30,6 +30,7 @@ import { writeAvenNote } from '../aven/client.ts'
 import { healFlowBinding } from '../flow/binding-heal.ts'
 import type { FlowRunEvent } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
+import { resolveBasePin } from '../shared/base-pin.ts'
 import type { WorkMode } from '../work-mode.ts'
 import {
   openTuicrReview,
@@ -157,11 +158,15 @@ export function registerCodeReviewTool(
       const worktree = heal.worktree
 
       // AIDEV-NOTE: PMR-5NZB/PMR-K74M — the opener's range policy is
-      // mode-keyed (personal: stable-range integrity refusal; work:
-      // recorded sha, no probe), so derive the mode from the RESOLVED
-      // review worktree through the deviation gate's seam — never the
-      // session cwd. A derivation failure is fail-closed: no pane opens on
-      // an unclassified tree.
+      // basePin-keyed (PMR-E3HC 3.3: 'recorded-sha-integrity' →
+      // stable-range integrity refusal; 'recorded-sha' → recorded sha, no
+      // probe), resolved journaled-or-live against the ref via
+      // shared/base-pin.ts: in-flow the run journal's frozen validate slice
+      // decides, standalone the live registry does. The mode is derived
+      // from the RESOLVED review worktree through the deviation gate's
+      // seam (never the session cwd) and is only the FALLBACK key. A
+      // derivation failure is fail-closed: no pane opens on an
+      // unclassified tree.
       let mode: WorkMode
       try {
         mode = await deriveGateMode(deps.exec, worktree.path)
@@ -174,7 +179,12 @@ export function registerCodeReviewTool(
         )
       }
 
-      const open = await openTuicrReview(params.ref, worktree.path, mode, deps)
+      const open = await openTuicrReview(
+        params.ref,
+        worktree.path,
+        await resolveBasePin(params.ref, mode, worktree.path),
+        deps,
+      )
       if (open.ok) {
         ctx.ui.notify(
           `Opened tuicr for ${params.ref} in a herdr tab. Manual fallback: ${open.command}`,

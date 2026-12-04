@@ -89,7 +89,7 @@ test('real git: deviation resolves the range through the bound external worktree
     // range covers ONLY the worktree-only commit. Work mode pins the
     // recorded-sha baseRef (PMR-7N3D leaves it byte-for-byte); this sandbox
     // is unrebased, so personal would resolve identically.
-    const range = await resolveDeviationRange(exec, wt, 'work')
+    const range = await resolveDeviationRange(exec, wt, 'recorded-sha')
     assert.equal(range.ok, true)
     if (range.ok) {
       assert.equal(range.value.flowRange.headSha, wtHead)
@@ -101,7 +101,7 @@ test('real git: deviation resolves the range through the bound external worktree
     // branch.main.flowbase) fails exactly as before — the misleading
     // "flow worktree is not bound" refusal this ticket removes from the
     // happy path.
-    const fromSession = await resolveDeviationRange(exec, repo, 'work')
+    const fromSession = await resolveDeviationRange(exec, repo, 'recorded-sha')
     assert.equal(fromSession.ok, false)
     if (!fromSession.ok) {
       assert.match(fromSession.reason, /not bound|flow base/)

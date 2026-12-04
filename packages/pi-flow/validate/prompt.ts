@@ -15,14 +15,17 @@
 // flag combination dangles a review-gate-step-9 reference); the humanGate
 // data row selects the cluster devctl ladder body vs the human-as-test-env
 // body, and the deviationGate data row selects the Jira spec source vs the
-// plan-path/description source. basePin stays on MODE_PROFILE (riding the
-// mode argument through buildBasePinStep and the step-7 target clause)
-// until 3.3. ocrScout composes nothing in this file — it is a runtime flag
-// (review/review.ts skipOcrScout). The yolo variant stays yolo-bit-driven
-// (never-flag list) and keeps the personal-default shape.
+// plan-path/description source. PMR-E3HC 3.3 — the basePin data row (not
+// the mode) selects the 6a diff-base step prose through buildBasePinStep:
+// journaled validate slice in-flow (the loop's per-phase override),
+// built-in defaults for direct builder calls, live registry for standalone
+// /validate (commandPhaseInput). ocrScout composes nothing in this file —
+// it is a runtime flag (review/review.ts skipOcrScout). The yolo variant
+// stays yolo-bit-driven (never-flag list) and keeps the personal-default
+// shape; its 6a step reads the same basePin row.
 
-import { MODE_PROFILE } from '../mode-profile.ts'
 import {
+  type BasePin,
   BUILTIN_MODES,
   type SpecPath,
   type ValidateFeatureSet,
@@ -51,13 +54,16 @@ function buildDeltaReviewStep(ref: string): string {
 // gates. pi-review resolves its base from <base>@{upstream}; comparing that to
 // `git diff main...HEAD` made unpushed commits look like a reviewer mix-up
 // (PMR-KKDC). The agent records ONE sha here and reuses it in 7, D2 and D3.
-// AIDEV-NOTE: PMR-S87F (rewritten by PMR-5NZB; the PMR-7N3D merge-base policy
-// is replaced history) — the resolution rule is mode-keyed
-// (MODE_PROFILE[mode].baseResolution). Work mode pushes the branch, so
-// <base>@{upstream} tracks the real base. Personal mode NEVER pushes, so
-// upstream lags local main by every previous personal merge and a moving
-// merge-base sweeps unrelated tickets into the review (PMR-MH1Y needed human
-// arbitration toward the recorded flow base). PMR-5NZB: personal BASE_SHA is
+// AIDEV-NOTE: PMR-S87F (rewritten by PMR-5NZB; re-keyed by PMR-E3HC 3.3;
+// the PMR-7N3D merge-base policy is replaced history) — the resolution rule
+// is the basePin data row (the validate feature set's basePin: journaled
+// slice in-flow, live registry for standalone use via shared/base-pin.ts on
+// the machine side). The 'recorded-sha' pin pushes the branch, so
+// <base>@{upstream} tracks the real base. The 'recorded-sha-integrity' pin
+// NEVER pushes, so upstream lags local main by every previous personal
+// merge and a moving merge-base sweeps unrelated tickets into the review
+// (PMR-MH1Y needed human arbitration toward the recorded flow base).
+// PMR-5NZB: the integrity BASE_SHA is
 // now the RECORDED creation-time SHA (`branch.<branch>.flowbasesha`,
 // shared/flow-base.ts) — the same value the deviation gate resolves via
 // resolveStableRange (shared/stable-range.ts), so the two gates agree by
@@ -65,9 +71,9 @@ function buildDeltaReviewStep(ref: string): string {
 // merge-base(HEAD, <flowbase branch>) === flowbasesha: it holds while the
 // branch is unrebased however far main advances; a difference means an early
 // rebase or base-merge — STOP and ask the human (never adopt the merge-base,
-// never include upstream commits). Personal mode still NEVER resolves against
-// the base's upstream ref.
-function buildBasePinStep(mode: 'work' | 'personal'): string {
+// never include upstream commits). The integrity pin still NEVER resolves
+// against the base's upstream ref.
+function buildBasePinStep(basePin: BasePin): string {
   const tail = `Record the SHA as BASE_SHA, then run \`git log BASE_SHA..HEAD --oneline\`
    and \`git diff --stat BASE_SHA..HEAD\`. Use this BASE_SHA for the review
    (7). The deviation gate resolves its own range (base recorded at worktree
@@ -75,7 +81,7 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
    range the reviewer describes differs from the recorded one, ASK the human
    — never call it a reviewer or tool error. If <base> cannot be resolved
    unambiguously, STOP and ask the human.`
-  if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
+  if (basePin === 'recorded-sha-integrity') {
     return `6a. Pin the diff base ONCE, before the review gate: BASE_SHA is the
    creation-time flow base SHA recorded at worktree create — read it with
    \`git config branch.$(git branch --show-current).flowbasesha\`. Integrity
@@ -138,16 +144,17 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
 // true composes the landing route (flow_phase_complete -> flow_land ->
 // landing command -> validate.land journal) with the push/PR command prose.
 // Under default config every mode keeps today's bytes: work (true) gets the
-// landing route, personal (false) the no-landing shape. Two pieces still
-// ride the `mode` argument until their rows migrate: buildBasePinStep(mode)
-// (basePin, subtask 3.3) and the step-7 target-BASE_SHA clause (it exists
-// because the personal base pin is the recorded flowbase sha — PMR-DQ7Z and
-// PMR-5NZB — so it moves with basePin too). PMR-E3HC 3.2 resolved the
+// landing route, personal (false) the no-landing shape. PMR-E3HC 3.3 — the
+// two pieces 3.1/3.2 left riding the `mode` argument now ride the basePin
+// data row: buildBasePinStep(basePin) (the 6a step) and, through it, the
+// BASE_SHA the step-7 target clause pins (the clause exists because the
+// integrity pin is the recorded flowbase sha — PMR-DQ7Z and PMR-5NZB).
+// PMR-E3HC 3.2 resolved the
 // 3.1-era dangling reference: the deviation gate's D5 routing commentary
 // composes off the SAME landingRoute flag (see buildDeviationGateSection),
 // so landingRoute=false never names review-gate step 9 or flow_land.
 function buildReviewGateSection(
-  mode: 'work' | 'personal',
+  basePin: BasePin,
   ref: string,
   landingRoute: boolean,
 ): string {
@@ -160,7 +167,7 @@ function buildReviewGateSection(
     return `
 Review gate — run ONLY after validation has fully passed:
 
-${buildBasePinStep(mode)}
+${buildBasePinStep(basePin)}
 7. Call the review tool on this change (the fresh-context reviewer) with target
    { type: "branch", branch: BASE_SHA } — the tool accepts any ref, and the
    pinned SHA keeps the reviewer range identical to 6a even on a legacy
@@ -205,7 +212,7 @@ ${buildDeltaReviewStep(ref)}
   return `
 Review gate — run ONLY after validation has fully passed:
 
-${buildBasePinStep(mode)}
+${buildBasePinStep(basePin)}
 7. Call the review tool on this change (the fresh-context reviewer). When it returns,
    write the review artifact's verdict as machine-readable lines — exactly
    one line "blockers_count: <N>" (N = number of must-fix blockers, integer,
@@ -264,9 +271,10 @@ ${buildDeltaReviewStep(ref)}
 // 0-deviation and "accept" routes call flow_phase_complete(validate)
 // directly — the loop advances to the feedback phase, which owns the PR
 // delivery; no code_review call follows. The mode param still feeds the D3
-// deviation_review tool call (the tool's own mode-keyed journal/base
-// lookups) and the absent-arg fallbacks below; the base pin rides it in
-// buildReviewGateSection until subtask 3.3.
+// deviation_review tool call prose and the absent-arg fallbacks below (the
+// tool derives its own mode + journaled-or-live basePin — PMR-E3HC 3.3 —
+// so the prose value cannot flip the base); the 6a base-pin step rides the
+// basePin data row in buildReviewGateSection.
 export function buildDeviationGateSection(
   mode: 'work' | 'personal',
   ref: string,
@@ -386,10 +394,10 @@ export interface ValidatePromptInput {
    *  same absent-key fallback featuresOf/readRunPhaseFeatures apply), so
    *  direct builder calls keep the pre-migration behavior. evidenceComment,
    *  landingRoute, humanGate (cluster devctl ladder vs human-as-test-env
-   *  body) and deviationGate (Jira spec source vs plan-path/description)
-   *  drive the composition below; ocrScout is consumed at runtime
-   *  (review/review.ts); basePin still selects by mode (buildBasePinStep +
-   *  the step-7 target clause) until subtask 3.3 migrates it. */
+   *  body), deviationGate (Jira spec source vs plan-path/description) and
+   *  basePin (the 6a diff-base step prose — PMR-E3HC 3.3) drive the
+   *  composition below; ocrScout is consumed at runtime
+   *  (review/review.ts). */
   features?: ValidateFeatureSet
 }
 
@@ -460,7 +468,16 @@ have passed. Track progress against the ordered gate steps
 // ever emitted for it. Rename in flow/steps.ts must be reflected here.
 // AIDEV-NOTE: PMR-E1ZN — a run_tests error means zero tests ran. Yolo must
 // rerun the suite directly and can never record that wrapper failure as a pass.
-function yoloPersonalValidatePrompt(ref: string, oneshot: boolean): string {
+// AIDEV-NOTE: PMR-E3HC 3.3 — the yolo variant stays yolo-bit-driven
+// (never-flag list: gates skipped, run_tests, no human ask) and keeps the
+// personal-default SHAPE; the 6a base-pin step it composes reads the same
+// basePin data row as every other validate body (default personal →
+// 'recorded-sha-integrity' — byte-identical to the pre-3.3 prompt).
+function yoloPersonalValidatePrompt(
+  ref: string,
+  oneshot: boolean,
+  basePin: BasePin,
+): string {
   const specSource = oneshot
     ? `This is a personal-mode oneshot with no plan: the spec is the
    ticket description itself, read from \`aven show ${ref} --full\`.`
@@ -499,7 +516,7 @@ no acli). There is NO human code-review gate in a yolo run.
 
 Review gate — run ONLY after the tests have passed:
 
-${buildBasePinStep('personal')}
+${buildBasePinStep(basePin)}
 7. Call the review tool on this change (the fresh-context reviewer) with target
    { type: "branch", branch: BASE_SHA } — the pinned SHA keeps the reviewer
    range identical to 6a even on a legacy worktree without a recorded flow
@@ -575,7 +592,11 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
     } else {
       isOneshotYolo = false
     }
-    return yoloPersonalValidatePrompt(input.ref, isOneshotYolo)
+    return yoloPersonalValidatePrompt(
+      input.ref,
+      isOneshotYolo,
+      features.basePin,
+    )
   }
   // AIDEV-NOTE: PMR-E3HC 3.2 — the humanGate data row (not the mode key)
   // selects the ladder body: 'human' composes the human-as-test-env body
@@ -589,10 +610,10 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
   // whatever scriptsDir the caller passes (the flow-level workRoots /
   // scriptsDir block stays mode-keyed and unchanged, so flow-driven
   // personal runs never reach that body via phase-prompts). The gate
-  // sections still ride the mode argument for the pieces that have not
-  // migrated: buildBasePinStep (basePin, subtask 3.3) and the D3
-  // deviation_review tool param (the tool's own mode-keyed journal/base
-  // lookups).
+  // sections no longer ride the mode argument for the base pin: the 6a
+  // step is basePin-row-keyed (PMR-E3HC 3.3). Only the D3
+  // deviation_review tool param prose still names the mode (the tool
+  // derives its own mode + base pin).
   if (features.humanGate === 'human') {
     let isOneshot: boolean
     if (input.oneshot === true) {
@@ -634,7 +655,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
 5. On "fail": ask the human for a short failure description, record it as an
    aven note on ${input.ref} (append "reviewed-at: <git rev-parse HEAD>") and
    STOP — the flow loop re-runs implement automatically.
-${evidenceBlock}${buildReviewGateSection(input.mode, input.ref, features.landingRoute)}
+${evidenceBlock}${buildReviewGateSection(features.basePin, input.ref, features.landingRoute)}
 ${buildDeviationGateSection(
   input.mode,
   input.ref,
@@ -667,7 +688,7 @@ ${buildCompletionRule(features.evidenceComment)}
 On ANY step failure: STOP. Write the failing step's name and its full failing
 output as an aven note on ${input.ref}, and report the failure to the human.
 Never continue past a failed step, never mark the phase validated.
-${buildReviewGateSection(input.mode, input.ref, features.landingRoute)}
+${buildReviewGateSection(features.basePin, input.ref, features.landingRoute)}
 ${buildDeviationGateSection(
   input.mode,
   input.ref,

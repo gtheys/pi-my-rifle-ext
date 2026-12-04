@@ -192,7 +192,7 @@ function gitFakeWithMergeBase(
 
 test('resolveDeviationRange (work) resolves base, diff and commits itself', async () => {
   const { exec, mergeBaseRefs } = gitFakeWithMergeBase(GOOD_GIT)
-  const r = await resolveDeviationRange(exec, '/w', 'work')
+  const r = await resolveDeviationRange(exec, '/w', 'recorded-sha')
   assert.equal(r.ok, true)
   if (r.ok) {
     assert.equal(r.value.flowRange.baseSha, 'bbb')
@@ -206,7 +206,7 @@ test('resolveDeviationRange (work) resolves base, diff and commits itself', asyn
 
 test('resolveDeviationRange (personal, unrebased) resolves the recorded creation-time sha', async () => {
   const { exec, mergeBaseRefs } = gitFakeWithMergeBase(GOOD_GIT)
-  const r = await resolveDeviationRange(exec, '/w', 'personal')
+  const r = await resolveDeviationRange(exec, '/w', 'recorded-sha-integrity')
   assert.equal(r.ok, true)
   if (r.ok) {
     assert.equal(r.value.flowRange.baseSha, 'bbb')
@@ -225,7 +225,11 @@ test('resolveDeviationRange (personal, no flowbasesha) refuses fail-closed', asy
     ...GOOD_GIT,
     'config branch.feat/x.flowbasesha': { stdout: '', code: 1 },
   }
-  const r = await resolveDeviationRange(gitFake(legacyGit), '/w', 'personal')
+  const r = await resolveDeviationRange(
+    gitFake(legacyGit),
+    '/w',
+    'recorded-sha-integrity',
+  )
   assert.equal(r.ok, false)
   if (!r.ok) {
     assert.match(r.reason, /no-sha/)
@@ -241,7 +245,11 @@ test('resolveDeviationRange (personal, diverged) refuses the integrity check', a
     ...GOOD_GIT,
     'merge-base HEAD develop': { stdout: 'ddd\n' },
   }
-  const r = await resolveDeviationRange(gitFake(divergedGit), '/w', 'personal')
+  const r = await resolveDeviationRange(
+    gitFake(divergedGit),
+    '/w',
+    'recorded-sha-integrity',
+  )
   assert.equal(r.ok, false)
   if (!r.ok) {
     assert.match(r.reason, /diverged/)
@@ -259,7 +267,11 @@ test('resolveDeviationRange (personal, corrupt sha) refuses fail-closed', async 
     ...GOOD_GIT,
     'rev-parse --verify bbb^{commit}': { code: 1 },
   }
-  const r = await resolveDeviationRange(gitFake(corruptGit), '/w', 'personal')
+  const r = await resolveDeviationRange(
+    gitFake(corruptGit),
+    '/w',
+    'recorded-sha-integrity',
+  )
   assert.equal(r.ok, false)
   if (!r.ok) {
     assert.match(r.reason, /corrupt-sha/)
@@ -272,7 +284,7 @@ test('resolveDeviationRange errors when flow base is not recorded', async () => 
   const r = await resolveDeviationRange(
     gitFake({ 'rev-parse --abbrev-ref HEAD': { stdout: 'feat/x\n' } }),
     '/w',
-    'personal',
+    'recorded-sha-integrity',
   )
   assert.equal(r.ok, false)
   if (!r.ok) {
@@ -312,7 +324,7 @@ test('resolveDeviationRange errors on empty range', async () => {
   const r = await resolveDeviationRange(
     gitFake({ ...GOOD_GIT, 'rev-parse HEAD': { stdout: 'bbb\n' } }),
     '/w',
-    'work',
+    'recorded-sha',
   )
   assert.equal(r.ok, false)
   if (!r.ok) assert.match(r.reason, /empty range/)
@@ -322,7 +334,7 @@ test('resolveDeviationRange errors on empty diff', async () => {
   const r = await resolveDeviationRange(
     gitFake({ ...GOOD_GIT, 'diff bbb..HEAD': { stdout: '  \n' } }),
     '/w',
-    'work',
+    'recorded-sha',
   )
   assert.equal(r.ok, false)
 })

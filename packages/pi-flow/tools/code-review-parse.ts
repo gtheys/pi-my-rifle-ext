@@ -5,14 +5,13 @@
 // injected ReviewDeps — tools/code-review.ts owns registration + wiring.
 
 import { resolve } from 'node:path'
-import { MODE_PROFILE } from '../mode-profile.ts'
+import type { BasePin } from '../mode-registry.ts'
 import { type FlowRangeResult, resolveFlowRange } from '../shared/diff-base.ts'
 import { readFlowBase } from '../shared/flow-base.ts'
 import {
   resolveStableRange,
   stableRefusalText,
 } from '../shared/stable-range.ts'
-import type { WorkMode } from '../work-mode.ts'
 import { type PersonalType, personalBranch } from '../worktree/branch.ts'
 import type { HerdrWorktree } from '../worktree/herdr.ts'
 import { extractResult, parseJson, pickString } from '../worktree/herdr.ts'
@@ -413,24 +412,27 @@ export type OpenTuicrResult =
 export async function openTuicrReview(
   ref: string,
   worktreePath: string,
-  mode: WorkMode,
+  basePin: BasePin,
   deps: Pick<ReviewDeps, 'exec'>,
 ): Promise<OpenTuicrResult> {
-  // AIDEV-NOTE: PMR-5NZB — the pane range IS the diff the human's pass/fail
-  // verdict is about: the verdict recorded by code_review applies to exactly
-  // this range (the pane itself is only the viewing surface). The
-  // range policy is mode-keyed data (MODE_PROFILE[mode].baseResolution,
+  // AIDEV-NOTE: PMR-5NZB, re-keyed by PMR-E3HC 3.3 — the pane range IS the
+  // diff the human's pass/fail verdict is about: the verdict recorded by
+  // code_review applies to exactly this range (the pane itself is only the
+  // viewing surface). The range policy is the basePin data row (the
+  // validate feature set's basePin, journaled-or-live via
+  // shared/base-pin.ts — the caller resolves it against the ref, so a
+  // mid-flow config edit cannot re-anchor an open verdict's range;
   // PMR-T22H) and every range comes from the shared resolvers — no
   // hand-rolled merge-base remains:
-  //   personal ('recorded-sha-integrity'): the ONE shared stable-range
+  //   'recorded-sha-integrity': the ONE shared stable-range
   //     resolver (shared/stable-range.ts, PMR-R4AP) — the recorded
   //     creation-time flowbasesha, integrity-probed; diverged / no-sha /
   //     corrupt-sha refuse FAIL-CLOSED with the manual command (the pane
   //     must never show a moving-base range the flow's own resolvers
   //     consider unstable).
-  //   work ('recorded-sha'): the recorded flowbasesha (legacy fallback: the
+  //   'recorded-sha': the recorded flowbasesha (legacy fallback: the
   //     recorded branch) via resolveFlowRange — byte-consistent with the
-  //     work gates, NO integrity probe.
+  //     recorded-sha gates, NO integrity probe.
   //   unbound (no flowbase config): the legacy 'main' fallback — fail-open
   //     on purpose for non-flow contexts.
   // AIDEV-NOTE: PMR-7N3D (REPLACED by PMR-5NZB — kept as history) — the
@@ -440,7 +442,7 @@ export async function openTuicrReview(
   // aven note; it carries no run-journal authority.
   const manual = `cd ${worktreePath} && tuicr tui`
   let resolved: FlowRangeResult
-  if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
+  if (basePin === 'recorded-sha-integrity') {
     const stable = await resolveStableRange(deps.exec, worktreePath)
     if (stable.ok) {
       resolved = stable
