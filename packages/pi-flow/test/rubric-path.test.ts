@@ -36,7 +36,11 @@ function fakePi(
   return {
     exec: async (_cmd: string, args: string[]) => {
       if (args[0] === 'remote') {
-        return { stdout: remoteUrl ? `${remoteUrl}\n` : '', stderr: '' }
+        let stdout = ''
+        if (remoteUrl !== '') {
+          stdout = `${remoteUrl}\n`
+        }
+        return { stdout, stderr: '' }
       }
       return { stdout: toplevel, stderr: '' }
     },
