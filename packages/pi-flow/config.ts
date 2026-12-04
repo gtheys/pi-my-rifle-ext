@@ -16,23 +16,49 @@ import {
   type ExtensionAPI,
   getAgentDir,
 } from '@earendil-works/pi-coding-agent'
-import { type Static, Type } from 'typebox'
+import { type Static, type TLiteral, type TUnion, Type } from 'typebox'
 import { Value } from 'typebox/value'
 import {
+  BASE_PINS,
   describeWorkRootsConflict,
+  HUMAN_GATES,
   type ModeRegistry,
   resolveModeRegistry,
+  SPEC_PATHS,
 } from './mode-registry.ts'
 import { type ModeKey, modeForToplevel } from './work-mode.ts'
 
-// AIDEV-NOTE: PMR-M4D5 — per-phase feature flags inside the mode registry.
-// STRICT block: unknown phase keys and unknown feature keys are config errors
-// naming the key path (deliberately stricter than the tolerated top level).
-// Keys/values here must stay in sync with PLAN_FEATURE_KEYS / PlanFeatureSet
-// in mode-registry.ts (the closed registry) — the BUILTIN_MODES defaults pin
-// covers all five keys. Later phases extend this object with new optional
-// keys; a key that parses but does nothing is the failure mode the closed
-// registry exists to prevent.
+// AIDEV-NOTE: PMR-M4D5, widened PMR-E3HC — per-phase feature flags inside
+// the mode registry (plan / implement / validate / feedback). STRICT block:
+// unknown phase keys and unknown feature keys are config errors naming the
+// key path (deliberately stricter than the tolerated top level).
+// Keys/values here must stay in sync with the closed registries in
+// mode-registry.ts (PLAN_FEATURE_KEYS / PlanFeatureSet,
+// IMPLEMENT_FEATURE_KEYS / ImplementFeatureSet, VALIDATE_FEATURE_KEYS /
+// ValidateFeatureSet, FEEDBACK_FEATURE_KEYS / FeedbackFeatureSet) — the
+// BUILTIN_MODES defaults pin covers every key. The enum data rows
+// (humanGate / deviationGate / basePin) are built from the registry's
+// runtime mirrors (HUMAN_GATES / SPEC_PATHS / BASE_PINS) via literalUnion
+// below, so a member added to a registry enum flows into the schema.
+// Future phases extend this object with new optional keys; a key that
+// parses but does nothing is the failure mode the closed registry exists
+// to prevent.
+
+/**
+ * Build a JSON-Schema literal union from a closed registry enum's runtime
+ * mirror (HUMAN_GATES / SPEC_PATHS / BASE_PINS in mode-registry.ts) instead
+ * of duplicating the member literals inline. The declared return tuple keeps
+ * TypeBox's Static inference at the member union — passing the mapped array
+ * to Type.Union directly degrades the static type to never.
+ */
+function literalUnion<T extends string>(
+  members: readonly T[],
+  options: { description: string },
+): TUnion<[TLiteral<T>, ...TLiteral<T>[]]> {
+  const literals = members.map((member) => Type.Literal(member))
+  return Type.Union(literals as [TLiteral<T>, ...TLiteral<T>[]], options)
+}
+
 const ModeFeaturesSchema = Type.Object(
   {
     plan: Type.Optional(
@@ -75,6 +101,93 @@ const ModeFeaturesSchema = Type.Object(
         {
           description:
             'Plan-phase feature flags; unknown feature keys are config errors',
+          additionalProperties: false,
+        },
+      ),
+    ),
+    implement: Type.Optional(
+      Type.Object(
+        {
+          branchRule: Type.Optional(
+            Type.Boolean({
+              description:
+                'Branch derivation prose: work `jira_create_branch` tool vs personal conventional `<type>/<REF>-<slug>` branch + ref-after-scope commit subject (built-in: work true, personal false)',
+            }),
+          ),
+        },
+        {
+          description:
+            'Implement-phase feature flags; unknown feature keys are config errors',
+          additionalProperties: false,
+        },
+      ),
+    ),
+    validate: Type.Optional(
+      Type.Object(
+        {
+          evidenceComment: Type.Optional(
+            Type.Boolean({
+              description:
+                'Jira evidence-comment step in the work human-gate ladder vs personal prohibition prose (built-in: work true, personal false)',
+            }),
+          ),
+          ocrScout: Type.Optional(
+            Type.Boolean({
+              description:
+                'OCR scout + second-opinion delegate in flow reviews (built-in: work true, personal false)',
+            }),
+          ),
+          landingRoute: Type.Optional(
+            Type.Boolean({
+              description:
+                'Landing-step prose in the validate prompt (prompt composition only) (built-in: work true, personal false)',
+            }),
+          ),
+          humanGate: Type.Optional(
+            literalUnion(HUMAN_GATES, {
+              description:
+                "Which test ladder runs: 'cluster' (devctl-driven local-cluster ladder) or 'human' (human-as-test-env ladder) (built-in: work 'cluster', personal 'human')",
+            }),
+          ),
+          deviationGate: Type.Optional(
+            literalUnion(SPEC_PATHS, {
+              description:
+                "Spec source the validate prompt directs the agent to: 'jira-spec' (Jira text + resolve_spec_path) or 'feature-plan' (plan-path/description) (built-in: work 'jira-spec', personal 'feature-plan')",
+            }),
+          ),
+          basePin: Type.Optional(
+            literalUnion(BASE_PINS, {
+              description:
+                "Shared diff-base pin for buildBasePinStep + machine consumers: 'recorded-sha' or 'recorded-sha-integrity' (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')",
+            }),
+          ),
+        },
+        {
+          description:
+            'Validate-phase feature flags; unknown feature keys are config errors',
+          additionalProperties: false,
+        },
+      ),
+    ),
+    feedback: Type.Optional(
+      Type.Object(
+        {
+          prGate: Type.Optional(
+            Type.Boolean({
+              description:
+                'workSection PR-gate steps: sonarqube / reviewFeedbackTriage / pr_quality (built-in: work true, personal false)',
+            }),
+          ),
+          prDelivery: Type.Optional(
+            Type.Boolean({
+              description:
+                'personalPrDeliverySection chain: flow_land → push → gh-pr-create → verify → notes → flow_submit (built-in: work false, personal true)',
+            }),
+          ),
+        },
+        {
+          description:
+            'Feedback-phase feature flags; unknown feature keys are config errors',
           additionalProperties: false,
         },
       ),

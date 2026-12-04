@@ -497,17 +497,18 @@ test('readConfigFile: unknown mode key → throw naming modes.<key>', async (t) 
   })
 })
 
+// PMR-M4D5 pinned `validate` as the unknown phase key; PMR-E3HC widened
+// features with implement/validate/feedback, so the unknown key here must be
+// one the widened schema still rejects.
 test('readConfigFile: unknown phase key under features → throw naming the path', async (t) => {
   const file = await modesConfigWith(t, {
     workRoots: [],
-    modes: { work: { features: { validate: {} } } },
+    modes: { work: { features: { bogus: {} } } },
   })
   await assert.rejects(readConfigFile(file), (error: unknown) => {
     assert.ok(error instanceof Error)
     assert.ok(
-      error.message.includes(
-        "modes.work.features.validate: unknown key 'validate'",
-      ),
+      error.message.includes("modes.work.features.bogus: unknown key 'bogus'"),
       `error must name the key path, got: ${error.message}`,
     )
     return true
@@ -559,6 +560,112 @@ test('readConfigFile: bad feature value (specPath as boolean) → throw naming t
     readConfigFile(file),
     /modes\/personal\/features\/plan\/specPath/,
   )
+})
+
+// --- PMR-E3HC: the widened implement / validate / feedback feature blocks.
+
+// Each widened phase block enforces the same strict unknown-feature-key
+// contract as plan — the error names the full dot path.
+for (const phase of ['implement', 'validate', 'feedback'] as const) {
+  test(`readConfigFile: unknown feature key under features.${phase} → throw naming the path`, async (t) => {
+    const file = await modesConfigWith(t, {
+      workRoots: [],
+      modes: { work: { features: { [phase]: { bogusFlag: true } } } },
+    })
+    await assert.rejects(readConfigFile(file), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.ok(
+        error.message.includes(
+          `modes.work.features.${phase}.bogusFlag: unknown key 'bogusFlag'`,
+        ),
+        `error must name the key path, got: ${error.message}`,
+      )
+      return true
+    })
+  })
+}
+
+// The validate phase's typed data rows reject bad enum values with the
+// offending key path (same contract as plan.specPath above).
+for (const [key, value] of [
+  ['humanGate', 'bogus'],
+  ['deviationGate', 'bogus'],
+  ['basePin', 'bogus'],
+] as const) {
+  test(`readConfigFile: bad features.validate.${key} value → throw naming the key path`, async (t) => {
+    const file = await modesConfigWith(t, {
+      workRoots: [],
+      modes: { work: { features: { validate: { [key]: value } } } },
+    })
+    await assert.rejects(
+      readConfigFile(file),
+      new RegExp(`modes\\/work\\/features\\/validate\\/${key}`),
+    )
+  })
+}
+
+// Custom per-phase feature sets load, validate and round-trip — sparse
+// boolean flags and the typed data rows (humanGate / deviationGate /
+// basePin) read back exactly as written, per mode, independently.
+test('readConfigFile: custom implement/validate/feedback feature sets accepted and read back (PMR-E3HC)', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: {
+      work: {
+        features: {
+          implement: { branchRule: false },
+          validate: {
+            evidenceComment: false,
+            ocrScout: false,
+            landingRoute: false,
+            humanGate: 'human',
+            deviationGate: 'feature-plan',
+            basePin: 'recorded-sha-integrity',
+          },
+          feedback: { prGate: false, prDelivery: true },
+        },
+      },
+      personal: {
+        features: {
+          implement: { branchRule: true },
+          validate: {
+            evidenceComment: true,
+            humanGate: 'cluster',
+            deviationGate: 'jira-spec',
+            basePin: 'recorded-sha',
+          },
+          feedback: { prGate: true, prDelivery: false },
+        },
+      },
+    },
+  })
+  const cfg = await readConfigFile(file)
+  assert.deepEqual(cfg.modes?.work?.features?.implement, { branchRule: false })
+  assert.deepEqual(cfg.modes?.work?.features?.validate, {
+    evidenceComment: false,
+    ocrScout: false,
+    landingRoute: false,
+    humanGate: 'human',
+    deviationGate: 'feature-plan',
+    basePin: 'recorded-sha-integrity',
+  })
+  assert.deepEqual(cfg.modes?.work?.features?.feedback, {
+    prGate: false,
+    prDelivery: true,
+  })
+  assert.deepEqual(cfg.modes?.personal?.features?.implement, {
+    branchRule: true,
+  })
+  assert.deepEqual(cfg.modes?.personal?.features?.validate, {
+    evidenceComment: true,
+    humanGate: 'cluster',
+    deviationGate: 'jira-spec',
+    basePin: 'recorded-sha',
+  })
+  assert.deepEqual(cfg.modes?.personal?.features?.feedback, {
+    prGate: true,
+    prDelivery: false,
+  })
 })
 
 // The legacy alias must never silently win or lose: both set + different is a
