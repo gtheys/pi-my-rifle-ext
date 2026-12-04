@@ -46,7 +46,14 @@ directly (the aven skill at `~/.pi/agent/skills/aven/` holds the CLI primer;
 `pi-flow` plan-tools (`resolve_spec_path`, `resolve_feature_path`,
 `jira_create_branch` — absorbed from the retired pi-planning package). Same pattern for `sem` (skill) → `pi-sem` (extension), and
 `gh-unresolved-comments` (skill) → informs `/pr-quality`'s inline GraphQL query
-(extension). When a skill references an aven ref or filter, trace it back to the
+(extension). Which prose a flow phase composes is per-phase feature data
+(PMR-E3HC): pi-flow's mode registry gates each phase on
+`modes.<mode>.features.<phase>.<key>` flags — `/flow` entry Jira acceptance is
+the plan-phase `jiraRefs` flag (`resolvePhaseRef`, `flow/phase-command.ts`) and
+the implement phase's branch derivation is the `branchRule` flag
+(`implement/prompt.ts`) — so a skill's mode-flavored steps follow the injected
+prompt (e.g. the plan prompt's `Features(plan)` header) over the skill's
+static bullets. When a skill references an aven ref or filter, trace it back to the
 extension in [Extension reference](../architecture/extensions.md) for the exact
 implementation. The full dependency map (commands → skills → tools → subagents)
 lives in `README.md` "How Extensions and Skills Fit Together"; the canonical

@@ -151,8 +151,19 @@ and a recovery action; identical repeated deferrals stay quiet (one note
 per unchanged state), a changed state writes a new note, and a cleared
 blocker finishes automatically on a later sweep — never deleted silently.
 
-Mode comes from `workRoots` in `~/.pi/agent/pi-flow/config.json`: git
-toplevel under a prefix → work mode, else personal.
+Mode comes from the pi-flow mode registry in
+`~/.pi/agent/pi-flow/config.json`: a git toplevel under any
+`modes.<mode>.roots` prefix resolves to that mode (first match in mode
+declaration order wins; the legacy top-level `workRoots` fills
+`modes.work.roots` when that block omits `roots`), falling back to
+`defaultMode` (`personal`). Behavior within a phase is per-phase feature
+data, not a mode conditional (PMR-E3HC): every phase reads its slice of
+`modes.<mode>.features.plan/implement/validate/feedback` (the closed
+registry in `packages/pi-flow/mode-registry.ts`) — `/flow` freezes the
+full record into the run journal at start and all mid-flow gates/prompts
+consume the journaled snapshot (fail-closed), so a mid-run config edit
+can move only where the next file lands. Work/personal prose below
+describes the built-in defaults (`BUILTIN_MODES`).
 
 ## Skill-level contracts (work mode)
 

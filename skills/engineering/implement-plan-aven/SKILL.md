@@ -78,11 +78,16 @@ The ref's workspace decides the flavor of the run, not the mechanics:
 <!-- AIDEV-NOTE: PMR-902B — personal-mode branch/commit shapes are owned by the worktree tool (ref injection) and prompts/git.md; mirror of work mode's Jira handling. Branches: feat/<REF>-<slug> (never brackets — git refnames reject `[`). Subjects: ref in brackets AFTER the scope, e.g. feat(pi-flow): [PMR-AB12] subject. -->
 
 Both workspaces run the same execution loop; only branch/PR behavior differs.
-Branch/PR flavor is implement-phase data, not yet a feature flag — pi-flow's
-mode sites for this phase treat any non-work mode as personal-like (the
-documented non-work fallback in `docs/piv-flow-modes.md`), so a future third
-mode runs personal-like here until the implement phase migrates to the mode
-registry's feature flags.
+<!-- AIDEV-NOTE: PMR-E3HC — the implement-phase branch prose is flag-driven now: the `branchRule` feature (modes.<mode>.features.implement.branchRule; built-in work true / personal false) selects the prose pi-flow's implement prompt injects (packages/pi-flow/implement/prompt.ts, branchRules() over the journaled feature slice), and /flow entry ref resolution keys on the plan-phase jiraRefs feature, not the mode (resolvePhaseRef, packages/pi-flow/flow/phase-command.ts). This sweep retired the old "not yet a feature flag" claim; the worktree tool's ref injection itself stays an input-kind mechanic (any non-work mode behaves personal-like there — docs/piv-flow-modes.md). -->
+Branch/PR flavor is implement-phase feature data: the `branchRule` feature
+flag (`modes.<mode>.features.implement.branchRule` in pi-flow config; built-in
+work `true`, personal `false`) drives the branch-derivation prose the phase
+prompt injects (`packages/pi-flow/implement/prompt.ts`, `branchRules()` over
+the journaled feature slice), and `/flow` entry ref resolution keys on the
+plan-phase `jiraRefs` feature, not the mode (`resolvePhaseRef`,
+`packages/pi-flow/flow/phase-command.ts`). The worktree tool's ref injection
+(`feat/<REF>-<slug>` above) stays an input-kind mechanic, not a flag — any
+non-work mode behaves personal-like there (`docs/piv-flow-modes.md`).
 The workspace comes from aven's cwd routing — verify it with aven itself
 BEFORE acting (`aven doctor` active-workspace line; `scope:` line from
 `aven list 2>&1 | head -1`), not only after a lookup misses.
