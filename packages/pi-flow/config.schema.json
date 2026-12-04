@@ -68,6 +68,90 @@
                   },
                   "description": "Plan-phase feature flags; unknown feature keys are config errors",
                   "additionalProperties": false
+                },
+                "implement": {
+                  "type": "object",
+                  "properties": {
+                    "branchRule": {
+                      "type": "boolean",
+                      "description": "Branch derivation prose: work `jira_create_branch` tool vs personal conventional `<type>/<REF>-<slug>` branch + ref-after-scope commit subject (built-in: work true, personal false)"
+                    }
+                  },
+                  "description": "Implement-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "validate": {
+                  "type": "object",
+                  "properties": {
+                    "evidenceComment": {
+                      "type": "boolean",
+                      "description": "Jira evidence-comment step in the work human-gate ladder vs personal prohibition prose (built-in: work true, personal false)"
+                    },
+                    "ocrScout": {
+                      "type": "boolean",
+                      "description": "OCR scout + second-opinion delegate in flow reviews (built-in: work true, personal false)"
+                    },
+                    "landingRoute": {
+                      "type": "boolean",
+                      "description": "Landing-step prose in the validate prompt (prompt composition only) (built-in: work true, personal false)"
+                    },
+                    "humanGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "cluster"
+                        },
+                        {
+                          "type": "string",
+                          "const": "human"
+                        }
+                      ],
+                      "description": "Which test ladder runs: 'cluster' (devctl-driven local-cluster ladder) or 'human' (human-as-test-env ladder) (built-in: work 'cluster', personal 'human')"
+                    },
+                    "deviationGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "jira-spec"
+                        },
+                        {
+                          "type": "string",
+                          "const": "feature-plan"
+                        }
+                      ],
+                      "description": "Spec source the validate prompt directs the agent to: 'jira-spec' (Jira text + resolve_spec_path) or 'feature-plan' (plan-path/description) (built-in: work 'jira-spec', personal 'feature-plan')"
+                    },
+                    "basePin": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "recorded-sha"
+                        },
+                        {
+                          "type": "string",
+                          "const": "recorded-sha-integrity"
+                        }
+                      ],
+                      "description": "Shared diff-base pin for buildBasePinStep + machine consumers: 'recorded-sha' or 'recorded-sha-integrity' (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')"
+                    }
+                  },
+                  "description": "Validate-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "feedback": {
+                  "type": "object",
+                  "properties": {
+                    "prGate": {
+                      "type": "boolean",
+                      "description": "workSection PR-gate steps: sonarqube / reviewFeedbackTriage / pr_quality (built-in: work true, personal false)"
+                    },
+                    "prDelivery": {
+                      "type": "boolean",
+                      "description": "personalPrDeliverySection chain: flow_land → push → gh-pr-create → verify → notes → flow_submit (built-in: work false, personal true)"
+                    }
+                  },
+                  "description": "Feedback-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
                 }
               },
               "description": "Per-phase feature flags by phase name; unknown phase keys are config errors",
@@ -130,6 +214,90 @@
                     }
                   },
                   "description": "Plan-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "implement": {
+                  "type": "object",
+                  "properties": {
+                    "branchRule": {
+                      "type": "boolean",
+                      "description": "Branch derivation prose: work `jira_create_branch` tool vs personal conventional `<type>/<REF>-<slug>` branch + ref-after-scope commit subject (built-in: work true, personal false)"
+                    }
+                  },
+                  "description": "Implement-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "validate": {
+                  "type": "object",
+                  "properties": {
+                    "evidenceComment": {
+                      "type": "boolean",
+                      "description": "Jira evidence-comment step in the work human-gate ladder vs personal prohibition prose (built-in: work true, personal false)"
+                    },
+                    "ocrScout": {
+                      "type": "boolean",
+                      "description": "OCR scout + second-opinion delegate in flow reviews (built-in: work true, personal false)"
+                    },
+                    "landingRoute": {
+                      "type": "boolean",
+                      "description": "Landing-step prose in the validate prompt (prompt composition only) (built-in: work true, personal false)"
+                    },
+                    "humanGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "cluster"
+                        },
+                        {
+                          "type": "string",
+                          "const": "human"
+                        }
+                      ],
+                      "description": "Which test ladder runs: 'cluster' (devctl-driven local-cluster ladder) or 'human' (human-as-test-env ladder) (built-in: work 'cluster', personal 'human')"
+                    },
+                    "deviationGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "jira-spec"
+                        },
+                        {
+                          "type": "string",
+                          "const": "feature-plan"
+                        }
+                      ],
+                      "description": "Spec source the validate prompt directs the agent to: 'jira-spec' (Jira text + resolve_spec_path) or 'feature-plan' (plan-path/description) (built-in: work 'jira-spec', personal 'feature-plan')"
+                    },
+                    "basePin": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "recorded-sha"
+                        },
+                        {
+                          "type": "string",
+                          "const": "recorded-sha-integrity"
+                        }
+                      ],
+                      "description": "Shared diff-base pin for buildBasePinStep + machine consumers: 'recorded-sha' or 'recorded-sha-integrity' (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')"
+                    }
+                  },
+                  "description": "Validate-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "feedback": {
+                  "type": "object",
+                  "properties": {
+                    "prGate": {
+                      "type": "boolean",
+                      "description": "workSection PR-gate steps: sonarqube / reviewFeedbackTriage / pr_quality (built-in: work true, personal false)"
+                    },
+                    "prDelivery": {
+                      "type": "boolean",
+                      "description": "personalPrDeliverySection chain: flow_land → push → gh-pr-create → verify → notes → flow_submit (built-in: work false, personal true)"
+                    }
+                  },
+                  "description": "Feedback-phase feature flags; unknown feature keys are config errors",
                   "additionalProperties": false
                 }
               },
