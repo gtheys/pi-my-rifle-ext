@@ -7,7 +7,7 @@ import {
 import type { AvenRunner } from '../flow/jira-ref.ts'
 import { resolvePhaseRef } from '../flow/phase-command.ts'
 import type { PhasePromptInput } from '../flow/phase-prompts.ts'
-import { buildPhasePrompt } from '../flow/phase-prompts.ts'
+import { buildPhasePrompt, evalRoundSuffix } from '../flow/phase-prompts.ts'
 import {
   BUILTIN_MODES,
   type FeedbackFeatureSet,
@@ -2219,4 +2219,42 @@ test('feedback: direct builder call without features falls back to the built-in 
   const personal = buildFeedbackPrompt({ mode: 'personal', ref: 'DP-12' })
   assert.match(personal, /flow_land/)
   assert.doesNotMatch(personal, /sonarqube/)
+})
+
+// --- PMR-XAS2: evalRoundSuffix (eval fix-round suffix, settle engine) ---
+
+// AIDEV-NOTE: PMR-XAS2 — content pin for the suffix the settle engine's
+// retryAfterEval will append to the re-sent implement prompt (Phase 4).
+// Mirrors the fixRoundSuffix discipline: leading blank separation, the
+// suffix points at the note the failed round left on the ref — here the
+// flow_eval score note ("evaluated-at:"), not the blockers
+// note ("reviewed-at:").
+test('evalRoundSuffix: content pinned — evaluated-at marker, reset sentence, flow_phase_complete instruction (PMR-XAS2)', () => {
+  const s = evalRoundSuffix('TP-9')
+  // leading blank separation mirrors fixRoundSuffix
+  assert.ok(
+    s.startsWith('\n\nEVAL FIX ROUND (automatic retry after validate eval):'),
+  )
+  // points at the score note: the evaluated-at marker, not reviewed-at
+  assert.ok(s.includes('containing "evaluated-at:" (aven show TP-9 --full)'))
+  assert.ok(
+    s.includes(
+      'It lists the rubric dimensions that scored below threshold with the failed checks.',
+    ),
+  )
+  assert.ok(s.includes('Fix EVERY failed check, then run tests and commit.'))
+  // the completion-gate reset sentence (PMR-5THZ label contract)
+  assert.ok(s.includes('This round RESETS the phase-completion gate'))
+  // the fresh flow_phase_complete instruction, ref-substituted
+  assert.ok(
+    s.includes(
+      'call the flow_phase_complete tool with ref=TP-9 and phase="implement" again',
+    ),
+  )
+  assert.ok(
+    s.includes('The next validate round re-scores the diff with flow_eval.'),
+  )
+  // markers stay distinct from the blockers fix round
+  assert.doesNotMatch(s, /reviewed-at:/)
+  assert.doesNotMatch(s, /FIX ROUND \(automatic retry after validate\):/)
 })

@@ -311,3 +311,22 @@ export function fixRoundSuffix(ref: string): string {
 
 FIX ROUND (automatic retry after validate): read the MOST RECENT aven note on ${ref} containing "reviewed-at:" (aven show ${ref} --full). It lists the review blockers or deviation report. Fix EVERY item in it first, then run tests and commit. The fix round RESETS the phase-completion gate (the stale completion label was removed) — after fixing, testing, and committing, call the flow_phase_complete tool with ref=${ref} and phase="implement" again; this round does not complete without a fresh call.`
 }
+
+// AIDEV-NOTE: PMR-XAS2 — the rubric-graded eval gate's fix-round suffix,
+// beside fixRoundSuffix (byte-identical, untouched) and mirroring its
+// discipline: the suffix points the retried agent at the note the failed
+// validate round left on the ref — here the flow_eval score note carrying
+// "evaluated-at:" (not the blockers round's "reviewed-at:"), listing the
+// rubric dimensions that scored below threshold with their failed checks.
+// Its only caller is the settle engine's retryAfterEval
+// (flow/loop-settle.ts, PMR-XAS2 Phase 4): a below-threshold eval routes
+// the flow back to implement with this suffix appended to the implement
+// prompt. The reset sentence is the PMR-5THZ label contract: the route-back
+// removes both phase labels, so the retried implement round must call
+// flow_phase_complete again fresh; the next validate round re-scores the
+// diff with flow_eval.
+export function evalRoundSuffix(ref: string): string {
+  return `
+
+EVAL FIX ROUND (automatic retry after validate eval): read the MOST RECENT aven note on ${ref} containing "evaluated-at:" (aven show ${ref} --full). It lists the rubric dimensions that scored below threshold with the failed checks. Fix EVERY failed check, then run tests and commit. This round RESETS the phase-completion gate (the stale completion label was removed) — after fixing, testing, and committing, call the flow_phase_complete tool with ref=${ref} and phase="implement" again; this round does not complete without a fresh call. The next validate round re-scores the diff with flow_eval.`
+}
