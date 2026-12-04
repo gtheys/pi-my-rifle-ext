@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PERSONAL_PR_BODY_SPEC } from '../feedback/prompt.ts'
+import type { AvenRunner } from '../flow/jira-ref.ts'
+import { resolvePhaseRef } from '../flow/phase-command.ts'
 import { buildPhasePrompt } from '../flow/phase-prompts.ts'
 import { BUILTIN_MODES } from '../mode-registry.ts'
 
@@ -495,6 +497,106 @@ test('implement: branchRule=false composes the conventional branch prose regardl
     /Subtask: <subtask-ref> trailer rule is unchanged/,
   )
   assert.doesNotMatch(result.prompt, /jira_create_branch/)
+})
+
+// --- resolvePhaseRef: the Jira-epic entry read keyed on plan.jiraRefs ---
+
+// AIDEV-NOTE: PMR-E3HC 2.2 — resolvePhaseRef keys the Jira-epic pull-in on
+// the plan feature set's jiraRefs (the live resolved registry at entry),
+// not on mode. The scripted AvenRunner mirrors findJiraEpic's tests
+// (test/jira-ref.test.ts); resolution stays read-only (Option B): an
+// existing pulled-in epic replaces the Jira ID, a miss passes it through.
+type AvenCall = readonly string[]
+
+const scriptedAven = (
+  stdout: string,
+): { aven: AvenRunner; calls: AvenCall[] } => {
+  const calls: AvenCall[] = []
+  const aven: AvenRunner = async (args) => {
+    calls.push(args)
+    return { stdout, stderr: '' }
+  }
+  return { aven, calls }
+}
+
+const planFeaturesWithJiraRefs = (jiraRefs: boolean) => ({
+  ...BUILTIN_MODES.personal.features.plan,
+  jiraRefs,
+})
+
+const EPIC_LIST = JSON.stringify([
+  { ref: 'PMR-EPIC1', title: 'DP-71 — thing', is_epic: true },
+])
+
+test('resolvePhaseRef: jiraRefs=true resolves a Jira ID to its pulled-in aven epic', async () => {
+  const { aven, calls } = scriptedAven(EPIC_LIST)
+  const ref = await resolvePhaseRef(
+    { kind: 'jira', jiraId: 'DP-71' },
+    planFeaturesWithJiraRefs(true),
+    aven,
+  )
+  assert.equal(ref, 'PMR-EPIC1')
+  assert.equal(calls.length, 1)
+})
+
+test('resolvePhaseRef: jiraRefs=true passes the Jira ID through on a miss (read-only)', async () => {
+  const { aven, calls } = scriptedAven('[]')
+  const ref = await resolvePhaseRef(
+    { kind: 'jira', jiraId: 'DP-71' },
+    planFeaturesWithJiraRefs(true),
+    aven,
+  )
+  assert.equal(ref, 'DP-71')
+  assert.equal(calls.length, 1)
+})
+
+test('resolvePhaseRef: jiraRefs=false passes the Jira ID through without touching aven', async () => {
+  const { aven, calls } = scriptedAven('[]')
+  const ref = await resolvePhaseRef(
+    { kind: 'jira', jiraId: 'DP-71' },
+    planFeaturesWithJiraRefs(false),
+    aven,
+  )
+  assert.equal(ref, 'DP-71')
+  assert.equal(calls.length, 0)
+})
+
+test('resolvePhaseRef: aven-kind refs always pass through, aven untouched (any jiraRefs)', async () => {
+  for (const jiraRefs of [true, false]) {
+    const { aven, calls } = scriptedAven('[]')
+    const ref = await resolvePhaseRef(
+      { kind: 'aven', ref: 'PMR-EPIC1' },
+      planFeaturesWithJiraRefs(jiraRefs),
+      aven,
+    )
+    assert.equal(ref, 'PMR-EPIC1')
+    assert.equal(calls.length, 0)
+  }
+})
+
+// AIDEV-NOTE: PMR-E3HC 2.2 — entry behavior under the BUILTIN defaults is
+// byte-identical to the retired mode check: work (jiraRefs=true) attempts
+// the epic read, personal (jiraRefs=false) passes the Jira ID through.
+test('resolvePhaseRef: BUILTIN defaults reproduce the old work/personal entry behavior', async () => {
+  const found = scriptedAven(EPIC_LIST)
+  assert.equal(
+    await resolvePhaseRef(
+      { kind: 'jira', jiraId: 'DP-71' },
+      BUILTIN_MODES.work.features.plan,
+      found.aven,
+    ),
+    'PMR-EPIC1',
+  )
+  const off = scriptedAven('[]')
+  assert.equal(
+    await resolvePhaseRef(
+      { kind: 'jira', jiraId: 'DP-71' },
+      BUILTIN_MODES.personal.features.plan,
+      off.aven,
+    ),
+    'DP-71',
+  )
+  assert.equal(off.calls.length, 0)
 })
 
 // AIDEV-NOTE: PMR-DF9B — empty verification evidence-marker commits (no diff;

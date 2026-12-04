@@ -17,16 +17,20 @@ import {
   readAvenLabels,
 } from '../aven/client.ts'
 import { type BrainstormArgs, parseBrainstormArgs } from '../brainstorm/args.ts'
-import { loadConfig, resolveMode } from '../config.ts'
+import { loadConfig, resolveModeWithRegistry } from '../config.ts'
 import { parseFeedbackArgs } from '../feedback/args.ts'
 import { parseImplementArgs } from '../implement/args.ts'
-import { resolveModeRegistry } from '../mode-registry.ts'
+import { type PlanFeatureSet, resolveModeRegistry } from '../mode-registry.ts'
 import { parsePlanArgs } from '../plan/args.ts'
 import { getRepoName } from '../plan-tools/helpers.ts'
 import { parseValidateArgs } from '../validate/args.ts'
 import type { WorkMode } from '../work-mode.ts'
 import { markAwaitingSpecApproval } from './awaiting-approval.ts'
-import { findJiraEpic, findTicketBrainstormTarget } from './jira-ref.ts'
+import {
+  type AvenRunner,
+  findJiraEpic,
+  findTicketBrainstormTarget,
+} from './jira-ref.ts'
 import {
   type BrainstormOverride,
   buildPhasePrompt,
@@ -44,13 +48,22 @@ type ParsedRef =
 // gates read the epic; a miss passes the Jira ID through unchanged (the
 // feature-plan-aven skill handles the cold pull-in itself). Only /flow
 // creates the epic (it needs a real ref before any phase can run).
+// AIDEV-NOTE: PMR-E3HC 2.2 — the pull-in is keyed on the plan feature set's
+// jiraRefs (the live resolved registry at entry, BUILTIN defaults reproduce
+// the retired mode check: work=true attempts the read, personal=false
+// passes through), never on a mode conditional. Aven-kind refs always pass
+// through. The defaulted AvenRunner param is the repo's usual DI seam
+// (cf. findJiraEpic / findTicketBrainstormTarget) for tests; production
+// callers pass nothing and get avenExec.
 export async function resolvePhaseRef(
   parsed: ParsedRef,
-  mode: WorkMode,
+  planFeatures: PlanFeatureSet,
+  aven: AvenRunner = avenExec,
 ): Promise<string> {
-  if (parsed.kind === 'aven' || mode !== 'work') return refOf(parsed)
-  const found = await findJiraEpic(parsed.jiraId, avenExec)
-  return found.kind === 'found' ? found.ref : parsed.jiraId
+  if (parsed.kind === 'aven' || !planFeatures.jiraRefs) return refOf(parsed)
+  const found = await findJiraEpic(parsed.jiraId, aven)
+  if (found.kind === 'found') return found.ref
+  return parsed.jiraId
 }
 
 function refOf(parsed: ParsedRef): string {
@@ -172,12 +185,20 @@ function registerPhaseCommand<Parsed extends { kind: string }>(
         return
       }
       const run = parsed as Parsed
-      const mode = await resolveMode(pi, ctx.cwd)
+      // AIDEV-NOTE: PMR-E3HC 2.2 — ONE pi-bound resolution yields the mode
+      // AND the live registry; the ref resolution below keys the Jira-epic
+      // pull-in on features.plan.jiraRefs from that registry (entry-time,
+      // not mid-flow, so live is correct — same moment as today's
+      // resolveMode, which just discarded the registry).
+      const { mode, registry } = await resolveModeWithRegistry(pi, ctx.cwd)
       let ref: string
       if (options.resolveRef !== undefined) {
         ref = await options.resolveRef(run, mode)
       } else {
-        ref = await resolvePhaseRef(run as Parsed & ParsedRef, mode)
+        ref = await resolvePhaseRef(
+          run as Parsed & ParsedRef,
+          registry.modes[mode].features.plan,
+        )
       }
       const base = await commandPhaseInput(pi, {
         mode,
