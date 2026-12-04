@@ -282,12 +282,21 @@ function feedbackPrompt(input: PhasePromptInput): PhasePrompt {
   // entrypoints keep producing identical prompts via this single builder.
   // Yolo rides along (yolo 4.3); work mode keeps its prompt unchanged even
   // when yolo is set (yolo is personal-only).
+  // AIDEV-NOTE: PMR-E3HC 4.1 — the feedback slice of the per-phase feature
+  // record (journaled set under the /flow loop via loop-settle; live
+  // registry resolution for standalone /feedback via commandPhaseInput).
+  // featuresOf falls back to the BUILTIN defaults when the record is
+  // absent, so direct builder calls keep the pre-migration behavior.
+  // Drives the prGate/prDelivery section composition in feedback/prompt.ts
+  // (the mode literal left the composition path; the header keeps naming
+  // the real mode).
   return {
     kind: 'send',
     prompt: buildFeedbackPrompt({
       mode: input.mode,
       ref: input.ref,
       yolo: input.yolo,
+      features: featuresOf(input).feedback,
     }),
   }
 }

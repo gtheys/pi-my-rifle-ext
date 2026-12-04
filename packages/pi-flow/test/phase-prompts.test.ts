@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PERSONAL_PR_BODY_SPEC } from '../feedback/prompt.ts'
+import {
+  buildFeedbackPrompt,
+  PERSONAL_PR_BODY_SPEC,
+} from '../feedback/prompt.ts'
 import type { AvenRunner } from '../flow/jira-ref.ts'
 import { resolvePhaseRef } from '../flow/phase-command.ts'
 import type { PhasePromptInput } from '../flow/phase-prompts.ts'
 import { buildPhasePrompt } from '../flow/phase-prompts.ts'
-import { BUILTIN_MODES, type ValidateFeatureSet } from '../mode-registry.ts'
+import {
+  BUILTIN_MODES,
+  type FeedbackFeatureSet,
+  type ValidateFeatureSet,
+} from '../mode-registry.ts'
 import { buildValidatePrompt } from '../validate/prompt.ts'
 
 const BASE = {
@@ -1920,4 +1927,296 @@ test('validate: the yolo personal prompt reads the same basePin row', () => {
   })
   assert.match(yoloSha, /<base>@\{upstream\}/)
   assert.doesNotMatch(yoloSha, /flowbasesha/)
+})
+
+// --- PMR-E3HC 4.1: feedback prompt composition — prGate/prDelivery ---
+// --- booleans: the repo's first feedback byte baselines + flag matrix ---
+
+// AIDEV-NOTE: PMR-E3HC 4.1 — full composition-equivalence byte baselines
+// (mirroring test/plan-prompt.test.ts and the implement/validate baselines
+// above): the EXACT feedback prompt bytes under DEFAULT config for both
+// modes, pinned as literals so a future default flip fails the test. The
+// calls carry no `features`, so the featuresOf BUILTIN fallback supplies
+// each mode's default feedback set: work composes the PR gate only
+// (prGate=true, prDelivery=false), personal the PR delivery only (the
+// inverse — the defaults are DISJOINT, so the flag-driven split collapses
+// to the pre-migration if/else bytes exactly). The personal pin reuses the
+// yolo-4.3 golden literal above (byte-identical by definition); the work
+// pin is new — before 4.1 no feedback composition baseline existed.
+const WORK_FEEDBACK_EXPECTED = `Feedback phase (PIV flow). Mode: work. Ref: TP-1.
+Run every raw \`aven\` command from the main checkout (for example, \`cd <main checkout> && aven ...\`); keep implementation in the flow worktree.
+Run the feedback work gate on TP-1's PR. Execute IN ORDER:
+
+1. Call the sonarqube tool on the PR and read its report.
+2. For EACH unresolved finding, triage it with these rules:
+   - Mechanical findings (severity minor, style, naming) that do NOT touch
+     behavior, architecture, data, migrations, schema, or API contracts are
+     fixed immediately.
+   - Anything touching behavior/architecture/data — regardless of severity —
+     and every major/critical/blocker, and every finding whose severity you
+     cannot determine, becomes a NEW Jira/aven task (plan it via the
+     normal flow phases). NEVER fix such a
+     finding silently inside feedback. NEVER ignore a finding: every finding
+     ends as either a fix commit or a new task. Nothing is left unresolved.
+   - Non-blocking review observations (P2/P3, "for later", "non-blocking",
+     "worth knowing") each become their OWN backlog ticket labeled
+     review-feedback (aven add "<sentence-case title>" --label
+     review-feedback --status backlog --priority <medium|low>; create the
+     label first with aven label create if missing), carrying the finding,
+     the source artifact, file references, and a done-when. Skip purely
+     informational/self-healing notes and anything an open ticket already
+     covers; mention siblings ("related to PMR-XXXX") when one exists.
+     Skip silently when there are none.
+3. Fix-now findings: use the pr_quality tool for review-thread context, fix, and COMMIT each fix.
+4. Address all unresolved GitHub review comments on the PR (same triage
+   rules; reply to comments you escalated, linking the new task).
+
+Completion rule: every finding is fixed-and-committed or escalated as a new
+task. Report the final counts in your reply, then transition TP-1 to status
+done AND call the flow_phase_complete tool with ref=TP-1 and
+phase="feedback" — it applies the "done" label after re-checking the gates,
+and its result confirms the label landed.`
+
+test('feedback: default work composition is byte-identical to the pre-migration prompt (PMR-E3HC 4.1)', async () => {
+  const result = await buildPhasePrompt('feedback', { ...BASE, mode: 'work' })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, WORK_FEEDBACK_EXPECTED)
+})
+
+test('feedback: default personal composition is byte-identical to the pre-migration prompt (PMR-E3HC 4.1)', async () => {
+  const result = await buildPhasePrompt('feedback', BASE)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, NON_YOLO_PERSONAL_FEEDBACK_PROMPT)
+})
+
+// AIDEV-NOTE: PMR-E3HC 4.1 — flag-matrix helpers. feedbackWith overrides
+// ONLY the feedback slice of the per-phase feature record (the other
+// phases keep the mode's built-in sets). feedbackBody drops the fixed
+// header + cwd-rule lines so the matrix comparisons see the composed
+// sections only.
+const feedbackWith = (
+  mode: 'work' | 'personal',
+  feedback: Partial<FeedbackFeatureSet>,
+): PhasePromptInput => ({
+  ...BASE,
+  mode,
+  features: {
+    ...BUILTIN_MODES[mode].features,
+    feedback: { ...BUILTIN_MODES[mode].features.feedback, ...feedback },
+  },
+})
+
+const feedbackBody = (prompt: string): string => {
+  const marker = 'keep implementation in the flow worktree.'
+  const at = prompt.indexOf(marker)
+  return prompt.slice(at + marker.length + 1)
+}
+
+const countOccurrences = (haystack: string, needle: string): number => {
+  let count = 0
+  let at = haystack.indexOf(needle)
+  while (at >= 0) {
+    count += 1
+    at = haystack.indexOf(needle, at + needle.length)
+  }
+  return count
+}
+
+// AIDEV-NOTE: PMR-E3HC 4.1 — the degenerate both-flags-off body (new bytes
+// by design — there is no pre-migration equivalent): header + cwd rule +
+// this framing only. The framing names the absent steps and hands the
+// phase to flow_phase_complete; the close-out gates stay hard-coded, so a
+// both-off run missing the close-out artifacts is refused by the gate
+// (fail-closed), never by this prose.
+const BOTH_OFF_FEEDBACK_BODY = `This run's feedback feature set composes no steps (prGate=off, prDelivery=off),
+so there is no gate or delivery work for TP-1 in this phase. Wrap up: call
+the flow_phase_complete tool with ref=TP-1 and phase="feedback" — it applies
+the "done" label after re-checking the gates, and its result confirms the
+label landed. Report in your reply that the feedback phase ran with no
+composed steps.`
+
+test('feedback: both flags off composes the degenerate framing only, for any mode (PMR-E3HC 4.1)', async () => {
+  const workOff = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('work', { prGate: false, prDelivery: false }),
+  )
+  const personalOff = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('personal', { prGate: false, prDelivery: false }),
+  )
+  assert.equal(workOff.kind, 'send')
+  assert.equal(personalOff.kind, 'send')
+  if (workOff.kind !== 'send') return
+  if (personalOff.kind !== 'send') return
+  // the framing body is mode-independent; only the header names the mode
+  assert.equal(feedbackBody(workOff.prompt), BOTH_OFF_FEEDBACK_BODY)
+  assert.equal(feedbackBody(personalOff.prompt), BOTH_OFF_FEEDBACK_BODY)
+  assert.match(
+    workOff.prompt,
+    /^Feedback phase \(PIV flow\)\. Mode: work\. Ref: TP-1\.$/m,
+  )
+  assert.match(
+    personalOff.prompt,
+    /^Feedback phase \(PIV flow\)\. Mode: personal\. Ref: TP-1\.$/m,
+  )
+  for (const p of [workOff.prompt, personalOff.prompt]) {
+    assert.doesNotMatch(p, /sonarqube/)
+    assert.doesNotMatch(p, /pr_quality/)
+    assert.doesNotMatch(p, /flow_land/)
+    assert.doesNotMatch(p, /gh pr create/)
+    assert.doesNotMatch(p, /Outcome summary/)
+    assert.doesNotMatch(p, /review-feedback/)
+  }
+})
+
+test('feedback: the yolo bit never leaks into the degenerate framing (both flags off)', async () => {
+  const withYolo = await buildPhasePrompt('feedback', {
+    ...feedbackWith('personal', { prGate: false, prDelivery: false }),
+    yolo: true,
+  })
+  const withoutYolo = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('personal', { prGate: false, prDelivery: false }),
+  )
+  assert.equal(withYolo.kind, 'send')
+  assert.equal(withoutYolo.kind, 'send')
+  if (withYolo.kind !== 'send') return
+  if (withoutYolo.kind !== 'send') return
+  assert.equal(withYolo.prompt, withoutYolo.prompt)
+})
+
+test('feedback: prGate alone composes the PR-gate section regardless of mode (personal, PMR-E3HC 4.1)', async () => {
+  const gateOnPersonal = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('personal', { prGate: true, prDelivery: false }),
+  )
+  const workDefault = await buildPhasePrompt('feedback', {
+    ...BASE,
+    mode: 'work',
+  })
+  assert.equal(gateOnPersonal.kind, 'send')
+  assert.equal(workDefault.kind, 'send')
+  if (gateOnPersonal.kind !== 'send') return
+  if (workDefault.kind !== 'send') return
+  // the gate body is byte-identical to the work default body — the flag,
+  // not the mode, selects the section
+  assert.equal(
+    feedbackBody(gateOnPersonal.prompt),
+    feedbackBody(workDefault.prompt),
+  )
+  // prDelivery stays off: no delivery steps composed
+  assert.doesNotMatch(gateOnPersonal.prompt, /flow_land/)
+})
+
+test('feedback: prDelivery alone composes the delivery section regardless of mode (work, PMR-E3HC 4.1)', async () => {
+  const deliveryOnWork = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('work', { prGate: false, prDelivery: true }),
+  )
+  const personalDefault = await buildPhasePrompt('feedback', BASE)
+  assert.equal(deliveryOnWork.kind, 'send')
+  assert.equal(personalDefault.kind, 'send')
+  if (deliveryOnWork.kind !== 'send') return
+  if (personalDefault.kind !== 'send') return
+  // the delivery body is byte-identical to the personal default body
+  assert.equal(
+    feedbackBody(deliveryOnWork.prompt),
+    feedbackBody(personalDefault.prompt),
+  )
+  // prGate stays off: no gate steps composed
+  assert.doesNotMatch(deliveryOnWork.prompt, /sonarqube/)
+})
+
+test('feedback: both flags on compose the gate and delivery sections together (PMR-E3HC 4.1)', async () => {
+  const bothOnWork = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('work', { prDelivery: true }),
+  )
+  const bothOnPersonal = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('personal', { prGate: true }),
+  )
+  const workDefault = await buildPhasePrompt('feedback', {
+    ...BASE,
+    mode: 'work',
+  })
+  const personalDefault = await buildPhasePrompt('feedback', BASE)
+  assert.equal(bothOnWork.kind, 'send')
+  assert.equal(bothOnPersonal.kind, 'send')
+  assert.equal(workDefault.kind, 'send')
+  assert.equal(personalDefault.kind, 'send')
+  if (bothOnWork.kind !== 'send') return
+  if (bothOnPersonal.kind !== 'send') return
+  if (workDefault.kind !== 'send') return
+  if (personalDefault.kind !== 'send') return
+  // the composed body is the gate section + newline + the delivery
+  // section — byte-identical to the two default bodies joined, for BOTH
+  // modes (the flags compose independently of the mode)
+  const joined =
+    feedbackBody(workDefault.prompt) +
+    '\n' +
+    feedbackBody(personalDefault.prompt)
+  assert.equal(feedbackBody(bothOnWork.prompt), joined)
+  assert.equal(feedbackBody(bothOnPersonal.prompt), joined)
+  // order: the gate section first, the delivery section second
+  const iGate = bothOnWork.prompt.indexOf('Run the feedback work gate')
+  const iDelivery = bothOnWork.prompt.indexOf(
+    'Close out the personal-mode flow',
+  )
+  assert.ok(iGate >= 0, 'gate section composed')
+  assert.ok(iDelivery >= 0, 'delivery section composed')
+  assert.ok(
+    iGate < iDelivery,
+    'gate section composes before the delivery section',
+  )
+})
+
+test('feedback: ONE shared reviewFeedbackTriage section renders in both compositions (PMR-E3HC 4.1)', async () => {
+  const bothOn = await buildPhasePrompt(
+    'feedback',
+    feedbackWith('work', { prDelivery: true }),
+  )
+  const workDefault = await buildPhasePrompt('feedback', {
+    ...BASE,
+    mode: 'work',
+  })
+  const personalDefault = await buildPhasePrompt('feedback', BASE)
+  assert.equal(bothOn.kind, 'send')
+  assert.equal(workDefault.kind, 'send')
+  assert.equal(personalDefault.kind, 'send')
+  if (bothOn.kind !== 'send') return
+  if (workDefault.kind !== 'send') return
+  if (personalDefault.kind !== 'send') return
+  // each rendering appears exactly once per composed section: the gate
+  // rules bullet in the gate section, the delivery triage step in the
+  // delivery section — ONE shared source function, two section-shape
+  // renderings (their bytes are pinned by the baselines above)
+  const gateRendering =
+    'Non-blocking review observations (P2/P3, "for later", "non-blocking",'
+  const deliveryRendering =
+    '8. Review-feedback triage: collect every non-blocking review observation'
+  assert.equal(countOccurrences(workDefault.prompt, gateRendering), 1)
+  assert.equal(countOccurrences(workDefault.prompt, deliveryRendering), 0)
+  assert.equal(countOccurrences(personalDefault.prompt, deliveryRendering), 1)
+  assert.equal(countOccurrences(personalDefault.prompt, gateRendering), 0)
+  assert.equal(countOccurrences(bothOn.prompt, gateRendering), 1)
+  assert.equal(countOccurrences(bothOn.prompt, deliveryRendering), 1)
+  // the escalation rules stay gate-side (mechanical-fix vs new-task)
+  assert.match(
+    bothOn.prompt,
+    /Mechanical findings \(severity minor, style, naming\)/,
+  )
+})
+
+test('feedback: direct builder call without features falls back to the built-in defaults (PMR-E3HC 4.1)', () => {
+  // work default: prGate only
+  const work = buildFeedbackPrompt({ mode: 'work', ref: 'DP-12' })
+  assert.match(work, /sonarqube/)
+  assert.doesNotMatch(work, /flow_land/)
+  // personal default: prDelivery only
+  const personal = buildFeedbackPrompt({ mode: 'personal', ref: 'DP-12' })
+  assert.match(personal, /flow_land/)
+  assert.doesNotMatch(personal, /sonarqube/)
 })
