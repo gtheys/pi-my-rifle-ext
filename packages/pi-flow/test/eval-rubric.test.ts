@@ -75,7 +75,16 @@ async function expectFileReason(
 }
 
 /** Minimal valid rubric: one dimension, one pattern-absent check. */
-function baseRubric(): Record<string, unknown> {
+// AIDEV-NOTE: PMR-XAS2 1.1 — deliberately loose fixture type. These tests
+// build INVALID rubrics on purpose (unknown top-level keys, unknown check
+// kinds, stripped fields), so the fixture keeps the Record index signature
+// while `dimensions` stays an indexable array of loose records — otherwise
+// every `rubric.dimensions[0] as …` line is a TS18046 on an unknown index.
+type RubricFixture = Record<string, unknown> & {
+  dimensions: Array<Record<string, unknown>>
+}
+
+function baseRubric(): RubricFixture {
   return {
     version: 1,
     threshold: 80,
