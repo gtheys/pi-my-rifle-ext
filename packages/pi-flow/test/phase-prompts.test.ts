@@ -3,8 +3,9 @@ import { test } from 'node:test'
 import { PERSONAL_PR_BODY_SPEC } from '../feedback/prompt.ts'
 import type { AvenRunner } from '../flow/jira-ref.ts'
 import { resolvePhaseRef } from '../flow/phase-command.ts'
+import type { PhasePromptInput } from '../flow/phase-prompts.ts'
 import { buildPhasePrompt } from '../flow/phase-prompts.ts'
-import { BUILTIN_MODES } from '../mode-registry.ts'
+import { BUILTIN_MODES, type ValidateFeatureSet } from '../mode-registry.ts'
 
 const BASE = {
   mode: 'personal' as const,
@@ -1166,4 +1167,444 @@ test('feedback: non-yolo personal prompt keeps gate wording, no yolo leak (PMR-V
   assert.match(p, /review-passed label/)
   assert.doesNotMatch(p, /gates are\s+skipped/)
   assert.doesNotMatch(p, /act autonomously/)
+})
+
+// --- PMR-E3HC 3.1: validate prompt composition — evidenceComment and
+// --- landingRoute booleans, full per-mode byte baselines ---
+
+// AIDEV-NOTE: PMR-E3HC 3.1 — full composition-equivalence byte baselines
+// (mirroring test/plan-prompt.test.ts and the implement 2.1 baselines
+// above): the EXACT validate prompt bytes under DEFAULT config for both
+// modes, pinned as literals so a future default flip fails the test. The
+// calls carry no `features`, so the featuresOf BUILTIN fallback supplies
+// each mode's default validate set: work composes the Jira evidence-comment
+// ladder step (evidenceComment=true) and the landing route (landingRoute=
+// true); personal composes the prohibition prose and ends validate at the
+// deviation gate (both flags false). Under defaults the bytes are the
+// pre-migration prompt, verbatim. ocrScout composes nothing here — it is a
+// runtime flag (review/review.ts skipOcrScout, pinned in
+// test/review-tool.test.ts); humanGate/deviationGate/basePin still select
+// by mode until subtasks 3.2/3.3 migrate them.
+const WORK_VALIDATE_EXPECTED = `Validate phase (PIV flow). Mode: work. Ref: TP-1.
+Run the work-mode validation gate. Execute these steps IN ORDER and do not skip
+or reorder any of them. Every step must succeed before the next one starts.
+
+1. Minikube (bounded): run \`minikube status\`. If it is not Running:
+   run \`minikube start\`, then poll \`minikube status\` until Running —
+   at most 12 attempts,
+   10s apart. If it is still not
+   Running after the bound, the gate FAILS (never hang the flow).
+2. Connectivity: run \`/home/x/work/sh-devctl/scripts/test-services-connectivity.sh\` — must exit 0.
+3. SQS queues: run \`/home/x/work/sh-devctl/scripts/add-sqs-queues.sh\` — must exit 0.
+4. Deploy: use the user's devctl skill to deploy the affected services
+   (from the plan's validation notes) to the local cluster.
+5. Manual tests: read the plan's validation notes for the manual checks.
+   Collect each check's result from the human via ask_user_question
+   (pass/fail + evidence). A single fail fails the gate.
+6. Jira evidence comment: via acli, post a comment on TP-1 describing
+   HOW the change was validated — what was deployed, which tests ran, and the
+   evidence from steps 1-5.
+   Advisory: report gate evidence via the flow_submit tool after the gate
+   steps complete — free-form step label (e.g. step="gate-evidence"),
+   output.phase="validate", and validate-legal facts only: prUrl/prNumber/
+   gateTargetIds (command is an implement-phase fact and would be refused).
+   It journals evidence only and never replaces step 6 or the
+   phase-completion label.
+
+Completion rule: the phase passes ONLY after the Jira comment from step 6 has
+landed. Track progress against the ordered gate steps
+(minikube, connectivity, queues, deploy, manual-tests, jira-comment).
+
+On ANY step failure: STOP. Write the failing step's name and its full failing
+output as an aven note on TP-1, and report the failure to the human.
+Never continue past a failed step, never mark the phase validated.
+
+Review gate — run ONLY after validation has fully passed:
+
+6a. Pin the diff base ONCE, before the review gate: resolve <base> (the
+   flow's base branch) and run
+   \`git merge-base HEAD "$(git rev-parse --abbrev-ref <base>@{upstream})"\`,
+   falling back to \`git merge-base HEAD <base>\` when there is no upstream.
+   Record the SHA as BASE_SHA, then run \`git log BASE_SHA..HEAD --oneline\`
+   and \`git diff --stat BASE_SHA..HEAD\`. Use this BASE_SHA for the review
+   (7). The deviation gate resolves its own range (base recorded at worktree
+   create) and reports the base SHA: if it differs from BASE_SHA, or the
+   range the reviewer describes differs from the recorded one, ASK the human
+   — never call it a reviewer or tool error. If <base> cannot be resolved
+   unambiguously, STOP and ask the human.
+7. Call the review tool on this change (the fresh-context reviewer). When it returns,
+   write the review artifact's verdict as machine-readable lines — exactly
+   one line "blockers_count: <N>" (N = number of must-fix blockers, integer,
+   0 when clean) plus one "- blocker: <description>" line per blocker:
+   blockers_count: 0
+   - blocker: <description> (omit this line entirely when N is 0)
+7a. Fix round? Check the aven notes on TP-1 (read via "aven context TP-1 --full") for a prior review-blockers
+   note carrying "reviewed-at: <sha>" (use the MOST RECENT one). If none, the step 7 full review stands.
+   If one exists, run the review as a DELTA instead: call the review tool with custom
+   instructions containing (i) the recorded blockers and (ii) the output of
+   "git diff <sha>..HEAD". The reviewer must verify each recorded blocker is
+   resolved (an unresolved one counts as a blocker) and scan the fix diff for
+   new blockers, then emit the same blockers_count verdict as above. If the
+   sha is missing or unresolvable, or the diff is empty, run the full review.
+8. Read the count. NEVER treat a missing or malformed count as 0 — a
+   malformed artifact means call the review tool again, not silent landing.
+   Journal the verdict with the flow_submit tool using
+   step="validate.review-tool" and output.phase="validate" (registered
+   evidence-only name for the review tool's blockers_count; advisory only,
+   it never replaces the gates or the phase-completion label).
+9. If blockers_count is 0: call the flow_phase_complete tool with ref=TP-1
+   and phase="validate" — it applies the "review-passed" label after
+   re-checking the gates, and its result confirms the label landed; without
+   it the flow halts at validate. Then call the flow_land tool with
+   ref=TP-1 — it authorizes the landing;
+   while the flow is active, direct git push / gh pr create are BLOCKED
+   until flow_land returns ok. On ok, run the landing step:
+   push the branch and create a PR via
+   the gh CLI, then post a Jira comment on
+   TP-1 linking the PR URL.
+   Journal the landing with the flow_submit tool using step="validate.land"
+   and output.phase="validate" (registered evidence-only name for the
+   flow_land authorization plus the landing command; advisory only).
+10. If blockers_count > 0: record each blocker as an aven note on TP-1
+   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — do
+   not land. The flow loop re-runs implement automatically (retry budget
+   applies); do not run implement yourself.
+
+Deviation gate — run ONLY after the review gate returned blockers_count: 0,
+and BEFORE the flow_phase_complete(phase="validate") / flow_land calls named
+in review-gate step 9. Steps, in order:
+
+D1. Resolve the spec source. Resolve the spec file path via the resolve_spec_path tool
+   (repo from the git remote, slug from the Jira summary) and read that spec
+   file. Also fetch the Jira ticket text via acli.
+D2. Mine the why-inputs: recent aven notes on TP-1 via
+   "aven context TP-1 --full" (interview note, worktree note, oneshot outcome,
+   escalation notes). Commit messages are resolved by the tool itself.
+D3. Run the deviation reviewer: call the deviation_review tool with
+   mode="work", the resolved spec text (D1) and the mined aven notes (D2).
+   Do NOT pass a diff or commit messages: the tool resolves the base, diff
+   and commits itself in the flow worktree and reports the base SHA and
+   range in its result. Compare that base SHA to BASE_SHA (6a); if it
+   differs, or the tool errors on a missing base / empty range, STOP and ask
+   the human. Await its result.
+D4. Read the tool result. The tool already parses the artifact STRICTLY
+   (deviations_count contract). An ERROR tool result (spawn failure or
+   malformed artifact) means re-run deviation_review — NEVER treat it as 0
+   deviations, never silent landing. On ok, continue with the returned
+deviations_count.
+D5. Route on the returned deviations_count:
+   - 0 deviations: record an aven note on TP-1 reading
+     "no deviation from spec", then continue to flow_phase_complete with
+     ref=TP-1 and phase="validate", then flow_land (review-gate step 9).
+   - more than 0: present the full deviation report to the human via
+     ask_user_question with exactly two options: "accept" and "fix". WAIT
+     for the answer. Record the human decision as an aven note on TP-1
+     either way. On "accept": proceed to flow_phase_complete with ref=TP-1
+     and phase="validate", then flow_land. On "fix": record the deviation
+     report as an aven note on TP-1 (append "reviewed-at: <git rev-parse
+     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     automatically and points the agent at that note.`
+
+const PERSONAL_VALIDATE_EXPECTED = `Validate phase (PIV flow). Mode: personal. Ref: TP-1.
+Personal-mode validation: there is no cluster — the human is the test
+environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
+
+1. Locate the ticket's plan/research artifacts for TP-1: run
+   \`aven show TP-1 --full\` and look for a \`metadata ... key=research-path\`
+   block (set by /brainstorm on confirmed aven tickets). If present, read
+   that file for the research findings. If absent, that is NORMAL — most
+   tickets are never brainstormed; skip the research-findings section and
+   continue (do NOT fail or stop because of it). Extract from the remaining
+   artifacts (plan-path metadata): what changed, and the plan's validation
+   notes.
+2. Compose concrete runnable test instructions from those sections using the
+   rules in validate/personal.ts (composeHumanTest): numbered steps the human
+   can literally run, plus the expected outcome. If ALL sections are empty,
+   STOP and tell the human the artifacts are missing — never invent generic
+   filler steps.
+3. Present the instructions to the human via ask_user_question with exactly
+   two options: "pass" and "fail". WAIT for the answer — do not proceed until
+   the human has run the steps and replied.
+4. On "pass": record an aven note on TP-1 reading
+   "validated by human, <today's date>" and report validation complete (the
+   review gate runs next).
+5. On "fail": ask the human for a short failure description, record it as an
+   aven note on TP-1 (append "reviewed-at: <git rev-parse HEAD>") and
+   STOP — the flow loop re-runs implement automatically.
+
+Review gate — run ONLY after validation has fully passed:
+
+6a. Pin the diff base ONCE, before the review gate: BASE_SHA is the
+   creation-time flow base SHA recorded at worktree create — read it with
+   \`git config branch.$(git branch --show-current).flowbasesha\`. Integrity
+   cross-check: \`git merge-base HEAD $(git config branch.$(git branch --show-current).flowbase)\`
+   must EQUAL BASE_SHA — it does while the branch is unrebased, however far
+   main advances. If it differs, the branch was rebased or the base was merged
+   into it mid-flow: STOP and ask the human — never treat the merge-base as
+   the new base, never review upstream commits as flow work. If flowbasesha is
+   missing or unresolvable, STOP and ask the human. NEVER resolve against the
+   base's upstream ref: personal mode never pushes, so the upstream lags local
+   main and would sweep unrelated commits into the review.
+   Record the SHA as BASE_SHA, then run \`git log BASE_SHA..HEAD --oneline\`
+   and \`git diff --stat BASE_SHA..HEAD\`. Use this BASE_SHA for the review
+   (7). The deviation gate resolves its own range (base recorded at worktree
+   create) and reports the base SHA: if it differs from BASE_SHA, or the
+   range the reviewer describes differs from the recorded one, ASK the human
+   — never call it a reviewer or tool error. If <base> cannot be resolved
+   unambiguously, STOP and ask the human.
+7. Call the review tool on this change (the fresh-context reviewer) with target
+   { type: "branch", branch: BASE_SHA } — the tool accepts any ref, and the
+   pinned SHA keeps the reviewer range identical to 6a even on a legacy
+   worktree without a recorded flow base (a branch-NAME target would
+   re-resolve through the base's upstream ref, which lags local main in
+   personal mode — PMR-DQ7Z).
+   When it returns,
+   write the review artifact's verdict as machine-readable lines — exactly
+   one line "blockers_count: <N>" (N = number of must-fix blockers, integer,
+   0 when clean) plus one "- blocker: <description>" line per blocker:
+   blockers_count: 0
+   - blocker: <description> (omit this line entirely when N is 0)
+7a. Fix round? Check the aven notes on TP-1 (read via "aven context TP-1 --full") for a prior review-blockers
+   note carrying "reviewed-at: <sha>" (use the MOST RECENT one). If none, the step 7 full review stands.
+   If one exists, run the review as a DELTA instead: call the review tool with custom
+   instructions containing (i) the recorded blockers and (ii) the output of
+   "git diff <sha>..HEAD". The reviewer must verify each recorded blocker is
+   resolved (an unresolved one counts as a blocker) and scan the fix diff for
+   new blockers, then emit the same blockers_count verdict as above. If the
+   sha is missing or unresolvable, or the diff is empty, run the full review.
+8. Read the count. NEVER treat a missing or malformed count as 0 — a
+   malformed artifact means call the review tool again, not silent landing.
+   On blockers_count > 0: record each blocker as an aven note on TP-1
+   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — the
+   flow loop re-runs implement automatically (retry budget applies); do not
+   run implement yourself. When blockers_count is 0, the deviation gate
+   below runs next. Journal the verdict with the flow_submit tool using
+   step="validate.review-tool" and output.phase="validate" (registered
+   evidence-only name for the review tool's blockers_count; advisory only,
+   it never replaces the gates or the phase-completion label).
+
+Deviation gate — run ONLY after the review gate returned blockers_count: 0,
+and BEFORE the flow_phase_complete(phase="validate") call that
+ends the validate phase. Steps, in order:
+
+D1. Resolve the spec source. Read the plan: run \`aven show TP-1 --full\` and trust ONLY
+   the \`metadata field_id=... key=plan-path\` / value<<EOF heredoc blocks
+   (same parsing as spec-review/aven-spec.ts). NEVER use \`aven show --json\`
+   for metadata — aven 0.1.39 omits it. Read plan.md from the resolved
+   plan-path. If the plan-path metadata is missing or the plan file is
+   unreadable: STOP and report to the human — never invent a spec, never
+   proceed without one.
+D2. Mine the why-inputs: recent aven notes on TP-1 via
+   "aven context TP-1 --full" (interview note, worktree note, oneshot outcome,
+   escalation notes). Commit messages are resolved by the tool itself.
+D3. Run the deviation reviewer: call the deviation_review tool with
+   mode="personal", the resolved spec text (D1) and the mined aven notes (D2).
+   Do NOT pass a diff or commit messages: the tool resolves the base, diff
+   and commits itself in the flow worktree and reports the base SHA and
+   range in its result. Compare that base SHA to BASE_SHA (6a); if it
+   differs, or the tool errors on a missing base / empty range, STOP and ask
+   the human. Await its result.
+D4. Read the tool result. The tool already parses the artifact STRICTLY
+   (deviations_count contract). An ERROR tool result (spawn failure or
+   malformed artifact) means re-run deviation_review — NEVER treat it as 0
+   deviations, never silent landing. On ok, continue with the returned
+deviations_count.
+D5. Route on the returned deviations_count:
+   - 0 deviations: record an aven note on TP-1 reading
+     "no deviation from spec", then call the flow_phase_complete tool with
+     ref=TP-1 and phase="validate" — the loop then advances to the
+     feedback phase, which owns the PR delivery.
+   - more than 0: present the full deviation report to the human via
+     ask_user_question with exactly two options: "accept" and "fix". WAIT
+     for the answer. Record the human decision as an aven note on TP-1
+     either way. On "accept": call the flow_phase_complete tool with
+     ref=TP-1 and phase="validate" — the loop then advances to the
+     feedback phase, which owns the PR delivery. On "fix": record the deviation
+     report as an aven note on TP-1 (append "reviewed-at: <git rev-parse
+     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     automatically and points the agent at that note.`
+
+const workValidateWith = (
+  validate: Partial<ValidateFeatureSet>,
+): PhasePromptInput => ({
+  ...BASE,
+  mode: 'work',
+  workRoots: ['/home/x/work'],
+  features: {
+    ...BUILTIN_MODES.work.features,
+    validate: { ...BUILTIN_MODES.work.features.validate, ...validate },
+  },
+})
+
+const personalValidateWith = (
+  validate: Partial<ValidateFeatureSet>,
+): PhasePromptInput => ({
+  ...BASE,
+  features: {
+    ...BUILTIN_MODES.personal.features,
+    validate: { ...BUILTIN_MODES.personal.features.validate, ...validate },
+  },
+})
+
+test('validate composition equivalence: work defaults render the pinned evidenceComment=true + landingRoute=true bytes', async () => {
+  const result = await buildPhasePrompt('validate', {
+    ...BASE,
+    mode: 'work',
+    workRoots: ['/home/x/work'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, WORK_VALIDATE_EXPECTED)
+})
+
+test('validate composition equivalence: personal defaults render the pinned evidenceComment=false + landingRoute=false bytes', async () => {
+  const result = await buildPhasePrompt('validate', BASE)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.equal(result.prompt, PERSONAL_VALIDATE_EXPECTED)
+})
+
+// AIDEV-NOTE: PMR-E3HC 3.1 — flag on/off composition baselines. The
+// evidenceComment boolean — not the mode key — selects between the Jira
+// evidence-comment ladder step (true) and the personal prohibition prose
+// (false): the work prompt with the flag off carries the prohibition and a
+// Jira-free completion rule; the personal prompt with the flag on carries
+// the Jira evidence step composed after the human-test ladder. Under
+// defaults each mode's prompt composes only its own content (byte
+// baselines above).
+test('validate: evidenceComment=false composes the prohibition prose instead of the Jira step (work)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ evidenceComment: false }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  assert.doesNotMatch(p, /6\. Jira evidence comment/)
+  assert.doesNotMatch(p, /Jira comment from step 6/)
+  assert.doesNotMatch(p, /, jira-comment\)/)
+  assert.ok(
+    p.includes(
+      'Personal-mode validation: there is no cluster — the human is the test\nenvironment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).',
+    ),
+  )
+  assert.match(
+    p,
+    /Completion rule: the phase passes ONLY after the manual tests from step 5\nhave passed/,
+  )
+  assert.match(p, /\(minikube, connectivity, queues, deploy, manual-tests\)\./)
+  // the free-form gate-evidence advisory stays (never step-6-bound now)
+  assert.match(p, /step="gate-evidence"/)
+  assert.doesNotMatch(p, /never replaces step 6/)
+  // everything after the ladder is untouched
+  assert.match(p, /Review gate — run ONLY after validation has fully passed:/)
+  assert.match(p, /Deviation gate — run ONLY after the review gate returned/)
+})
+
+test('validate: evidenceComment=true composes the Jira evidence step regardless of mode (personal)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ evidenceComment: true }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  const evidenceAt = p.indexOf(
+    '6. Jira evidence comment: via acli, post a comment on TP-1',
+  )
+  const reviewGateAt = p.indexOf(
+    'Review gate — run ONLY after validation has fully passed:',
+  )
+  assert.ok(evidenceAt > 0, 'Jira evidence step composed')
+  assert.ok(
+    evidenceAt < reviewGateAt,
+    'evidence step sits before the review gate',
+  )
+  assert.match(p, /never replaces step 6/)
+  // the personal body keeps its prohibition header and human-test ladder
+  assert.match(p, /Personal-mode validation: there is no cluster/)
+  // personal prompts never carry the work completion rule
+  assert.doesNotMatch(p, /Completion rule:/)
+})
+
+// AIDEV-NOTE: PMR-E3HC 3.1 — the landingRoute boolean — not the mode key —
+// selects the review-gate shape: true composes the flow_phase_complete ->
+// flow_land -> landing route with the push/PR command and the
+// validate.land journal row; false composes the no-landing shape that ends
+// validate at the deviation gate (the PMR-V31Z 1.2 personal shape, for ANY
+// mode). buildBasePinStep still rides the mode until subtask 3.3 migrates
+// the basePin row, so the cross-mode equivalence below pins the gate bytes
+// modulo the 6a base-pin step.
+const stripBasePin = (gate: string): string => {
+  const start = gate.indexOf('6a. Pin the diff base')
+  const end = gate.indexOf('7. Call the review tool')
+  return gate.slice(0, start) + gate.slice(end)
+}
+
+const reviewGateSlice = (prompt: string): string => {
+  const start = prompt.indexOf(
+    'Review gate — run ONLY after validation has fully passed:',
+  )
+  const end = prompt.indexOf(
+    'Deviation gate — run ONLY after the review gate returned',
+  )
+  return prompt.slice(start, end)
+}
+
+test('validate: landingRoute=false ends the review gate at the deviation gate (work)', async () => {
+  const workOff = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ landingRoute: false }),
+  )
+  const personalDefault = await buildPhasePrompt('validate', BASE)
+  assert.equal(workOff.kind, 'send')
+  assert.equal(personalDefault.kind, 'send')
+  if (workOff.kind !== 'send') return
+  if (personalDefault.kind !== 'send') return
+  const workGate = reviewGateSlice(workOff.prompt)
+  // no landing route in the gate: no flow_land, no validate.land journal row,
+  // and the step-8 fail route + deviation-gate hand-off are present
+  assert.doesNotMatch(workGate, /flow_land/)
+  assert.doesNotMatch(workGate, /step="validate\.land"/)
+  assert.doesNotMatch(workGate, /9\. If blockers_count is 0/)
+  assert.match(
+    workGate,
+    /On blockers_count > 0: record each blocker as an aven note/,
+  )
+  assert.match(
+    workGate,
+    /When blockers_count is 0, the deviation gate\s+below runs next/,
+  )
+  // work prompt still pins the validate.land registry name nowhere else —
+  // the deviation gate's step-9 naming (work D5 commentary) is subtask
+  // 3.2's deviationGate scope and stays untouched here.
+  // cross-mode equivalence: the no-landing gate bytes equal the personal
+  // default gate bytes except the 6a base-pin step (mode rides until 3.3)
+  assert.equal(
+    stripBasePin(workGate),
+    stripBasePin(reviewGateSlice(personalDefault.prompt)),
+  )
+  // work keeps its cluster ladder + Jira evidence step (evidenceComment
+  // defaults true for the mode — flags compose independently)
+  assert.match(workOff.prompt, /6\. Jira evidence comment: via acli/)
+})
+
+test('validate: landingRoute=true composes the landing route regardless of mode (personal)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ landingRoute: true }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  const gate = reviewGateSlice(p)
+  assert.match(gate, /9\. If blockers_count is 0/)
+  assert.match(gate, /10\. If blockers_count > 0/)
+  assert.match(gate, /flow_land/)
+  assert.match(gate, /step="validate\.land"/)
+  // the landing command is the flag-on (work) prose: push + PR
+  assert.match(gate, /push the branch and create a PR via/)
+  assert.doesNotMatch(gate, /merge --ff-only/)
+  // the base pin still rides the mode until subtask 3.3 (basePin row)
+  assert.match(gate, /flowbasesha/)
 })

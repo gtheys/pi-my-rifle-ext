@@ -230,6 +230,16 @@ function implementPrompt(input: PhasePromptInput): PhasePrompt {
 }
 
 function validatePrompt(input: PhasePromptInput): PhasePrompt {
+  // AIDEV-NOTE: PMR-E3HC 3.1 — the validate slice of the per-phase feature
+  // record (journaled set under the /flow loop via loop-settle; live
+  // registry resolution for standalone /validate via commandPhaseInput).
+  // featuresOf falls back to the BUILTIN defaults when the record is
+  // absent, so direct builder calls keep the pre-migration behavior.
+  // Drives the evidenceComment / landingRoute prose selection in
+  // validate/prompt.ts (ocrScout is consumed at runtime by
+  // review/review.ts; humanGate/deviationGate/basePin land with subtasks
+  // 3.2/3.3).
+  const features = featuresOf(input).validate
   if (input.mode === 'work') {
     const scriptsDir = resolveDevctlScriptsDir(input.workRoots)
     if (scriptsDir === null) {
@@ -245,6 +255,7 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
         mode: input.mode,
         ref: input.ref,
         scriptsDir,
+        features,
       }),
     }
   }
@@ -260,6 +271,7 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
       scriptsDir: null,
       oneshot: input.labels.includes('oneshot'),
       yolo: input.yolo,
+      features,
     }),
   }
 }

@@ -148,6 +148,31 @@ test('skipOcrScout: personal flow skips ocr, work flow and no flow keep it', () 
   assert.equal(skipOcrScout(null, 'work'), false)
 })
 
+// AIDEV-NOTE: PMR-E3HC 3.1 — the journaled validate ocrScout flag decides
+// the in-flow skip (the spawnReviewJobs call site reads it via
+// readRunPhaseFeatures): false skips, true runs — regardless of the mode.
+// The mode argument only matters when the journal cannot answer.
+test('skipOcrScout: journaled ocrScout decides in-flow regardless of mode (PMR-E3HC)', () => {
+  assert.equal(skipOcrScout('PMR-ABC1', 'work', false), true)
+  assert.equal(skipOcrScout('PMR-ABC1', 'work', true), false)
+  assert.equal(skipOcrScout('PMR-ABC1', 'personal', true), false)
+  assert.equal(skipOcrScout('PMR-ABC1', 'personal', false), true)
+})
+
+// AIDEV-NOTE: PMR-E3HC 3.1 — fail-closed fallback: a null journaled flag
+// (no journal, corrupt record, corrupt validate slice) keeps the pre-E3HC
+// mode-keyed behavior — the ONLY mode literal the migration keeps, because
+// a review has no injected feature record to fall back to. A standalone
+// review (no active flow) never skips, even with the flag explicitly false.
+test('skipOcrScout: null flag keeps the mode-keyed gate; standalone never skips (PMR-E3HC)', () => {
+  assert.equal(skipOcrScout('PMR-ABC1', 'personal', null), true)
+  assert.equal(skipOcrScout('PMR-ABC1', 'work', null), false)
+  assert.equal(skipOcrScout(null, 'personal', false), false)
+  assert.equal(skipOcrScout(null, 'work', false), false)
+  assert.equal(skipOcrScout(null, 'personal', null), false)
+  assert.equal(skipOcrScout(null, 'work', true), false)
+})
+
 test('canSpawnReviewSubagent: requires running inside herdr AND a reachable mux', () => {
   const up = () => true
   const down = () => false

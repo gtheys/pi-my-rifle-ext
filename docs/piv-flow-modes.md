@@ -40,7 +40,7 @@ flowchart TD
 - The wrapper: `resolveModeWithRegistry(pi, cwd)` — `config.ts:758`. It uses the **session cwd** (`ctx.cwd`), not `process.cwd()`; `resolveMode` (`config.ts:771`) stays the thin mode-only wrapper.
 - Call sites: `/flow` start (`index.ts:2486`), phase commands (`flow/phase-command.ts:174`), review tool (`review/review.ts:2184`, lazy at `:2704-2712`).
 - **One site overrides the session mode.** The deviation gate ignores the model-supplied `mode` param and re-derives mode from the **flow worktree** toplevel — `deriveGateMode`, `tools/deviation.ts:158` (PMR-K74M). A failure there is a hard error. There is no silent fallback.
-- **Non-work fallback semantics:** unmigrated `mode === 'work'` sites (yolo work refusal, personal branch ref-injection, OCR-scout skip, tracking/metrics layout) treat any non-work mode as personal-like until their phases migrate to feature flags (`work-mode.ts:33` AIDEV anchor).
+- **Non-work fallback semantics:** unmigrated `mode === 'work'` sites (yolo work refusal, personal branch ref-injection, tracking/metrics layout) treat any non-work mode as personal-like until their phases migrate to feature flags (`work-mode.ts:33` AIDEV anchor). The OCR-scout skip left this list in PMR-E3HC 3.1: `review/review.ts` `skipOcrScout` reads the journaled validate `ocrScout` flag, keeping the mode literal only as the fail-closed null-journal fallback.
 
 > **ADHD note:** mode = folder. Move the checkout, and you change mode. Nothing else about "work" vs "personal" is a switch you flip.
 

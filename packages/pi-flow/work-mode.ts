@@ -32,10 +32,13 @@ export interface ModeDetectionRegistry {
 
 // AIDEV-NOTE: Non-work fallback semantics (documented decision, PMR-M4D5):
 // unmigrated `mode === 'work'` sites (yolo work refusal, personal branch
-// ref-injection, OCR-scout skip, tracking/metrics layout) treat ANY non-work
-// mode as personal-like until their phase migrates to feature flags. The
-// later open-identity switch (widening ModeKey + schema) must re-visit those
-// sites — see docs/piv-flow-modes.md.
+// ref-injection, tracking/metrics layout) treat ANY non-work mode as
+// personal-like until their phase migrates to feature flags. The OCR-scout
+// skip left this list in PMR-E3HC 3.1: review/review.ts skipOcrScout reads
+// the journaled validate ocrScout flag, keeping the mode literal ONLY as
+// the fail-closed null-journal fallback. The later open-identity switch
+// (widening ModeKey + schema) must re-visit the remaining sites — see
+// docs/piv-flow-modes.md.
 
 // AIDEV-NOTE: Path-segment aware prefix match — /foo/bar must not match
 // /foo/barbaz. Equality counts as "under" the root. Entries are probed in
