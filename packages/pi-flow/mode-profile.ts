@@ -2,36 +2,20 @@
 // value lives here so prompts and gates read the value instead of
 // re-deriving it from `mode === 'work'`; the prompt prose itself stays in
 // the prompt modules. Add a row here when a mode decision is data, not
-// prose. PMR-V31Z 1.1 removed the `landingRoute` row: landing is no longer
-// mode-keyed data (flow_land's route param is optional with default 'pr';
-// the param itself is deleted with the merge-main leg in phase 4).
-// PMR-M4D5 2.2 — the `acceptsJiraRefs` and `artifactRootEnv` rows are
-// REMOVED: they migrated to the config-driven mode registry
-// (mode-registry.ts — features.plan.jiraRefs and modes.<mode>.artifactRoot
-// respectively). baseResolution / branchRule / phases stay here until the
-// implement/validate feature migration (follow-up ticket).
+// prose. Retirement history: PMR-V31Z 1.1 removed `landingRoute`; PMR-M4D5
+// 2.2 removed `acceptsJiraRefs` and `artifactRootEnv` (they migrated to the
+// config-driven mode registry — mode-registry.ts features.plan.jiraRefs and
+// modes.<mode>.artifactRoot respectively). PMR-E3HC 5.1 removed
+// `baseResolution` (the validate feature set's `basePin` registry row
+// answers via shared/base-pin.ts, journaled-or-live) and `branchRule` (the
+// implement feature set's `branchRule` flag drives the prose selection in
+// implement/prompt.ts). Only `phases` remains: the lifecycle order is not
+// user-configurable data, and flow/orchestrate.ts nextPhase is its one
+// consumer.
 import type { Phase } from './flow/orchestrate.ts'
 import type { WorkMode } from './work-mode.ts'
 
 export interface ModeProfile {
-  /** Gate-time diff-base resolution. work: the flowbasesha recorded at
-   *  worktree create (legacy fallback: the recorded branch). personal: the
-   *  creation-time flowbasesha with a fail-closed integrity probe —
-   *  merge-base(HEAD, <local flowbase branch>) must EQUAL the recorded sha
-   *  (PMR-5NZB; the ONE shared resolver is shared/stable-range.ts, consumed
-   *  by every personal gate per the PMR-R4AP single-resolver rule). A
-   *  mid-flow rebase or base-merge refuses ('diverged') — never re-anchor
-   *  to a moving base, never the base's upstream ref (PMR-MH1Y, DQ7Z):
-   *  personal never pushes, upstream lags local main. This REPLACES the
-   *  PMR-7N3D gate-time merge-base policy (replaced-mechanism history:
-   *  personal used to re-anchor to merge-base(HEAD, <local branch>) at
-   *  gate time). */
-  baseResolution: 'recorded-sha' | 'recorded-sha-integrity'
-  /** Branch derivation rule for the implement phase. Work mode derives via
-   *  jira_create_branch; personal mode's worktree-tool branch carries the
-   *  active flow ref — `<type>/<REF>-<slug>`, bare `<type>/<slug>` outside a
-   *  flow (PMR-902B; prose lives in implement/prompt.ts). */
-  branchRule: 'jira_create_branch' | 'ref-prefixed-slug'
   /** Phases /flow runs, in order. Both modes run the full PIV order —
    *  personal feedback is its own wrap-up phase (PMR-81SX, unfolding
    *  PMR-GFM5's earlier fold). */
@@ -40,13 +24,9 @@ export interface ModeProfile {
 
 export const MODE_PROFILE: Record<WorkMode, ModeProfile> = {
   work: {
-    baseResolution: 'recorded-sha',
-    branchRule: 'jira_create_branch',
     phases: ['plan', 'implement', 'validate', 'feedback'],
   },
   personal: {
-    baseResolution: 'recorded-sha-integrity',
-    branchRule: 'ref-prefixed-slug',
     phases: ['plan', 'implement', 'validate', 'feedback'],
   },
 }

@@ -68,9 +68,11 @@ export type HumanGate = 'cluster' | 'human'
 export const HUMAN_GATES: readonly HumanGate[] = ['cluster', 'human']
 
 /**
- * Gate-time diff-base pin, mirrored verbatim from ModeProfile's
- * `baseResolution` union (mode-profile.ts). A member added there must be
- * mirrored here (and in the config schema) as a deliberate contract change.
+ * Gate-time diff-base pin. History: PMR-E3HC 3.3 copied the members
+ * verbatim from ModeProfile's `baseResolution` union; PMR-E3HC 5.1 retired
+ * that profile row — this type is now the base pin's single source, so a
+ * member change is a deliberate contract change mirrored in the config
+ * schema.
  */
 export type BasePin = 'recorded-sha' | 'recorded-sha-integrity'
 
@@ -264,7 +266,8 @@ export interface ModeDefinition {
  * contract table (branchRule prose, evidenceComment work-only, ocrScout
  * personal-skip, landingRoute work-at-validate, humanGate ladders,
  * deviationGate spec sources, prGate work-only, prDelivery personal-only);
- * basePin rows are MODE_PROFILE.baseResolution copied verbatim.
+ * the basePin rows preserve the retired MODE_PROFILE.baseResolution values
+ * verbatim (PMR-E3HC 5.1 removed the profile row).
  */
 /**
  * The fully-resolved per-phase feature record for one mode

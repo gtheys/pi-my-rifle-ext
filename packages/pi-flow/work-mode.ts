@@ -32,7 +32,8 @@ export interface ModeDetectionRegistry {
 
 // AIDEV-NOTE: Non-work fallback semantics (documented decision, PMR-M4D5):
 // unmigrated `mode === 'work'` sites (yolo work refusal, personal branch
-// ref-injection, tracking/metrics layout) treat ANY non-work mode as
+// ref-injection — the worktree input-kind mechanics at worktree/index.ts,
+// tracking/metrics layout) treat ANY non-work mode as
 // personal-like until their phase migrates to feature flags. The OCR-scout
 // skip left this list in PMR-E3HC 3.1: review/review.ts skipOcrScout reads
 // the journaled validate ocrScout flag, keeping the mode literal ONLY as
