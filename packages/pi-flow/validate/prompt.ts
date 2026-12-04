@@ -7,18 +7,26 @@
 // test themselves — the agent locates the artifacts, composes instructions via
 // validate/personal.ts, asks pass/fail via ask_user_question, then records and
 // routes per routePersonalOutcome. Personal mode is never treated as work mode.
-// AIDEV-NOTE: PMR-E3HC 3.1 — the validate-phase feature set drives the
+// AIDEV-NOTE: PMR-E3HC 3.1/3.2 — the validate-phase feature set drives the
 // composition: evidenceComment selects the Jira evidence-comment ladder step
 // vs the personal prohibition prose; landingRoute selects the landing route
-// vs the no-landing shape that ends validate at the deviation gate. The
-// humanGate/deviationGate data rows still select by mode here until
-// subtasks 3.2/3.3 migrate them, and basePin stays on MODE_PROFILE until
-// 3.3. ocrScout composes nothing in this file — it is a runtime flag
-// (review/review.ts skipOcrScout). The yolo variant below stays
-// yolo-bit-driven (never-flag list) and keeps the personal-default shape.
+// vs the no-landing shape that ends validate at the deviation gate (and —
+// 3.2 — the deviation gate's D5 routing commentary off the same flag, so no
+// flag combination dangles a review-gate-step-9 reference); the humanGate
+// data row selects the cluster devctl ladder body vs the human-as-test-env
+// body, and the deviationGate data row selects the Jira spec source vs the
+// plan-path/description source. basePin stays on MODE_PROFILE (riding the
+// mode argument through buildBasePinStep and the step-7 target clause)
+// until 3.3. ocrScout composes nothing in this file — it is a runtime flag
+// (review/review.ts skipOcrScout). The yolo variant stays yolo-bit-driven
+// (never-flag list) and keeps the personal-default shape.
 
 import { MODE_PROFILE } from '../mode-profile.ts'
-import { BUILTIN_MODES, type ValidateFeatureSet } from '../mode-registry.ts'
+import {
+  BUILTIN_MODES,
+  type SpecPath,
+  type ValidateFeatureSet,
+} from '../mode-registry.ts'
 import { DEFAULT_POLL_CONFIG } from './gate.ts'
 import { REVIEW_CONTRACT_PROMPT } from './review-gate.ts'
 
@@ -134,11 +142,10 @@ function buildBasePinStep(mode: 'work' | 'personal'): string {
 // ride the `mode` argument until their rows migrate: buildBasePinStep(mode)
 // (basePin, subtask 3.3) and the step-7 target-BASE_SHA clause (it exists
 // because the personal base pin is the recorded flowbase sha — PMR-DQ7Z and
-// PMR-5NZB — so it moves with basePin too). Known dangling reference: a
-// work run with landingRoute=false loses review-gate step 9, but its
-// deviation gate's D5 commentary still names "review-gate step 9" (flow_land)
-// — resolved when subtask 3.2 migrates the deviationGate row and its
-// routing commentary.
+// PMR-5NZB — so it moves with basePin too). PMR-E3HC 3.2 resolved the
+// 3.1-era dangling reference: the deviation gate's D5 routing commentary
+// composes off the SAME landingRoute flag (see buildDeviationGateSection),
+// so landingRoute=false never names review-gate step 9 or flow_land.
 function buildReviewGateSection(
   mode: 'work' | 'personal',
   ref: string,
@@ -231,33 +238,55 @@ ${buildDeltaReviewStep(ref)}
 // AIDEV-NOTE: Deviation gate section (PMR-BAGD) — appended to BOTH validate
 // prompts, AFTER the review gate section. Ordering contract: it runs once the
 // review gate returned blockers_count: 0, and BEFORE the flow calls D5's
-// pass routes make (work: the flow_phase_complete / flow_land calls that
-// review-gate step 9 describes; personal since PMR-V31Z 1.2: the
-// flow_phase_complete(validate) call alone) — the prose below restates that
-// ordering explicitly. Spec-source resolution is mode-keyed:
-//   - work: spec file via resolve_spec_path + Jira text via acli
-//   - personal planned: plan.md read from plan-path metadata (aven show --full
-//     heredoc parsing per spec-review/aven-spec.ts — NEVER `aven show --json`,
-//     metadata is omitted on aven 0.1.39)
-//   - personal oneshot (oneshot=true): the ticket description itself
+// pass routes make (landingRoute=true: the flow_phase_complete / flow_land
+// calls that review-gate step 9 describes; landingRoute=false since
+// PMR-V31Z 1.2: the flow_phase_complete(validate) call alone) — the prose
+// below restates that ordering explicitly. Spec-source resolution is
+// deviationGate-keyed (PMR-E3HC 3.2 — the SpecPath data row, not the mode):
+//   - 'jira-spec': spec file via resolve_spec_path + Jira text via acli
+//   - 'feature-plan' planned: plan.md read from plan-path metadata (aven
+//     show --full heredoc parsing per spec-review/aven-spec.ts — NEVER
+//     `aven show --json`, metadata is omitted on aven 0.1.39)
+//   - 'feature-plan' oneshot (oneshot=true): the ticket description itself
+//   ('jira-spec' ignores oneshot — same source precedence as the
+//   pre-migration work branch)
 // Artifact parsing and routing delegate to the contracts the agent runs in
 // the deviation_review tool (tools/deviation.ts, which wraps
 // review/deviation.ts's startDeviationReview and
 // validate/deviation-gate.ts's parseDeviationArtifact).
 // Fail-closed everywhere: a missing/malformed spec source or artifact stops
 // the flow — never a silent pass.
-// AIDEV-NOTE: PMR-C6AK (rewritten by PMR-V31Z 1.2) — mode-keyed routing
-// targets. Work: unchanged (D5 continues into flow_phase_complete ->
-// flow_land). Personal: the 0-deviation and "accept" routes call
-// flow_phase_complete(validate) directly — the loop advances to the
-// feedback phase, which owns the PR delivery; no code_review call follows.
+// AIDEV-NOTE: PMR-C6AK (rewritten by PMR-V31Z 1.2; PMR-E3HC 3.2) — routing
+// targets follow the landingRoute flag — the same flag that composes
+// review-gate step 9 in buildReviewGateSection — so the commentary can
+// never name a step that was not composed. true: D5 continues into
+// flow_phase_complete -> flow_land (review-gate step 9). false: the
+// 0-deviation and "accept" routes call flow_phase_complete(validate)
+// directly — the loop advances to the feedback phase, which owns the PR
+// delivery; no code_review call follows. The mode param still feeds the D3
+// deviation_review tool call (the tool's own mode-keyed journal/base
+// lookups) and the absent-arg fallbacks below; the base pin rides it in
+// buildReviewGateSection until subtask 3.3.
 export function buildDeviationGateSection(
   mode: 'work' | 'personal',
   ref: string,
   oneshot = false,
+  deviationGate?: SpecPath,
+  landingRoute?: boolean,
 ): string {
+  // AIDEV-NOTE: PMR-E3HC 3.2 — absent-arg fallback to the mode's built-in
+  // defaults (same contract as ValidatePromptInput.features): the legacy
+  // 3-arg direct callers keep the pre-migration bytes.
+  let gate = deviationGate
+  if (gate === undefined) {
+    gate = BUILTIN_MODES[mode].features.validate.deviationGate
+  }
+  let landing = landingRoute
+  if (landing === undefined) {
+    landing = BUILTIN_MODES[mode].features.validate.landingRoute
+  }
   let specSource: string
-  if (mode === 'work') {
+  if (gate === 'jira-spec') {
     specSource = `Resolve the spec file path via the resolve_spec_path tool
    (repo from the git remote, slug from the Jira summary) and read that spec
    file. Also fetch the Jira ticket text via acli.`
@@ -276,7 +305,7 @@ export function buildDeviationGateSection(
   let gateBefore: string
   let continueTarget: string
   let acceptTarget: string
-  if (mode === 'work') {
+  if (landing) {
     gateBefore = `and BEFORE the flow_phase_complete(phase="validate") / flow_land calls named
 in review-gate step 9`
     continueTarget = `then continue to flow_phase_complete with
@@ -296,8 +325,9 @@ ends the validate phase`
   // AIDEV-NOTE: PMR-ZV9Y 1.2 step registry — the lettered deviation steps in
   // the template below bind 1:1 to flow/steps.ts STEP_REGISTRY names, so a
   // future rename there must be reflected here (and vice versa). This section
-  // is appended to BOTH the work and personal (non-yolo) validate prompts, so
-  // these three bindings cover both modes:
+  // is appended to BOTH validate bodies — the 'cluster' (devctl) ladder and
+  // the 'human' (human-as-test-env) ladder, non-yolo — so these three
+  // bindings cover every composed body:
   //   D1 = validate.spec-diff   (resolve the spec source the diff compares to)
   //   D2 = validate.aven-notes  (mine the why-input aven notes)
   //   D3 = validate.deviation   (the deviation_review tool boundary)
@@ -348,16 +378,18 @@ export interface ValidatePromptInput {
   // AIDEV-NOTE: /flow --yolo run: gates are skipped and the agent acts
   // autonomously. Personal-only — the work-mode prompt ignores this bit.
   yolo?: boolean
-  /** PMR-E3HC 3.1 — the mode's resolved validate feature set. Flow-driven
+  /** PMR-E3HC 3.1/3.2 — the mode's resolved validate feature set. Flow-driven
    *  prompts pass the JOURNALED validate slice (featuresOf in
    *  flow/phase-prompts.ts; the loop overrides every phase from the run
    *  journal); standalone /validate passes the LIVE registry resolution
    *  (commandPhaseInput). Absent = the built-in defaults for the mode (the
    *  same absent-key fallback featuresOf/readRunPhaseFeatures apply), so
-   *  direct builder calls keep the pre-migration behavior. evidenceComment
-   *  and landingRoute drive the composition below; ocrScout is consumed at
-   *  runtime (review/review.ts); humanGate/deviationGate/basePin still
-   *  select by mode until subtasks 3.2/3.3 migrate them. */
+   *  direct builder calls keep the pre-migration behavior. evidenceComment,
+   *  landingRoute, humanGate (cluster devctl ladder vs human-as-test-env
+   *  body) and deviationGate (Jira spec source vs plan-path/description)
+   *  drive the composition below; ocrScout is consumed at runtime
+   *  (review/review.ts); basePin still selects by mode (buildBasePinStep +
+   *  the step-7 target clause) until subtask 3.3 migrates it. */
   features?: ValidateFeatureSet
 }
 
@@ -533,16 +565,35 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
     features = BUILTIN_MODES[input.mode].features.validate
   }
   const header = `Validate phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
-  if (input.mode === 'personal') {
-    if (input.yolo === true) {
-      let isOneshotYolo: boolean
-      if (input.oneshot === true) {
-        isOneshotYolo = true
-      } else {
-        isOneshotYolo = false
-      }
-      return yoloPersonalValidatePrompt(input.ref, isOneshotYolo)
+  // AIDEV-NOTE: the yolo variant stays yolo-bit-driven (never-flag list) and
+  // keeps the personal-default shape: only a personal run with the yolo bit
+  // set renders it (work ignores the bit, exactly as pre-migration).
+  if (input.mode === 'personal' && input.yolo === true) {
+    let isOneshotYolo: boolean
+    if (input.oneshot === true) {
+      isOneshotYolo = true
+    } else {
+      isOneshotYolo = false
     }
+    return yoloPersonalValidatePrompt(input.ref, isOneshotYolo)
+  }
+  // AIDEV-NOTE: PMR-E3HC 3.2 — the humanGate data row (not the mode key)
+  // selects the ladder body: 'human' composes the human-as-test-env body
+  // (artifacts -> the composeHumanTest rules of validate/personal.ts ->
+  // ask_user_question pass/fail), 'cluster' the devctl-driven body
+  // (minikube -> connectivity -> queues -> deploy -> manual tests). Under
+  // defaults every mode keeps today's bytes (work defaults 'cluster',
+  // personal 'human'). Cross-mode compositions are deliberate: a work
+  // config with humanGate='human' gets the human body; a personal config
+  // with humanGate='cluster' gets the devctl body, whose steps 2-3 embed
+  // whatever scriptsDir the caller passes (the flow-level workRoots /
+  // scriptsDir block stays mode-keyed and unchanged, so flow-driven
+  // personal runs never reach that body via phase-prompts). The gate
+  // sections still ride the mode argument for the pieces that have not
+  // migrated: buildBasePinStep (basePin, subtask 3.3) and the D3
+  // deviation_review tool param (the tool's own mode-keyed journal/base
+  // lookups).
+  if (features.humanGate === 'human') {
     let isOneshot: boolean
     if (input.oneshot === true) {
       isOneshot = true
@@ -583,8 +634,14 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
 5. On "fail": ask the human for a short failure description, record it as an
    aven note on ${input.ref} (append "reviewed-at: <git rev-parse HEAD>") and
    STOP — the flow loop re-runs implement automatically.
-${evidenceBlock}${buildReviewGateSection('personal', input.ref, features.landingRoute)}
-${buildDeviationGateSection('personal', input.ref, isOneshot)}`
+${evidenceBlock}${buildReviewGateSection(input.mode, input.ref, features.landingRoute)}
+${buildDeviationGateSection(
+  input.mode,
+  input.ref,
+  isOneshot,
+  features.deviationGate,
+  features.landingRoute,
+)}`
   }
   const scripts = input.scriptsDir
   return `${header}
@@ -610,8 +667,14 @@ ${buildCompletionRule(features.evidenceComment)}
 On ANY step failure: STOP. Write the failing step's name and its full failing
 output as an aven note on ${input.ref}, and report the failure to the human.
 Never continue past a failed step, never mark the phase validated.
-${buildReviewGateSection('work', input.ref, features.landingRoute)}
-${buildDeviationGateSection('work', input.ref, false)}`
+${buildReviewGateSection(input.mode, input.ref, features.landingRoute)}
+${buildDeviationGateSection(
+  input.mode,
+  input.ref,
+  false,
+  features.deviationGate,
+  features.landingRoute,
+)}`
 }
 
 // AIDEV-NOTE: PMR-69V8 — route-backs are NOT agent actions. Every fail path

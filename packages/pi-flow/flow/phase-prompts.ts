@@ -235,10 +235,9 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
   // registry resolution for standalone /validate via commandPhaseInput).
   // featuresOf falls back to the BUILTIN defaults when the record is
   // absent, so direct builder calls keep the pre-migration behavior.
-  // Drives the evidenceComment / landingRoute prose selection in
-  // validate/prompt.ts (ocrScout is consumed at runtime by
-  // review/review.ts; humanGate/deviationGate/basePin land with subtasks
-  // 3.2/3.3).
+  // Drives the evidenceComment / landingRoute / humanGate / deviationGate
+  // prose selection in validate/prompt.ts (ocrScout is consumed at runtime
+  // by review/review.ts; basePin lands with subtask 3.3).
   const features = featuresOf(input).validate
   if (input.mode === 'work') {
     const scriptsDir = resolveDevctlScriptsDir(input.workRoots)
