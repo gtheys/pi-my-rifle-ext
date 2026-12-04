@@ -193,6 +193,7 @@ import {
   isYoloRun,
   isYoloRunCurrent,
   projectRunState,
+  readLatestEvalRecord,
   readRunEvents,
   readRunMode,
   readRunState,
@@ -1148,6 +1149,11 @@ export default function (
     prEffectFn: prLandingEffect,
     readPlanState: (ref) => readPlanState(ref),
     hasFreshBlockers: (ref, since) => readFreshBlockers(ref, since),
+    // AIDEV-NOTE: PMR-XAS2 — the validate-settle eval gate reads the run
+    // journal (latest fresh eval-record); a journal failure is null → the
+    // gate proceeds (fail-open, D3).
+    readLatestEval: (ref, since) =>
+      readLatestEvalRecord(getAgentDir(), ref, since),
     avenNote: (ref, text) => writeAvenNote(ref, text),
     // yolo 5.1 — best-effort `error` label on halted yolo runs (never
     // rejects; the loop additionally catches, belt and braces).
