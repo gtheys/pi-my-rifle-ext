@@ -5,7 +5,17 @@
 // The triage rules mirror classify() in feedback/triage.ts; the escalation
 // rule (new work = new task through the gates) is stated as an absolute in
 // the prompt so the agent can never fix silently or ignore a finding.
+// AIDEV-NOTE: PMR-E3HC 4.1 — composition is FLAG-driven: the feedback
+// feature set (journaled slice under the /flow loop via featuresOf; live
+// registry for standalone surfaces via commandPhaseInput; built-in defaults
+// for direct builder calls) composes prGate → workSection and prDelivery →
+// personalPrDeliverySection independently — a mode may get both, either, or
+// neither (the degenerate both-off framing). No mode literal selects
+// sections; the header keeps naming the real mode. Byte baselines:
+// test/phase-prompts.test.ts (WORK_FEEDBACK_EXPECTED, the yolo-4.3 personal
+// golden literal, and the flag matrix).
 
+import { BUILTIN_MODES, type FeedbackFeatureSet } from '../mode-registry.ts'
 import { classify, FIX_NOW_SEVERITIES } from './triage.ts'
 
 export interface FeedbackPromptInput {
@@ -15,6 +25,14 @@ export interface FeedbackPromptInput {
   // AIDEV-NOTE: /flow --yolo run: gates are skipped and the agent acts
   // autonomously. Personal-only — the work-mode prompt ignores this bit.
   yolo?: boolean
+  /** PMR-E3HC 4.1 — the mode's resolved feedback feature set. Flow-driven
+   *  prompts pass the JOURNALED feedback slice (featuresOf in
+   *  flow/phase-prompts.ts; the loop overrides every phase from the run
+   *  journal); standalone surfaces pass the LIVE registry resolution
+   *  (commandPhaseInput). Absent = the built-in defaults for the mode (the
+   *  same absent-key fallback featuresOf/readRunPhaseFeatures apply), so
+   *  direct builder calls keep the pre-migration behavior. */
+  features?: FeedbackFeatureSet
 }
 
 // AIDEV-NOTE: PMR-V31Z 1.3 — the PR body contract for personal delivery,
@@ -31,6 +49,45 @@ const MECHANICAL = [...FIX_NOW_SEVERITIES].join(', ')
 const AVEN_CWD_RULE =
   'Run every raw `aven` command from the main checkout (for example, `cd <main checkout> && aven ...`); keep implementation in the flow worktree.'
 
+// AIDEV-NOTE: PMR-E3HC 4.1 — the ONE review-feedback triage section, shared
+// by both compositions (was duplicated prose: the work gate's non-blocking
+// bullet and the personal delivery's step 8). It mirrors classify() in
+// feedback/triage.ts — one pure function owning ONE decision contract:
+// non-blocking review observations become review-feedback backlog tickets,
+// everything else escalates through the new-task gates, nothing is left
+// unresolved. The variant reproduces each composition's pre-migration bytes
+// (the two renderings differ in framing and line wrapping, and the byte
+// baselines pin them) — it is a section-shape label owned HERE, never a
+// mode literal in the composition path: a prGate composition always renders
+// the gate rules, a prDelivery composition the delivery step, for ANY mode.
+function reviewFeedbackTriage(
+  variant: 'gate' | 'delivery',
+  ref: string,
+): string {
+  if (variant === 'delivery') {
+    return `8. Review-feedback triage: collect every non-blocking review observation
+   (P2/P3, "for later", "non-blocking", "worth knowing") recorded in the
+   review notes and artifacts on ${ref} during this flow, and file each
+   actionable one as its OWN backlog ticket: aven add "<sentence-case
+   title>" --label review-feedback --status backlog --priority
+   <medium|low> --description "..." (create the label first with
+   \`aven label create\` if missing). Each description carries the finding,
+   the source note/artifact id, file references, and a done-when; skip
+   purely informational/self-healing notes and anything an open ticket
+   already covers; mention siblings ("related to PMR-XXXX") when one
+   exists. If there are no non-blocking observations, skip silently.`
+  }
+  return `   - Non-blocking review observations (P2/P3, "for later", "non-blocking",
+     "worth knowing") each become their OWN backlog ticket labeled
+     review-feedback (aven add "<sentence-case title>" --label
+     review-feedback --status backlog --priority <medium|low>; create the
+     label first with aven label create if missing), carrying the finding,
+     the source artifact, file references, and a done-when. Skip purely
+     informational/self-healing notes and anything an open ticket already
+     covers; mention siblings ("related to PMR-XXXX") when one exists.
+     Skip silently when there are none.`
+}
+
 function workSection(ref: string): string {
   return `Run the feedback work gate on ${ref}'s PR. Execute IN ORDER:
 
@@ -45,15 +102,7 @@ function workSection(ref: string): string {
      normal flow phases). NEVER fix such a
      finding silently inside feedback. NEVER ignore a finding: every finding
      ends as either a fix commit or a new task. Nothing is left unresolved.
-   - Non-blocking review observations (P2/P3, "for later", "non-blocking",
-     "worth knowing") each become their OWN backlog ticket labeled
-     review-feedback (aven add "<sentence-case title>" --label
-     review-feedback --status backlog --priority <medium|low>; create the
-     label first with aven label create if missing), carrying the finding,
-     the source artifact, file references, and a done-when. Skip purely
-     informational/self-healing notes and anything an open ticket already
-     covers; mention siblings ("related to PMR-XXXX") when one exists.
-     Skip silently when there are none.
+${reviewFeedbackTriage('gate', ref)}
 3. Fix-now findings: use the pr_quality tool for review-thread context, fix, and COMMIT each fix.
 4. Address all unresolved GitHub review comments on the PR (same triage
    rules; reply to comments you escalated, linking the new task).
@@ -130,17 +179,7 @@ Execute IN ORDER:
    "reviewed-at: <git rev-parse HEAD>" instead and STOP — never invent
    filler. The outcome-summary note MUST exist before ${ref} can be set to
    done (canClose contract) — never skip it.
-8. Review-feedback triage: collect every non-blocking review observation
-   (P2/P3, "for later", "non-blocking", "worth knowing") recorded in the
-   review notes and artifacts on ${ref} during this flow, and file each
-   actionable one as its OWN backlog ticket: aven add "<sentence-case
-   title>" --label review-feedback --status backlog --priority
-   <medium|low> --description "..." (create the label first with
-   \`aven label create\` if missing). Each description carries the finding,
-   the source note/artifact id, file references, and a done-when; skip
-   purely informational/self-healing notes and anything an open ticket
-   already covers; mention siblings ("related to PMR-XXXX") when one
-   exists. If there are no non-blocking observations, skip silently.
+${reviewFeedbackTriage('delivery', ref)}
 9. Wrap up IN ORDER: first set ${ref} to done with
    \`aven edit ${ref} --status done\`, THEN call the flow_phase_complete
    tool with ref=${ref} and phase="feedback" — it applies the "done" label
@@ -162,13 +201,47 @@ Execute IN ORDER:
    \`git worktree remove\` is needed.`
 }
 
+// AIDEV-NOTE: PMR-E3HC 4.1 — the degenerate both-flags-off composition: no
+// section composes, so the prompt keeps only the header + cwd rule + this
+// framing. New bytes by design — there is no pre-migration equivalent to be
+// byte-identical to. The framing stays prose-only: the close-out gates
+// remain hard-coded (phase-complete close-out re-verify + canClose), so a
+// both-off run missing the close-out artifacts is refused by the
+// flow_phase_complete gate — fail-closed by the gate, never by this text.
+function emptyFeedbackSection(ref: string): string {
+  return `This run's feedback feature set composes no steps (prGate=off, prDelivery=off),
+so there is no gate or delivery work for ${ref} in this phase. Wrap up: call
+the flow_phase_complete tool with ref=${ref} and phase="feedback" — it applies
+the "done" label after re-checking the gates, and its result confirms the
+label landed. Report in your reply that the feedback phase ran with no
+composed steps.`
+}
+
 export function buildFeedbackPrompt(input: FeedbackPromptInput): string {
+  // AIDEV-NOTE: PMR-E3HC 4.1 — featuresOf-style absent-key fallback (same
+  // contract as ImplementPromptInput.features): an absent slice resolves to
+  // the built-in defaults for the mode, so direct builder calls keep the
+  // pre-migration behavior; flow-driven calls pass the journaled slice.
+  let features = input.features
+  if (features === undefined) {
+    features = BUILTIN_MODES[input.mode].features.feedback
+  }
   const header = `Feedback phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
+  // AIDEV-NOTE: PMR-E3HC 4.1 — the flags compose the sections, never the
+  // mode: prGate → workSection, prDelivery → personalPrDeliverySection
+  // (either alone, both joined, or neither → the degenerate framing).
+  const sections: string[] = []
+  if (features.prGate) {
+    sections.push(workSection(input.ref))
+  }
+  if (features.prDelivery) {
+    sections.push(personalPrDeliverySection(input.ref, input.yolo === true))
+  }
   let section: string
-  if (input.mode === 'personal') {
-    section = personalPrDeliverySection(input.ref, input.yolo === true)
+  if (sections.length === 0) {
+    section = emptyFeedbackSection(input.ref)
   } else {
-    section = workSection(input.ref)
+    section = sections.join('\n')
   }
   return `${header}\n${AVEN_CWD_RULE}\n${section}`
 }
