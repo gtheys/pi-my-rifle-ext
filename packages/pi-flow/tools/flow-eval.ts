@@ -352,7 +352,12 @@ export function registerFlowEvalTool(
       try {
         mode = await deriveGateMode(exec, cwd)
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
+        let reason: string
+        if (error instanceof Error) {
+          reason = error.message
+        } else {
+          reason = String(error)
+        }
         return toolResult(
           `flow_eval: cannot derive the flow mode — ${reason}. Nothing was scored and no note was posted. Fix the pi-flow config and re-call flow_eval.`,
           { ok: false, status: 'refused', reason },
@@ -382,7 +387,12 @@ export function registerFlowEvalTool(
       try {
         rubricPath = await resolveRubricPath(pi, ctx.cwd)
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
+        let reason: string
+        if (error instanceof Error) {
+          reason = error.message
+        } else {
+          reason = String(error)
+        }
         return toolResult(
           `flow_eval: cannot resolve the rubric path — ${reason}. Nothing was scored and no note was posted. Fix the rubric location and re-call flow_eval.`,
           { ok: false, status: 'refused', reason },
