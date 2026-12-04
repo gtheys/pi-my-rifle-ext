@@ -12,6 +12,11 @@
 // test/receipt-freshness.test.ts. The gates consume readRunFeatures only —
 // they have no config input at all, so the freeze at the gate is the
 // journal-first read proven here.
+// AIDEV-NOTE: PMR-E3HC — the freeze contract widened PER PHASE (plan,
+// implement, validate, feedback): each phase's snapshot is journaled
+// omit-when-default, read fail-closed per phase (readRunPhaseFeatures), and
+// seeded valid-only per phase (resumeSeedFromEvents + mergeSeedFeatures).
+// The per-phase mirrors below extend every PMR-M4D5 pin without forking it.
 
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -25,13 +30,19 @@ import {
 } from '../flow/resume.ts'
 import {
   BUILTIN_MODES,
+  type FeedbackFeatureSet,
+  type ImplementFeatureSet,
+  type ModeFeatures,
   type PlanFeatureSet,
   resolveModeRegistry,
+  type ValidateFeatureSet,
 } from '../mode-registry.ts'
 import {
   type FlowRunEvent,
+  type PhaseFeatureSnapshots,
   readRunEvents,
   readRunFeatures,
+  readRunPhaseFeatures,
   recordRunEvent,
   runStatePath,
 } from '../run-state.ts'
@@ -57,6 +68,26 @@ const CUSTOM_FEATURES: PlanFeatureSet = {
   specPath: 'jira-spec',
 }
 
+// AIDEV-NOTE: PMR-E3HC — per-phase custom sets (personal-like values a
+// custom work config would resolve; each differs from the WORK defaults).
+const CUSTOM_IMPLEMENT: ImplementFeatureSet = { branchRule: false }
+const CUSTOM_VALIDATE: ValidateFeatureSet = {
+  evidenceComment: false,
+  ocrScout: false,
+  landingRoute: false,
+  humanGate: 'human',
+  deviationGate: 'feature-plan',
+  basePin: 'recorded-sha-integrity',
+}
+const CUSTOM_FEEDBACK: FeedbackFeatureSet = { prGate: false, prDelivery: true }
+
+const CUSTOM_SNAPSHOTS: PhaseFeatureSnapshots = {
+  plan: CUSTOM_FEATURES,
+  implement: CUSTOM_IMPLEMENT,
+  validate: CUSTOM_VALIDATE,
+  feedback: CUSTOM_FEEDBACK,
+}
+
 // A deliberately DIFFERENT resolved set — the "edited config" the freeze test
 // compares against (what a live-config read would wrongly return).
 const EDITED_FEATURES: PlanFeatureSet = {
@@ -67,10 +98,20 @@ const EDITED_FEATURES: PlanFeatureSet = {
   specPath: 'feature-plan',
 }
 
+// The edited-config FULL record a restart would freshly resolve for work
+// (work defaults for the new phases — everything the journaled custom sets
+// above contradict).
+const EDITED_ALL_FEATURES: ModeFeatures = {
+  plan: EDITED_FEATURES,
+  implement: { branchRule: true },
+  validate: { ...BUILTIN_MODES.work.features.validate },
+  feedback: { ...BUILTIN_MODES.work.features.feedback },
+}
+
 async function journalRunStart(
   ref: string,
   mode: 'work' | 'personal',
-  features: { plan: PlanFeatureSet } | undefined,
+  features: PhaseFeatureSnapshots | undefined,
   at = '2026-12-03T07:00:00.000Z',
 ): Promise<void> {
   const event: FlowRunEvent = {
@@ -87,17 +128,25 @@ async function journalRunStart(
 
 test('freeze: a mid-flow config edit does not flip the journaled features (reader level)', async () => {
   await withIsolatedAgentDir(async () => {
-    await journalRunStart('PMR-FR01', 'work', { plan: CUSTOM_FEATURES })
+    await journalRunStart('PMR-FR01', 'work', CUSTOM_SNAPSHOTS)
     // Simulate the mid-flow edit: the same repo now resolves a DIFFERENT
     // registry (custom features). The reader must never consult it — it
     // reads the journal only.
     const editedRegistry = resolveModeRegistry({
       modes: {
-        work: { features: { plan: EDITED_FEATURES } },
+        work: { features: EDITED_ALL_FEATURES },
       },
     })
     assert.deepEqual(editedRegistry.modes.work.features.plan, EDITED_FEATURES)
     assert.deepEqual(await readRunFeatures('PMR-FR01'), CUSTOM_FEATURES)
+    // PMR-E3HC — the per-phase slices are frozen the same way: every phase
+    // reads its JOURNALED snapshot, never the edited registry's resolution.
+    assert.deepEqual(await readRunPhaseFeatures('PMR-FR01'), {
+      plan: CUSTOM_FEATURES,
+      implement: CUSTOM_IMPLEMENT,
+      validate: CUSTOM_VALIDATE,
+      feedback: CUSTOM_FEEDBACK,
+    })
   })
 })
 
@@ -110,8 +159,8 @@ test('freeze: an old-shape journal keeps the journaled-mode defaults across a co
     // mode — never by live config).
     const editedRegistry = resolveModeRegistry({
       modes: {
-        work: { features: { plan: EDITED_FEATURES } },
-        personal: { features: { plan: EDITED_FEATURES } },
+        work: { features: EDITED_ALL_FEATURES },
+        personal: { features: EDITED_ALL_FEATURES },
       },
     })
     assert.deepEqual(
@@ -120,6 +169,22 @@ test('freeze: an old-shape journal keeps the journaled-mode defaults across a co
     )
     assert.deepEqual(await readRunFeatures('PMR-FR02'), {
       ...BUILTIN_MODES.personal.features.plan,
+    })
+    // PMR-E3HC — every phase falls back to the JOURNALED mode's built-ins.
+    assert.deepEqual(await readRunPhaseFeatures('PMR-FR02'), {
+      plan: { ...BUILTIN_MODES.personal.features.plan },
+      implement: { ...BUILTIN_MODES.personal.features.implement },
+      validate: { ...BUILTIN_MODES.personal.features.validate },
+      feedback: { ...BUILTIN_MODES.personal.features.feedback },
+    })
+    // And the pre-E3HC shape (a features record carrying ONLY the plan key)
+    // resolves the new phases to the journaled-mode defaults too.
+    await journalRunStart('PMR-FR02B', 'personal', { plan: CUSTOM_FEATURES })
+    assert.deepEqual(await readRunPhaseFeatures('PMR-FR02B'), {
+      plan: CUSTOM_FEATURES,
+      implement: { ...BUILTIN_MODES.personal.features.implement },
+      validate: { ...BUILTIN_MODES.personal.features.validate },
+      feedback: { ...BUILTIN_MODES.personal.features.feedback },
     })
   })
 })
@@ -153,10 +218,43 @@ test('freeze: the default-config run-start line is byte-identical to the pre-M4D
   }
 })
 
+// AIDEV-NOTE: PMR-E3HC — omit-when-default extended per phase: a run whose
+// plan set equals the built-in defaults journals NO plan key even when
+// another phase is custom — the default phases never change the line shape.
+test('freeze: a partially-custom run-start journals only the differing phases', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-flow-freeze-byte2-'))
+  try {
+    const statePath = runStatePath(dir, 'PMR-FR03B')
+    assert.ok(statePath !== null)
+    const journalPath = `${statePath.slice(0, -'.json'.length)}.journal.jsonl`
+    // The record the write seam produces for default plan + custom implement
+    // (featuresSnapshotForJournal omits plan, keeps implement).
+    await recordRunEvent(dir, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-FR03B',
+      mode: 'work',
+      trackRef: 'DP-236',
+      features: { implement: CUSTOM_IMPLEMENT },
+    })
+    const line = readFileSync(journalPath, 'utf8').trim()
+    assert.deepEqual(JSON.parse(line), {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-FR03B',
+      mode: 'work',
+      trackRef: 'DP-236',
+      features: { implement: { branchRule: false } },
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('freeze: a custom feature set lands in the journal and survives restart/resume', async () => {
   await withIsolatedAgentDir(async () => {
     // Epoch 1: run-start journals the custom set, then the flow continues.
-    await journalRunStart('PMR-FR04', 'work', { plan: CUSTOM_FEATURES })
+    await journalRunStart('PMR-FR04', 'work', CUSTOM_SNAPSHOTS)
     await recordRunEvent(AGENT_DIR, {
       kind: 'phase-start',
       at: '2026-12-03T07:01:00.000Z',
@@ -165,38 +263,88 @@ test('freeze: a custom feature set lands in the journal and survives restart/res
     })
     // The reader (gate-level provenance) returns the journaled set.
     assert.deepEqual(await readRunFeatures('PMR-FR04'), CUSTOM_FEATURES)
-    // Restart: the seed picks the journaled snapshot from the journal tail…
+    assert.deepEqual(await readRunPhaseFeatures('PMR-FR04'), {
+      plan: CUSTOM_FEATURES,
+      implement: CUSTOM_IMPLEMENT,
+      validate: CUSTOM_VALIDATE,
+      feedback: CUSTOM_FEEDBACK,
+    })
+    // Restart: the seed picks the journaled snapshots from the journal tail…
     const events = await readRunEvents(AGENT_DIR, 'PMR-FR04')
     const seed: FlowResumeSeed = resumeSeedFromEvents(events, () => true)
-    assert.deepEqual(seed.features, CUSTOM_FEATURES)
-    // …and the restart's run-start write seeds the JOURNALED set over a
-    // freshly resolved (edited-config) set — journaled wins, like mode.
-    assert.deepEqual(mergeSeedFeatures(EDITED_FEATURES, seed), CUSTOM_FEATURES)
+    assert.deepEqual(seed.features, {
+      plan: CUSTOM_FEATURES,
+      implement: CUSTOM_IMPLEMENT,
+      validate: CUSTOM_VALIDATE,
+      feedback: CUSTOM_FEEDBACK,
+    })
+    // …and the restart's run-start write seeds the JOURNALED per-phase sets
+    // over a freshly resolved (edited-config) record — journaled wins, like
+    // mode.
+    const seeded = mergeSeedFeatures(EDITED_ALL_FEATURES, seed)
+    assert.deepEqual(seeded, {
+      plan: CUSTOM_FEATURES,
+      implement: CUSTOM_IMPLEMENT,
+      validate: CUSTOM_VALIDATE,
+      feedback: CUSTOM_FEEDBACK,
+    })
     // Epoch 2 journaled: record the restart's run-start carrying the same
-    // set; the reader still answers with it (survives the restart end to end).
+    // sets; the readers still answer with them (survives the restart end to
+    // end).
     await journalRunStart(
       'PMR-FR04',
       'work',
-      { plan: mergeSeedFeatures(EDITED_FEATURES, seed) },
+      {
+        plan: seeded.plan,
+        implement: seeded.implement,
+        validate: seeded.validate,
+        feedback: seeded.feedback,
+      },
       '2026-12-03T08:00:00.000Z',
     )
     assert.deepEqual(await readRunFeatures('PMR-FR04'), CUSTOM_FEATURES)
+    assert.deepEqual(await readRunPhaseFeatures('PMR-FR04'), {
+      plan: CUSTOM_FEATURES,
+      implement: CUSTOM_IMPLEMENT,
+      validate: CUSTOM_VALIDATE,
+      feedback: CUSTOM_FEEDBACK,
+    })
   })
 })
 
 test('mergeSeedFeatures: no journaled features → the fresh resolution passes through', () => {
   const emptySeed: FlowResumeSeed = {}
-  assert.deepEqual(
-    mergeSeedFeatures(EDITED_FEATURES, emptySeed),
-    EDITED_FEATURES,
-  )
+  assert.deepEqual(mergeSeedFeatures(EDITED_ALL_FEATURES, emptySeed), {
+    plan: EDITED_FEATURES,
+    implement: { branchRule: true },
+    validate: { ...BUILTIN_MODES.work.features.validate },
+    feedback: { ...BUILTIN_MODES.work.features.feedback },
+  })
   const seedNoFeatures: FlowResumeSeed = {
     input: { mode: 'work', gitRoot: '/r', workRoots: [] },
   }
-  assert.deepEqual(
-    mergeSeedFeatures(EDITED_FEATURES, seedNoFeatures),
-    EDITED_FEATURES,
-  )
+  assert.deepEqual(mergeSeedFeatures(EDITED_ALL_FEATURES, seedNoFeatures), {
+    plan: EDITED_FEATURES,
+    implement: { branchRule: true },
+    validate: { ...BUILTIN_MODES.work.features.validate },
+    feedback: { ...BUILTIN_MODES.work.features.feedback },
+  })
+})
+
+// AIDEV-NOTE: PMR-E3HC — the seed override is PER PHASE: a phase absent from
+// the seed (defaults journal for that phase, or an invalid slice) keeps the
+// fresh resolution; a captured phase wins.
+test('mergeSeedFeatures: absent seed phases fall through to fresh, captured phases win', () => {
+  const fresh: ModeFeatures = { ...BUILTIN_MODES.work.features }
+  const seed: FlowResumeSeed = {
+    features: { implement: CUSTOM_IMPLEMENT },
+  }
+  assert.deepEqual(mergeSeedFeatures(fresh, seed), {
+    plan: { ...BUILTIN_MODES.work.features.plan },
+    implement: CUSTOM_IMPLEMENT,
+    validate: { ...BUILTIN_MODES.work.features.validate },
+    feedback: { ...BUILTIN_MODES.work.features.feedback },
+  })
 })
 
 test('resumeSeedFromEvents: an invalid journaled snapshot is not carried (fresh resolution applies)', () => {
@@ -217,4 +365,27 @@ test('resumeSeedFromEvents: an invalid journaled snapshot is not carried (fresh 
     () => true,
   )
   assert.equal(seed.features, undefined)
+})
+
+// AIDEV-NOTE: PMR-E3HC — the valid-only capture is PER PHASE: an invalid
+// slice is dropped for its own phase only; valid slices of other phases in
+// the SAME event are still carried.
+test('resumeSeedFromEvents: an invalid implement slice does not poison a valid plan slice', () => {
+  const brokenImplement = {
+    branchRule: false,
+    mysteryKey: true,
+  } as unknown as ImplementFeatureSet
+  const seed = resumeSeedFromEvents(
+    [
+      {
+        kind: 'run-start',
+        at: '2026-12-03T07:00:00.000Z',
+        ref: 'PMR-FR05B',
+        mode: 'work',
+        features: { plan: CUSTOM_FEATURES, implement: brokenImplement },
+      },
+    ],
+    () => true,
+  )
+  assert.deepEqual(seed.features, { plan: CUSTOM_FEATURES })
 })

@@ -9,7 +9,8 @@
 // Imports are session-side by design (the daemon never reaches this module):
 // implement/retry.ts and the prompt builders are session-side machinery.
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
-import { type LoopRunStatus, readRunFeatures } from '../run-state.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
+import { type LoopRunStatus, readRunPhaseFeatures } from '../run-state.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
 import {
   checkCloseout,
@@ -431,17 +432,32 @@ export class FlowSettleEngine {
       )
       return
     }
-    // AIDEV-NOTE: PMR-M4D5 2.2 — flow-driven plan prompts read the JOURNALED
-    // feature snapshot (readRunFeatures at plan-phase start), never live
-    // config: promptInput.features was resolved at /flow start (and a
-    // resume rebuilds it from possibly-edited config), so the plan prompt
-    // composition is pinned to the frozen set like the gates. Null read
-    // (no journal — impossible for a live loop, fail-safe) keeps the
-    // injected input value, which is the same set for the current epoch.
+    // AIDEV-NOTE: PMR-M4D5 2.2 — flow-driven phase prompts read the JOURNALED
+    // feature snapshot(s), never live config: promptInput.features was
+    // resolved at /flow start (and a resume rebuilds it from possibly-edited
+    // config), so the prompt composition is pinned to the frozen set like
+    // the gates.
+    // AIDEV-NOTE: PMR-E3HC — widened to EVERY phase: the override reads the
+    // per-phase journaled snapshots (readRunPhaseFeatures at phase start),
+    // so a mid-flow config edit flips no phase's composition. Per phase: an
+    // absent phase key resolves to built-in defaults for the journaled mode
+    // inside the reader; a null slice (corrupt snapshot — the reader's
+    // fail-closed answer) keeps the injected value, exactly like the pre-E3HC
+    // plan read. A null journal read (no journal — impossible for a live
+    // loop, fail-safe) keeps the whole injected record. The plan-state=review
+    // await-approval pause earlier in this file is phase semantics
+    // (PMR-DMHH), unrelated to this features override.
+    const journaled = await readRunPhaseFeatures(this.runState.ref)
     let features = this.runState.promptInput.features
-    if (phase === 'plan') {
-      const journaled = await readRunFeatures(this.runState.ref)
-      if (journaled !== null) features = journaled
+    if (journaled !== null) {
+      const base =
+        features ?? BUILTIN_MODES[this.runState.promptInput.mode].features
+      features = {
+        plan: journaled.plan ?? base.plan,
+        implement: journaled.implement ?? base.implement,
+        validate: journaled.validate ?? base.validate,
+        feedback: journaled.feedback ?? base.feedback,
+      }
     }
     const result = await buildPhasePrompt(phase, {
       ...this.runState.promptInput,

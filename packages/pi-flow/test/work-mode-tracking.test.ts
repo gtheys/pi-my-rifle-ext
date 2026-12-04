@@ -69,10 +69,11 @@ test('trackingRef: personal = aven ref; work = typed Jira id, else epic jira-ref
 
 test('loop.start stamps the tracking ref and the mode into the flow env', async () => {
   const env: Record<string, string | undefined> = {}
-  // AIDEV-NOTE: PMR-M4D5 2.2 — the plan-phase prompt send now reads the
-  // journaled feature set (readRunFeatures at loop plan-phase start), so
-  // the run is isolated from the real agent dir (never read the user's
-  // journals from a test; the assertion is env stamping, not prompt text).
+  // AIDEV-NOTE: PMR-M4D5 2.2 — the phase prompt send now reads the
+  // journaled feature set (readRunPhaseFeatures at loop phase start since
+  // PMR-E3HC, plan slice before), so the run is isolated from the real
+  // agent dir (never read the user's journals from a test; the assertion
+  // is env stamping, not prompt text).
   const agentDir = mkdtempSync(path.join(tmpdir(), 'pi-flow-wmt-agent-'))
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   process.env.PI_CODING_AGENT_DIR = agentDir

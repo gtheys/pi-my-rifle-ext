@@ -9,7 +9,13 @@
 // PMR-M4D5: the LAST run-start's plan-feature snapshot is seeded too, so a
 // restart of a live run re-journals the FROZEN set instead of re-resolving
 // edited config.
-import { isPlanFeatureSnapshot, type PlanFeatureSet } from '../mode-registry.ts'
+import {
+  isFeedbackFeatureSnapshot,
+  isImplementFeatureSnapshot,
+  isPlanFeatureSnapshot,
+  isValidateFeatureSnapshot,
+  type ModeFeatures,
+} from '../mode-registry.ts'
 import type {
   FlowRunEvent,
   LoopRunStatus,
@@ -34,8 +40,15 @@ export interface FlowResumeSeed {
    * it unset so the fresh resolution applies — the freeze rule for a corrupt
    * snapshot is enforced at the reader (readRunFeatures fail-closed), not by
    * seeding garbage forward.
+   * AIDEV-NOTE: PMR-E3HC — widened to the PER-PHASE record: each phase's
+   * snapshot is captured independently and only when VALID
+   * (is<Phase>FeatureSnapshot) — an absent record, an absent phase key
+   * (defaults journal for that phase) and an invalid slice (corrupt journal)
+   * all leave that phase unset so the fresh resolution applies; the freeze
+   * rule for a corrupt snapshot is enforced at the reader
+   * (readRunPhaseFeatures fail-closed), not by seeding garbage forward.
    */
-  features?: PlanFeatureSet
+  features?: Partial<ModeFeatures>
 }
 
 const NON_TERMINAL: readonly LoopRunStatus[] = ['running', 'paused']
@@ -47,19 +60,40 @@ export function resumeSeedFromEvents(
   const seed: FlowResumeSeed = {}
   let loop: LoopStateRecord | null = null
   let input: RunInputRecord | null = null
-  let features: PlanFeatureSet | null = null
+  let features: Partial<ModeFeatures> | null = null
   if (events !== null) {
     for (const event of events) {
       if (event.kind === 'loop-state') loop = event.loop
       if (event.kind === 'run-input') input = event.input
       // AIDEV-NOTE: PMR-M4D5 — last run-start wins (the freeze carrier);
-      // valid snapshots only, see FlowResumeSeed.features.
+      // valid snapshots only, see FlowResumeSeed.features. PMR-E3HC — the
+      // capture is PER PHASE: a valid slice is carried for its own phase, an
+      // absent/invalid slice never clears prior captures of other phases,
+      // and a corrupt record (features not an object — parsing is lenient)
+      // captures nothing.
       if (event.kind === 'run-start') {
+        const record = event.features
         if (
-          event.features !== undefined &&
-          isPlanFeatureSnapshot(event.features.plan)
+          record !== undefined &&
+          typeof record === 'object' &&
+          record !== null
         ) {
-          features = event.features.plan
+          if (isPlanFeatureSnapshot(record.plan)) {
+            if (features === null) features = {}
+            features.plan = record.plan
+          }
+          if (isImplementFeatureSnapshot(record.implement)) {
+            if (features === null) features = {}
+            features.implement = record.implement
+          }
+          if (isValidateFeatureSnapshot(record.validate)) {
+            if (features === null) features = {}
+            features.validate = record.validate
+          }
+          if (isFeedbackFeatureSnapshot(record.feedback)) {
+            if (features === null) features = {}
+            features.feedback = record.feedback
+          }
         }
       }
     }
@@ -129,13 +163,29 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
  * run, defaults journal, or corrupt snapshot) → the fresh resolution applies.
  * Extracted pure so tests exercise exactly what the handler merges before it
  * journals run-start.
+ * AIDEV-NOTE: PMR-E3HC — widened to the PER-PHASE record: the override is
+ * decided per phase, so a phase absent from the seed (defaults journal for
+ * that phase, or an invalid slice) keeps the fresh resolution while a
+ * captured phase wins.
  */
 export function mergeSeedFeatures(
-  fresh: PlanFeatureSet,
+  fresh: ModeFeatures,
   seed: FlowResumeSeed,
-): PlanFeatureSet {
-  if (seed.features === undefined) return fresh
-  return seed.features
+): ModeFeatures {
+  const seedFeatures = seed.features
+  if (seedFeatures === undefined) return fresh
+  const merged: ModeFeatures = { ...fresh }
+  if (seedFeatures.plan !== undefined) merged.plan = seedFeatures.plan
+  if (seedFeatures.implement !== undefined) {
+    merged.implement = seedFeatures.implement
+  }
+  if (seedFeatures.validate !== undefined) {
+    merged.validate = seedFeatures.validate
+  }
+  if (seedFeatures.feedback !== undefined) {
+    merged.feedback = seedFeatures.feedback
+  }
+  return merged
 }
 
 /**

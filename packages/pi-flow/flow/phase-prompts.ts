@@ -16,7 +16,7 @@ import { classifyBrainstormTarget } from '../brainstorm/refs.ts'
 import { buildFeedbackPrompt } from '../feedback/prompt.ts'
 import { buildImplementPrompt } from '../implement/prompt.ts'
 import { routeFor } from '../implement/routing.ts'
-import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
+import { BUILTIN_MODES, type ModeFeatures } from '../mode-registry.ts'
 import { buildPlanPrompt } from '../plan/prompt.ts'
 import { resolveDevctlScriptsDir } from '../validate/paths.ts'
 import { buildValidatePrompt } from '../validate/prompt.ts'
@@ -65,14 +65,17 @@ export interface PhasePromptInput {
    *  brainstorm artifact dir — a live-config read (resolver freeze
    *  boundary: where files land is never journal-frozen). */
   artifactRoot?: string
-  /** PMR-M4D5 2.2 — the mode's plan feature set driving the plan prompt
-   *  composition and the brainstorm jiraRefs classification. commandPhaseInput
-   *  injects the LIVE registry resolution (standalone surfaces); the /flow
-   *  loop overrides it with the JOURNALED snapshot at plan-phase send
-   *  (loop-settle.ts sendPhasePrompt). Absent = the built-in defaults for
-   *  the mode (the same absent-key fallback readRunFeatures applies), so
+  /** PMR-M4D5 2.2 — the mode's feature record driving prompt composition
+   *  and the brainstorm jiraRefs classification. PMR-E3HC — the FULL
+   *  per-phase record (plan/implement/validate/feedback), not just the plan
+   *  set: each phase's composition reads its own slice (plan today; the
+   *  implement/validate/feedback slices land with their consumer phases).
+   *  commandPhaseInput injects the LIVE registry resolution (standalone
+   *  surfaces); the /flow loop overrides it with the JOURNALED snapshots at
+   *  phase send (loop-settle.ts). Absent = the built-in defaults for the
+   *  mode (the same absent-key fallback readRunPhaseFeatures applies), so
    *  direct builders keep the pre-migration behavior. */
-  features?: PlanFeatureSet
+  features?: ModeFeatures
   /** Current aven labels on the ref; implement routing gates on them. */
   labels: readonly string[]
   /** True when the ref is an epic with open children — forces the plan route
@@ -132,7 +135,7 @@ async function brainstormPrompt(input: PhasePromptInput): Promise<PhasePrompt> {
   const target = classifyBrainstormTarget(brainstorm.text, {
     force: brainstorm.refHint === 'force',
     explicit: brainstorm.refHint === 'explicit',
-    acceptsJiraRefs: featuresOf(input).jiraRefs,
+    acceptsJiraRefs: featuresOf(input).plan.jiraRefs,
   })
   if (brainstorm.kind === 'feature' && target.kind === 'ticket') {
     let resolved: { kind: 'epic' | 'synced'; ref: string } | null = null
@@ -161,15 +164,18 @@ async function brainstormPrompt(input: PhasePromptInput): Promise<PhasePrompt> {
   }
 }
 
-// AIDEV-NOTE: PMR-M4D5 2.2 — the plan feature set of a phase-prompt input:
+// AIDEV-NOTE: PMR-M4D5 2.2 — the feature record of a phase-prompt input:
 // absent = the built-in defaults for the mode (the same absent-key fallback
-// readRunFeatures applies for old journals), so direct builder calls keep
-// the pre-migration behavior. commandPhaseInput injects the live registry
-// resolution; the /flow loop overrides with the journaled snapshot at
-// plan-phase send.
-function featuresOf(input: PhasePromptInput): PlanFeatureSet {
+// readRunPhaseFeatures applies for old journals), so direct builder calls
+// keep the pre-migration behavior. commandPhaseInput injects the live
+// registry resolution; the /flow loop overrides with the journaled
+// snapshots at phase send.
+// AIDEV-NOTE: PMR-E3HC — widened to the PER-PHASE record; the plan slice
+// reads identically to the pre-E3HC shape (buildPlanPrompt keeps its
+// plan-typed features param).
+function featuresOf(input: PhasePromptInput): ModeFeatures {
   if (input.features !== undefined) return input.features
-  return BUILTIN_MODES[input.mode].features.plan
+  return BUILTIN_MODES[input.mode].features
 }
 
 function planPrompt(input: PhasePromptInput): PhasePrompt {
@@ -179,7 +185,7 @@ function planPrompt(input: PhasePromptInput): PhasePrompt {
       mode: input.mode,
       ref: input.ref,
       yolo: input.yolo,
-      features: featuresOf(input),
+      features: featuresOf(input).plan,
     }),
   }
 }

@@ -2474,21 +2474,22 @@ export default function (
         ctx.ui.notify(FLOW_USAGE, 'info')
         return
       }
-      // AIDEV-NOTE: PMR-M4D5 — resolve the mode AND the full plan feature set
+      // AIDEV-NOTE: PMR-M4D5 — resolve the mode AND the full feature record
       // ONCE via resolveModeWithRegistry (the resolved registry's mode entry
-      // is a fresh copy, so reading features.plan here is the single
-      // resolution the entry gate and the run-start freeze journal share).
+      // is a fresh copy, so reading features here is the single resolution
+      // the entry gate and the run-start freeze journal share).
       // Behavior-identical to the previous resolveMode call (that wrapper
       // delegates to this resolver). PMR-M4D5 2.2 — the entry Jira gate
-      // reads that same resolved set's jiraRefs (replacing the deleted
-      // MODE_PROFILE.acceptsJiraRefs row); the resolved object is threaded
-      // to the journal write below, never re-resolved.
+      // reads that resolved record's plan slice (jiraRefs, replacing the
+      // deleted MODE_PROFILE.acceptsJiraRefs row); PMR-E3HC — the FULL
+      // per-phase record (plan/implement/validate/feedback) is threaded to
+      // the journal write below, never re-resolved.
       const resolvedMode = await resolveModeWithRegistry(pi, ctx.cwd)
       const mode = resolvedMode.mode
-      const freshPlanFeatures = resolvedMode.registry.modes[mode].features.plan
+      const freshFeatures = resolvedMode.registry.modes[mode].features
       let ref: string
       if (parsed.kind === 'jira') {
-        if (!freshPlanFeatures.jiraRefs) {
+        if (!freshFeatures.plan.jiraRefs) {
           ctx.ui.notify(
             `/flow ${parsed.jiraId}: Jira IDs are work-mode only (this repo is personal) — use an aven ref`,
             'warning',
@@ -2777,14 +2778,16 @@ export default function (
         trackRef,
       }
       // AIDEV-NOTE: PMR-M4D5 — feature freeze at the journal write: the
-      // JOURNALED snapshot (seed.features, extracted from the journal tail by
-      // resumeSeedFromEvents) wins over the freshly resolved set — mirrors
-      // journaled-mode-wins in mergeSeedInput, so a restart of a live run
-      // re-journals the frozen set instead of picking up a mid-flow config
-      // edit. featuresSnapshotForJournal omits the key entirely when the set
-      // equals the built-in defaults for the journaled mode, keeping
-      // default-config run-start lines byte-identical to the pre-M4D5 shape.
-      const runFeatures = mergeSeedFeatures(freshPlanFeatures, seed)
+      // JOURNALED snapshots (seed.features, extracted from the journal tail
+      // by resumeSeedFromEvents) win over the freshly resolved record PER
+      // PHASE (mergeSeedFeatures) — mirrors journaled-mode-wins in
+      // mergeSeedInput, so a restart of a live run re-journals the frozen
+      // sets instead of picking up a mid-flow config edit. PMR-E3HC —
+      // featuresSnapshotForJournal applies omit-when-default PER PHASE and
+      // omits the whole key when every phase equals the built-in defaults
+      // for the journaled mode, keeping default-config run-start lines
+      // byte-identical to the pre-M4D5 shape.
+      const runFeatures = mergeSeedFeatures(freshFeatures, seed)
       const journalFeatures = featuresSnapshotForJournal(mode, runFeatures)
       if (journalFeatures !== undefined) {
         runStartEvent.features = journalFeatures
