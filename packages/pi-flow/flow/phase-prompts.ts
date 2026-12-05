@@ -91,6 +91,11 @@ export interface PhasePromptInput {
    *  run-start), journaled-wins on resume. Undefined = arm A: prompts and
    *  journal lines stay byte-identical to the pre-seam baselines. */
   variant?: string
+  /** AIDEV-NOTE: PMR-CPZK 1.4 — work-mode autonomy (the --autonomous flag
+   *  or the always-on modes.work.autonomous config): true composes the
+   *  autonomy prompt sections. The loop refuses a personal autonomous run
+   *  at start (subtask 1.5), so this bit is only ever true on work runs. */
+  autonomous?: boolean
   /** /brainstorm override: explicit kind + topic/symptom (flow defaults to feature+ref). */
   brainstorm?: BrainstormOverride
   /** Aven ticket lookup for ticket brainstorming (jira-ref epic, then jira-key
