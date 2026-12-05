@@ -6,6 +6,7 @@ import {
   PERSONAL_PR_BODY_SPEC,
 } from '../feedback/prompt.ts'
 import { canClose, classify, outcomeSummary } from '../feedback/triage.ts'
+import { decisionsLogPath } from '../plan-tools/decisions.ts'
 
 // --- args ---
 
@@ -234,6 +235,82 @@ test('personal prompt: non-yolo variant keeps gate wording, no yolo leak (PMR-V3
   assert.match(prompt, /review-passed label/)
   assert.doesNotMatch(prompt, /gates are\s+skipped/)
   assert.doesNotMatch(prompt, /act autonomously/)
+})
+
+// AIDEV-NOTE: PMR-CPZK 4.3 — composition twins beside the PMR-V31Z yolo
+// pins: work+autonomous composes exactly two pieces over the prGate (work)
+// section — the AUTONOMOUS prefix and the decisions-log continuation line —
+// and changes nothing else. Non-autonomous runs (field absent or false)
+// stay byte-identical to the pre-change baseline; the loop refuses a
+// personal autonomous run and the builder guards mode === 'work'
+// defensively. The two layout paths are asserted through decisionsLogPath
+// itself so the prompt's derivation can never drift from the helper.
+test('work prompt: autonomous run composes the autonomy prefix and decisions-log continuation (PMR-CPZK 4.3)', () => {
+  const baseline = buildFeedbackPrompt({ mode: 'work', ref: 'DP-12' })
+  const p = buildFeedbackPrompt({
+    mode: 'work',
+    ref: 'DP-12',
+    autonomous: true,
+  })
+  // header and cwd rule are unchanged; the prefix rides the prGate section
+  assert.ok(
+    p.startsWith('Feedback phase (PIV flow). Mode: work. Ref: DP-12.\n'),
+  )
+  // (1) the autonomy prefix — the spec wording, before the gate body
+  assert.match(p, /AUTONOMOUS run: gates\s+are skipped/)
+  assert.match(p, /act autonomously,\s+no human confirmation steps/)
+  assert.match(
+    p,
+    /record findings\s+as aven notes and backlog tickets,\s+never silently fix/,
+  )
+  assert.ok(
+    p.indexOf('AUTONOMOUS run') < p.indexOf('1. Call the sonarqube tool'),
+  )
+  // (2) the decisions-log continuation: appends to the PLAN phase's log
+  const featurePlanLog = decisionsLogPath(
+    '<artifactRoot>/<repo>/<date>-<slug>/plan.md',
+  )
+  const jiraSpecLog = decisionsLogPath(
+    '<artifactRoot>/<repo>/notes/specs/<JIRA>__<slug>.md',
+  )
+  assert.match(
+    p,
+    /Append any feedback-phase decisions to the plan phase's decisions log/,
+  )
+  assert.ok(p.includes(`${featurePlanLog} in the feature-plan layout`))
+  assert.ok(p.includes(`${jiraSpecLog} in the jira-spec layout`))
+  assert.match(p, /continuing that same log/)
+  assert.match(p, /never\s+start a new file/)
+  // a continuation, not a new format: DECISIONS_FORMAT's fields are NOT restated
+  assert.ok(!p.includes('options considered'))
+  // everything after the prefix stays byte-identical to the baseline body
+  assert.ok(p.endsWith(baseline.slice(baseline.indexOf(' Execute IN ORDER:'))))
+})
+
+test('work prompt: autonomous absent and false stay byte-identical to the pre-change baseline (PMR-CPZK 4.3)', () => {
+  const baseline = buildFeedbackPrompt({ mode: 'work', ref: 'DP-12' })
+  const explicitFalse = buildFeedbackPrompt({
+    mode: 'work',
+    ref: 'DP-12',
+    autonomous: false,
+  })
+  assert.equal(explicitFalse, baseline)
+  assert.ok(!baseline.includes('AUTONOMOUS run'))
+  assert.ok(!baseline.includes('decisions log'))
+  // the gate body itself is untouched
+  assert.ok(baseline.includes('sonarqube tool'))
+})
+
+test('personal prompt: autonomous composes nothing (loop refuses personal autonomous runs; PMR-CPZK 4.3)', () => {
+  const baseline = buildFeedbackPrompt({ mode: 'personal', ref: 'PMR-NG7S' })
+  const p = buildFeedbackPrompt({
+    mode: 'personal',
+    ref: 'PMR-NG7S',
+    autonomous: true,
+  })
+  assert.equal(p, baseline)
+  assert.ok(!p.includes('AUTONOMOUS run'))
+  assert.ok(!p.includes("plan phase's decisions log"))
 })
 
 test('parseFeedbackArgs: kind prefixes force the kind (PMR-PCVK)', () => {
