@@ -26,13 +26,33 @@ export interface PromptVariantEntry {
 }
 
 /**
- * AIDEV-NOTE: PMR-CQ35 1.1 — deliberately EMPTY here; the variant B change
- * registers the experiment's only variable ('implement-commit-b', the
- * implement commit-discipline bullet rewrite). Never grow this registry ad
- * hoc: every entry is an A/B variable, and the research contract requires
- * both arms byte-identical except that one swap.
+ * AIDEV-NOTE: PMR-CQ35 1.2 — holds EXACTLY the experiment's one variable
+ * ('implement-commit-b', the implement commit-discipline bullet rewrite).
+ * Never grow this registry ad hoc: every entry is an A/B variable, and the
+ * research contract requires both arms byte-identical except that one swap.
  */
-export const PROMPT_VARIANTS: Record<string, PromptVariantEntry> = {}
+export const PROMPT_VARIANTS: Record<string, PromptVariantEntry> = {
+  // AIDEV-NOTE: PMR-CQ35 1.2 — this entry is the A/B experiment's ONLY
+  // variable (plan 2026-12-05-cross-run-prompt-optimizer-research-ab,
+  // section "Open decision"): arm A = variant unset (the registry is never
+  // consulted, prompts byte-identical to the pre-seam baselines), arm B =
+  // exactly this one sentence swapped in the implement prompt. Both arms
+  // are otherwise byte-identical. The anchor is pinned byte-exact to the
+  // bullet at implement/prompt.ts:42 (commonRules — static text, present in
+  // ALL THREE implement routes via the shared ${commonRules(input.ref)}
+  // interpolation, so the swap covers oneshot/bug/plan alike); the
+  // replacement is the plan's B line byte-exact. Edit neither without
+  // re-pinning test/prompt-variant-arm-b.test.ts and the research contract.
+  'implement-commit-b': {
+    key: 'implement-commit-b',
+    phase: 'implement',
+    anchor:
+      '- Empty verification commits (evidence markers with no diff): use `chore:` — or `docs:` only if documentation actually changed — never `test:` merely because a test command ran (PMR-DF9B).',
+    replacement:
+      '- Empty verification commits (commits with no code diff, e.g. recording a green test run): use a `chore:` subject, e.g. "chore: [PMR-AB12] record green test run". Use `docs:` only when documentation files changed. Never `test:` — running a test command is not changing test code (PMR-DF9B).',
+    note: 'PMR-CQ35 arm B: the implement commit-discipline bullet rewrite under test — same PMR-DF9B rule, clearer shape (concrete example, positive decision rule, explicit contrast).',
+  },
+}
 
 export type PromptVariantResult =
   | { ok: true; prompt: string }
