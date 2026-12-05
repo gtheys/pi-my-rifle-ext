@@ -14,7 +14,7 @@ import { after, test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { answerUsageText } from '../flow/answer.ts'
 import { wakeOnGateAnswer } from '../flow/answer-wake.ts'
-import { FLOW_USAGE, parseFlowArgs } from '../flow/args.ts'
+import { FLOW_USAGE, parseFlowArgs, resolveAutonomy } from '../flow/args.ts'
 import { nextPhase, PHASE_LABEL } from '../flow/orchestrate.ts'
 import {
   mergeSeedInput,
@@ -29,24 +29,39 @@ import { resumeParkedRun } from '../server/consumer.ts'
 
 // --- FLOW_USAGE ---
 
-test('FLOW_USAGE: the /flow usage surface documents --yolo', () => {
+test('FLOW_USAGE: the /flow usage surface documents --yolo and --autonomous', () => {
   // PMR-N181 — /flow help must discover the flag: both the trailing form
   // (<ref> --yolo) and the bare picker form (/flow --yolo), personal-only.
   assert.match(FLOW_USAGE, /\[--yolo\]/)
   assert.match(FLOW_USAGE, /\/flow --yolo/)
   assert.match(FLOW_USAGE, /personal mode only/)
+  // PMR-CPZK 1.1 — the --autonomous surface: the flag name, the config
+  // scalar, and the flag-or-config rule (work mode only).
+  assert.match(FLOW_USAGE, /--autonomous/)
+  assert.match(FLOW_USAGE, /modes\.work\.autonomous/)
+  assert.match(FLOW_USAGE, /work mode only/)
 })
 
 // --- parseFlowArgs ---
 
 test('parseFlowArgs: aven ref', () => {
   const parsed = parseFlowArgs('PMR-abc123')
-  assert.deepEqual(parsed, { kind: 'aven', ref: 'PMR-abc123', yolo: false })
+  assert.deepEqual(parsed, {
+    kind: 'aven',
+    ref: 'PMR-abc123',
+    yolo: false,
+    autonomous: false,
+  })
 })
 
 test('parseFlowArgs: jira ref normalizes', () => {
   const parsed = parseFlowArgs('dp-71')
-  assert.deepEqual(parsed, { kind: 'jira', jiraId: 'DP-71', yolo: false })
+  assert.deepEqual(parsed, {
+    kind: 'jira',
+    jiraId: 'DP-71',
+    yolo: false,
+    autonomous: false,
+  })
 })
 
 test('parseFlowArgs: empty is help', () => {
@@ -67,11 +82,13 @@ test('parseFlowArgs: bare help token is usage, not an aven ref (PMR-N0W6)', () =
     kind: 'aven',
     ref: 'helpme',
     yolo: false,
+    autonomous: false,
   })
   assert.deepEqual(parseFlowArgs('PMR-help'), {
     kind: 'aven',
     ref: 'PMR-help',
     yolo: false,
+    autonomous: false,
   })
 })
 
@@ -80,16 +97,19 @@ test('parseFlowArgs: <ref> --yolo keeps the ref kind with yolo on', () => {
     kind: 'aven',
     ref: 'PMR-abc123',
     yolo: true,
+    autonomous: false,
   })
   assert.deepEqual(parseFlowArgs('dp-71 --yolo'), {
     kind: 'jira',
     jiraId: 'DP-71',
     yolo: true,
+    autonomous: false,
   })
   assert.deepEqual(parseFlowArgs('aven:DP-71 --yolo'), {
     kind: 'aven',
     ref: 'DP-71',
     yolo: true,
+    autonomous: false,
   })
 })
 
@@ -104,6 +124,75 @@ test('parseFlowArgs: malformed --yolo shapes are help', () => {
   assert.equal(parseFlowArgs('a b --yolo').kind, 'help')
   // 'help' stays reserved in every shape.
   assert.equal(parseFlowArgs('help --yolo').kind, 'help')
+})
+
+test('parseFlowArgs: <ref> --autonomous keeps the ref kind with autonomous on (PMR-CPZK)', () => {
+  assert.deepEqual(parseFlowArgs('PMR-abc123 --autonomous'), {
+    kind: 'aven',
+    ref: 'PMR-abc123',
+    yolo: false,
+    autonomous: true,
+  })
+  assert.deepEqual(parseFlowArgs('dp-71 --autonomous'), {
+    kind: 'jira',
+    jiraId: 'DP-71',
+    yolo: false,
+    autonomous: true,
+  })
+  assert.deepEqual(parseFlowArgs('aven:DP-71 --autonomous'), {
+    kind: 'aven',
+    ref: 'DP-71',
+    yolo: false,
+    autonomous: true,
+  })
+})
+
+test('parseFlowArgs: bare --autonomous is usage, never a ref (PMR-CPZK)', () => {
+  // Reserved token: '--autonomous' matches the ref charset (the documented
+  // '--yolo' trap), so it must never reach parseRefKind. Autonomy needs a
+  // ref: '<ref> --autonomous'.
+  assert.equal(parseFlowArgs('--autonomous').kind, 'help')
+})
+
+test('parseFlowArgs: malformed --autonomous shapes are help (PMR-CPZK)', () => {
+  // Flag-first is not a recognized shape.
+  assert.equal(parseFlowArgs('--autonomous PMR-abc123').kind, 'help')
+  // Combining flags is usage — and reserved flag tokens never parse as
+  // refs in the two-token shape ('--yolo' and '--autonomous' both match
+  // the ref charset).
+  assert.equal(parseFlowArgs('--yolo --autonomous').kind, 'help')
+  assert.equal(parseFlowArgs('--autonomous --yolo').kind, 'help')
+  assert.equal(parseFlowArgs('--autonomous --autonomous').kind, 'help')
+  assert.equal(parseFlowArgs('PMR-abc123 --yolo --autonomous').kind, 'help')
+  // 'help' stays reserved in every shape.
+  assert.equal(parseFlowArgs('help --autonomous').kind, 'help')
+})
+
+// --- resolveAutonomy (PMR-CPZK 1.1: (flag OR config) AND work mode) ---
+
+test('resolveAutonomy: the flag alone enables a work-mode run', () => {
+  assert.deepEqual(resolveAutonomy(true, 'work', false), { kind: 'enabled' })
+})
+
+test('resolveAutonomy: the config scalar alone enables a work-mode run', () => {
+  assert.deepEqual(resolveAutonomy(false, 'work', true), { kind: 'enabled' })
+})
+
+test('resolveAutonomy: neither flag nor config is a normal gated run', () => {
+  assert.deepEqual(resolveAutonomy(false, 'work', false), { kind: 'off' })
+})
+
+test('resolveAutonomy: personal mode refuses naming --yolo (flag and config)', () => {
+  const refusedFlag = resolveAutonomy(true, 'personal', false)
+  if (refusedFlag.kind !== 'refused') {
+    assert.fail(`expected refused, got ${refusedFlag.kind}`)
+  }
+  assert.match(refusedFlag.reason, /--yolo/)
+  const refusedConfig = resolveAutonomy(false, 'personal', true)
+  if (refusedConfig.kind !== 'refused') {
+    assert.fail(`expected refused, got ${refusedConfig.kind}`)
+  }
+  assert.match(refusedConfig.reason, /--yolo/)
 })
 
 // --- nextPhase (pure resolver, mapping table; PIV lifecycle, PMR-Z2K7) ---
@@ -201,11 +290,13 @@ test('parseFlowArgs: kind prefixes force the kind (PMR-PCVK)', () => {
     kind: 'aven',
     ref: 'DP-71',
     yolo: false,
+    autonomous: false,
   })
   assert.deepEqual(parseFlowArgs('jira:DP-71'), {
     kind: 'jira',
     jiraId: 'DP-71',
     yolo: false,
+    autonomous: false,
   })
 })
 

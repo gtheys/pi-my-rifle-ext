@@ -2275,7 +2275,7 @@ export default function (
 
   pi.registerCommand('flow', {
     description:
-      'PIV run-all (plan -> implement -> validate -> feedback; personal feedback = wrap-up: outcome summary, done, auto worktree cleanup) or record a protected human decision. Usage: /flow <ref> [--yolo] | /flow --yolo (receipt gates skipped, personal mode only) | /flow answer <ref> <approve|reject|pass|fail> | /flow dashboard. Brainstorm topics go through /brainstorm. Completed-flow worktrees are cleaned up automatically (loop done, /flow rerun, or session/flow-start sweep) and are never deleted while dirty, in flight, or unproven.',
+      'PIV run-all (plan -> implement -> validate -> feedback; personal feedback = wrap-up: outcome summary, done, auto worktree cleanup) or record a protected human decision. Usage: /flow <ref> [--yolo] | /flow --yolo (receipt gates skipped, personal mode only) | /flow <ref> --autonomous (self-driving run: work mode only, enabled per run by the flag or always-on via the modes.work.autonomous config) | /flow answer <ref> <approve|reject|pass|fail> | /flow dashboard. Brainstorm topics go through /brainstorm. Completed-flow worktrees are cleaned up automatically (loop done, /flow rerun, or session/flow-start sweep) and are never deleted while dirty, in flight, or unproven.',
     // AIDEV-NOTE: Aven IS the run state — labels fetched fail-closed (aven
     // failure aborts, never starts mid-phase by accident). nextPhase()
     // resolves the first phase whose completion label is missing, then the
@@ -2439,7 +2439,15 @@ export default function (
           // like a typed /flow <aven-ref> — parsed reassigned, block falls
           // through. 'aven' never matches the 'jira' branch below, so
           // picked refs skip Jira resolution like typed aven refs.
-          parsed = { kind: 'aven', ref: ticketRef, yolo: false }
+          // autonomous: false — the picker shortcut is the --yolo path
+          // (PMR-CPZK 1.1): autonomy comes only from the typed flag or the
+          // modes.work.autonomous config, never from a picker pick.
+          parsed = {
+            kind: 'aven',
+            ref: ticketRef,
+            yolo: false,
+            autonomous: false,
+          }
         } else if (plan.kind === 'fallback') {
           for (const line of plan.lines) {
             ctx.ui.notify(line, 'info')
@@ -2487,7 +2495,15 @@ export default function (
         if (yoloRef === undefined) {
           return
         }
-        parsed = { kind: 'aven', ref: yoloRef, yolo: true }
+        // autonomous: false — the --yolo picker shortcut never starts an
+        // autonomous run (PMR-CPZK 1.1): autonomy comes only from the typed
+        // --autonomous flag or the modes.work.autonomous config.
+        parsed = {
+          kind: 'aven',
+          ref: yoloRef,
+          yolo: true,
+          autonomous: false,
+        }
       }
       if (parsed.kind === 'help') {
         // Fix round 2: non-zero-arg /flow keeps the pre-picker usage notify —
