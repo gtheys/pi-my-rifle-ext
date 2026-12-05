@@ -16,6 +16,7 @@
 // golden literal, and the flag matrix).
 
 import { BUILTIN_MODES, type FeedbackFeatureSet } from '../mode-registry.ts'
+import { decisionsLogPath } from '../plan-tools/decisions.ts'
 import { classify, FIX_NOW_SEVERITIES } from './triage.ts'
 
 export interface FeedbackPromptInput {
@@ -25,6 +26,15 @@ export interface FeedbackPromptInput {
   // AIDEV-NOTE: /flow --yolo run: gates are skipped and the agent acts
   // autonomously. Personal-only — the work-mode prompt ignores this bit.
   yolo?: boolean
+  // AIDEV-NOTE: PMR-CPZK 4.3 — work-mode autonomous run (the --autonomous
+  // flag or the always-on modes.work.autonomous config). true composes the
+  // AUTONOMOUS prefix and the decisions-log continuation line on the prGate
+  // (work) section. The loop refuses a personal autonomous run at start and
+  // the builder guards mode === 'work' defensively (same shape as 4.1/4.2),
+  // so a personal+autonomous input renders the standard prompt unchanged
+  // (pinned in test/feedback.test.ts). Unlike yolo, the autonomy text never
+  // depends on oneshot state, and the two bits compose independently.
+  autonomous?: boolean
   /** PMR-E3HC 4.1 — the mode's resolved feedback feature set. Flow-driven
    *  prompts pass the JOURNALED feedback slice (featuresOf in
    *  flow/phase-prompts.ts; the loop overrides every phase from the run
@@ -88,8 +98,48 @@ function reviewFeedbackTriage(
      Skip silently when there are none.`
 }
 
-function workSection(ref: string): string {
-  return `Run the feedback work gate on ${ref}'s PR. Execute IN ORDER:
+// AIDEV-NOTE: PMR-CPZK 4.3 — the decisions-log continuation line carried by
+// the autonomous work prefix: feedback APPENDS to the plan phase's decisions
+// log — never starts a new file or format (DECISIONS_FORMAT stays the one
+// format description and is not restated here; see the plan-tools/decisions.ts
+// AIDEV note). The builder cannot know which layout the plan phase used
+// (FeedbackFeatureSet carries no specPath), so the line names BOTH layouts'
+// sibling paths, each composed by APPLYING decisionsLogPath to the same
+// artifact-path placeholders plan/prompt.ts's autonomousPlanTail uses — the
+// derivation can never drift from the helper, and the wording stays truthful
+// for either layout.
+function decisionsLogContinuation(): string {
+  const featurePlanLog = decisionsLogPath(
+    '<artifactRoot>/<repo>/<date>-<slug>/plan.md',
+  )
+  const jiraSpecLog = decisionsLogPath(
+    '<artifactRoot>/<repo>/notes/specs/<JIRA>__<slug>.md',
+  )
+  return `Append any feedback-phase decisions to the plan phase's decisions log —
+the sibling path the decisionsLogPath helper derives from the resolved
+plan/spec artifact path (${featurePlanLog} in the feature-plan layout,
+${jiraSpecLog} in the jira-spec layout) — continuing that same log and its
+format; never start a new file.`
+}
+
+function workSection(ref: string, autonomous: boolean): string {
+  // AIDEV-NOTE: PMR-CPZK 4.3 — the autonomy prefix mirrors
+  // personalPrDeliverySection's yolo prefix shape below: one let/if-else
+  // picking the first lines, the body shared. Absent/False reproduces the
+  // pre-PMR-CPZK bytes exactly (pinned in test/feedback.test.ts); the
+  // autonomous prefix is the spec wording plus the decisions-log
+  // continuation (never silently fix; findings become notes and backlog
+  // tickets).
+  let prefix: string
+  if (autonomous) {
+    prefix = `Run the feedback work gate on ${ref}'s PR. AUTONOMOUS run: gates
+are skipped — act autonomously, no human confirmation steps; record findings
+as aven notes and backlog tickets, never silently fix.
+${decisionsLogContinuation()}`
+  } else {
+    prefix = `Run the feedback work gate on ${ref}'s PR.`
+  }
+  return `${prefix} Execute IN ORDER:
 
 1. Call the sonarqube tool on the PR and read its report.
 2. For EACH unresolved finding, triage it with these rules:
@@ -227,12 +277,23 @@ export function buildFeedbackPrompt(input: FeedbackPromptInput): string {
     features = BUILTIN_MODES[input.mode].features.feedback
   }
   const header = `Feedback phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
+  // AIDEV-NOTE: PMR-CPZK 4.3 — work-mode-only defensive guard (same shape as
+  // plan/prompt.ts 4.1 and validate/prompt.ts 4.2): the loop refuses a
+  // personal autonomous run at start, and the builder refuses to compose
+  // autonomy text for any non-work mode. A personal delivery keeps its own
+  // yolo prefix from input.yolo below — the two bits never merge.
+  let autonomous: boolean
+  if (input.autonomous === true && input.mode === 'work') {
+    autonomous = true
+  } else {
+    autonomous = false
+  }
   // AIDEV-NOTE: PMR-E3HC 4.1 — the flags compose the sections, never the
   // mode: prGate → workSection, prDelivery → personalPrDeliverySection
   // (either alone, both joined, or neither → the degenerate framing).
   const sections: string[] = []
   if (features.prGate) {
-    sections.push(workSection(input.ref))
+    sections.push(workSection(input.ref, autonomous))
   }
   if (features.prDelivery) {
     sections.push(personalPrDeliverySection(input.ref, input.yolo === true))
