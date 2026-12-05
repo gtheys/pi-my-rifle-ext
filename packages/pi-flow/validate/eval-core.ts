@@ -351,8 +351,10 @@ async function runCommandClean(
       timeoutMs,
     })
   } catch (error: unknown) {
-    // The Exec seam surfaces timeouts as thrown errors carrying
-    // EXEC_TIMEOUT_MARKER (shared/diff-base.ts).
+    // AIDEV-NOTE: PMR-XAS2 fix round — timeout surfaces differ by exec
+    // implementation: the seam contract allows thrown EXEC_TIMEOUT_MARKER
+    // errors (test fakes do), while Pi's real exec instead RETURNS a killed
+    // SIGTERM result (code 143, never throws) — named as a timeout below.
     return {
       id: check.id,
       ok: false,
@@ -360,6 +362,13 @@ async function runCommandClean(
     }
   }
   if (result.code === 0) return { id: check.id, ok: true, reason: null }
+  if (result.code === 143) {
+    return {
+      id: check.id,
+      ok: false,
+      reason: `command timed out after ${timeoutMs} ms (killed)`,
+    }
+  }
   const combined = `${result.stdout}\n${result.stderr ?? ''}`.trim()
   if (combined === '') {
     return {

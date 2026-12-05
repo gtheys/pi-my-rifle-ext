@@ -618,6 +618,22 @@ test('command-clean fails non-zero with the exit code and the output tail', asyn
   )
 })
 
+test('command-clean names a killed SIGTERM result (code 143) as a timeout', async () => {
+  // PMR-XAS2 fix round: Pi's real exec RETURNS a killed result (code 143)
+  // on timeout instead of throwing EXEC_TIMEOUT_MARKER — the reason must
+  // name the timeout, not read as a plain non-zero exit.
+  const { exec } = recordingExec({ code: 143 })
+  const score = await scoreRubric(
+    oneCheck(commandClean('bun run test', 5000)),
+    contextFor('', exec),
+  )
+  const reason = failedOutcome(score, 'cc').reason ?? ''
+  assert.ok(
+    reason.includes('timed out after 5000 ms'),
+    `reason must name the timeout: ${reason}`,
+  )
+})
+
 test('command-clean fails with no-output note when output is empty', async () => {
   const { exec } = recordingExec({ code: 7 })
   const score = await scoreRubric(
