@@ -166,8 +166,9 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
     gitRoot: seed.input.gitRoot,
     workRoots: seed.input.workRoots,
     // terminal journal (no resume block): keep the fresh flag/config value
-<<<<<<< HEAD
-    ...(seed.resume !== undefined ? { yolo: seedYolo } : {}),
+    ...(seed.resume !== undefined
+      ? { yolo: seedYolo, autonomous: seedAutonomous }
+      : {}),
     // AIDEV-NOTE: PMR-CQ35 1.1 — the journaled A/B arm wins WHENEVER it is
     // present (freeze across resume: a re-invocation with a different or
     // unset PI_FLOW_PROMPT_VARIANT keeps the epoch's arm). Deliberately NOT
@@ -177,10 +178,6 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
     // value applies, mirroring the journaled-scalar rule above.
     ...(seed.input.variant !== undefined
       ? { variant: seed.input.variant }
-=======
-    ...(seed.resume !== undefined
-      ? { yolo: seedYolo, autonomous: seedAutonomous }
->>>>>>> 2e8d0ec (feat(pi-flow): [PMR-CPZK] thread the autonomy bit through resume seed and run wiring)
       : {}),
   }
 }
@@ -236,19 +233,17 @@ export function runInputRecord(
   if (promptInput.yolo === true) {
     record.yolo = true
   }
-<<<<<<< HEAD
   // AIDEV-NOTE: PMR-CQ35 1.1 — journal the A/B arm marker only when set:
   // arm-A records stay byte-identical to the pre-variant shape, and the
   // journaled value is what a resume restores (journaled-wins).
   if (promptInput.variant !== undefined) {
     record.variant = promptInput.variant
-=======
+  }
   // AIDEV-NOTE: PMR-CPZK 1.4 — journal the bit only when on, so
   // non-autonomous records keep the pre-feature shape (mergeSeedInput
   // treats a missing field as non-autonomous, mirroring the yolo read).
   if (promptInput.autonomous === true) {
     record.autonomous = true
->>>>>>> 2e8d0ec (feat(pi-flow): [PMR-CPZK] thread the autonomy bit through resume seed and run wiring)
   }
   return record
 }

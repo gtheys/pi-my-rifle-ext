@@ -244,6 +244,39 @@ test('spec-approval pause: emits state-change{waiting_human, spec_approval_pendi
   ])
 })
 
+// AIDEV-NOTE: PMR-CPZK 3.4 (ISC-9) — the autonomy-pause twin of the
+// spec-approval pause above: the tool's waiting_human line converts into
+// the paused snapshot's state-change{waiting_human,
+// autonomous_decision_pending} — the Waiting-on-me board surface — with NO
+// step boundary (v1 owns no step here; contrast the spec-approval pause's
+// step-start). The v2 stream is the v1 snapshot's shadow: same event, v2
+// vocabulary only.
+test('autonomy pause: emits state-change{waiting_human, autonomous_decision_pending} with no step-start (ISC-9)', async () => {
+  const h = makeHarness([])
+  h.deps.hasAutonomyPause = async () => true
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ref: 'TP-1',
+    phase: 'plan' as const,
+    promptInput: { ...PROMPT_INPUT, mode: 'work' as const, autonomous: true },
+    autonomous: true,
+  })
+  await loop.onSettled()
+  assert.deepEqual(v2View(h), [
+    { kind: 'state-change', state: 'running', reason: undefined },
+    {
+      kind: 'state-change',
+      state: 'waiting_human',
+      reason: 'autonomous_decision_pending',
+    },
+  ])
+  // No step events at all — the pause owns no step boundary.
+  assert.deepEqual(
+    h.v2.filter((e) => e.kind === 'step-start' || e.kind === 'step-stop'),
+    [],
+  )
+})
+
 test('subagent-in-flight: emits waiting_machine{subagent_in_flight}; next settle emits running (ISC-7)', async () => {
   const h = makeHarness([])
   h.inFlight = true
