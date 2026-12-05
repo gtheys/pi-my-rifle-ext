@@ -29,6 +29,11 @@ import {
   evalRoundSuffix,
   fixRoundSuffix,
 } from './phase-prompts.ts'
+import {
+  applyPromptVariant,
+  PROMPT_VARIANTS,
+  type PromptVariantResult,
+} from './prompt-variant.ts'
 import { isPrePromptSettle } from './turn-generation.ts'
 import type { V2EmissionGuard } from './v2-emission.ts'
 import { v2StateForStatus } from './v2-resume.ts'
@@ -597,6 +602,42 @@ export class FlowSettleEngine {
       await this.host.halt(phase, result.reason, 'prompt_send_failed')
       return
     }
+    // AIDEV-NOTE: PMR-CQ35 1.1 — the prompt-variant seam (loop-ONLY):
+    // promptInput.variant names a PROMPT_VARIANTS entry; the entry's
+    // replacement substitutes its anchor in THIS phase's built prompt, and
+    // the entry's phase scopes it (other phases pass through byte-identical).
+    // Applied after buildPhasePrompt so the start prompt AND every
+    // fix/eval-round re-injection go through the same mutation (both call
+    // sendPhasePrompt); standalone /implement (a direct buildPhasePrompt
+    // caller) stays untouched. Fail-loud on BOTH a registry miss and an
+    // anchor miss — a silent no-op would run arm B as arm A and corrupt the
+    // A/B measurement (the PMR-CQ35 research contract). The v2 reason
+    // mirrors prompt_send_failed (the loop failed to produce a sendable
+    // prompt); 'variant_apply_failed' stays the free-text halt note because
+    // the closed v2 vocabulary must never gain a label outside its process.
+    let promptToSend = result.prompt
+    const variantKey = this.runState.promptInput.variant
+    if (variantKey !== undefined) {
+      const entry = PROMPT_VARIANTS[variantKey]
+      let applied: PromptVariantResult
+      if (entry === undefined) {
+        applied = {
+          ok: false,
+          reason: `unknown prompt variant "${variantKey}"`,
+        }
+      } else {
+        applied = applyPromptVariant(entry, phase, promptToSend)
+      }
+      if (!applied.ok) {
+        await this.host.halt(
+          phase,
+          `variant_apply_failed: ${applied.reason}`,
+          'prompt_send_failed',
+        )
+        return
+      }
+      promptToSend = applied.prompt
+    }
     this.deps.journal({
       kind: 'phase-start',
       at: now(),
@@ -636,7 +677,7 @@ export class FlowSettleEngine {
     }
     this.pendingResume = false
     this.promptTurnGeneration = this.deps.getTurnGeneration?.() ?? null
-    this.deps.sendPrompt(result.prompt + suffix)
+    this.deps.sendPrompt(promptToSend + suffix)
     this.runState.awaitingOutcome = true
     this.snapshot('running')
   }

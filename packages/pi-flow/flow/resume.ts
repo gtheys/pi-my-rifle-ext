@@ -120,6 +120,11 @@ export interface JournalablePromptInput {
   gitRoot: string
   workRoots: readonly string[]
   yolo?: boolean
+  /** AIDEV-NOTE: PMR-CQ35 1.1 — the A/B arm marker (PROMPT_VARIANTS key).
+   *  Journaled omit-when-unset so arm-A records keep the pre-variant shape;
+   *  the JOURNALED value wins on resume (mergeSeedInput) so a resume keeps
+   *  the epoch's arm even when the env differs. */
+  variant?: string
 }
 
 /**
@@ -152,6 +157,16 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
     workRoots: seed.input.workRoots,
     // terminal journal (no resume block): keep the fresh flag/config value
     ...(seed.resume !== undefined ? { yolo: seedYolo } : {}),
+    // AIDEV-NOTE: PMR-CQ35 1.1 — the journaled A/B arm wins WHENEVER it is
+    // present (freeze across resume: a re-invocation with a different or
+    // unset PI_FLOW_PROMPT_VARIANT keeps the epoch's arm). Deliberately NOT
+    // gated on seed.resume like yolo: the variant carries no gate-skipping
+    // power, and the A/B needs arm stability over journal-lifetime, not just
+    // the live window. Journaled absent (arm-A journal) → the fresh env
+    // value applies, mirroring the journaled-scalar rule above.
+    ...(seed.input.variant !== undefined
+      ? { variant: seed.input.variant }
+      : {}),
   }
 }
 
@@ -205,6 +220,12 @@ export function runInputRecord(
   // the pre-yolo shape (mergeSeedInput treats a missing field as non-yolo).
   if (promptInput.yolo === true) {
     record.yolo = true
+  }
+  // AIDEV-NOTE: PMR-CQ35 1.1 — journal the A/B arm marker only when set:
+  // arm-A records stay byte-identical to the pre-variant shape, and the
+  // journaled value is what a resume restores (journaled-wins).
+  if (promptInput.variant !== undefined) {
+    record.variant = promptInput.variant
   }
   return record
 }

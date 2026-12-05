@@ -182,6 +182,18 @@ export type FlowRunEvent =
        * at start, for old journals and new non-oneshot runs alike. */
       oneshot?: boolean
       /**
+       * AIDEV-NOTE: PMR-CQ35 1.1 — the A/B arm marker (the epoch's active
+       * PROMPT_VARIANTS key, promptInput.variant after the seed merge)
+       * journaled at run-start so the research report can attribute arms by
+       * epoch: split epochs on run-start, read `variant`. Additive only —
+       * the projection ignores it (the applyEvent run-start fold builds its
+       * state from fixed fields), and the key is OMITTED when unset (the
+       * title/oneshot precedent) so arm-A run-start lines stay byte-identical
+       * to the pre-variant shape. ABSENT means arm A, for old journals and
+       * new arm-A runs alike.
+       */
+      variant?: string
+      /**
        * AIDEV-NOTE: PMR-M4D5 — feature freeze AT run-start: the
        * FULLY-RESOLVED feature sets the /flow entry resolved, journaled so
        * mid-flow config edits never flip a live flow (gates/prompts read
@@ -708,6 +720,12 @@ export interface RunInputRecord {
   // a flag-less re-invocation of a yolo run stays yolo, and a later --yolo
   // cannot upgrade a running non-yolo seed.
   yolo?: boolean
+  // AIDEV-NOTE: PMR-CQ35 1.1 — the A/B arm marker (the active PROMPT_VARIANTS
+  // key), optional so pre-variant journals stay valid; the JOURNALED value
+  // wins on resume (mergeSeedInput) so a resume keeps the epoch's arm even
+  // when the env differs. OMITTED when unset so arm-A records keep the
+  // pre-variant shape.
+  variant?: string
 }
 
 export type LoopRunStatus = 'running' | 'paused' | 'halted' | 'done'
@@ -1042,7 +1060,12 @@ export function applyEvent(
       const input = event.input
       const inputYoloOk =
         input.yolo === undefined || typeof input.yolo === 'boolean'
-      if (!inputYoloOk) return state as FlowRunState
+      // PMR-CQ35 1.1 — same discipline for the variant arm marker: a
+      // leniently parsed journal with a non-string variant must not project
+      // a state isFlowRunState then rejects.
+      const inputVariantOk =
+        input.variant === undefined || typeof input.variant === 'string'
+      if (!inputYoloOk || !inputVariantOk) return state as FlowRunState
       return {
         ...state,
         input: event.input,
@@ -1389,7 +1412,10 @@ export function isFlowRunState(value: unknown): value is FlowRunState {
       typeof input.gitRoot === 'string' &&
       Array.isArray(input.workRoots) &&
       input.workRoots.every((r) => typeof r === 'string') &&
-      (input.yolo === undefined || typeof input.yolo === 'boolean')
+      (input.yolo === undefined || typeof input.yolo === 'boolean') &&
+      // PMR-CQ35 1.1 — the variant arm marker mirrors the yolo optionality:
+      // validated only when present (old journals/projections lack it).
+      (input.variant === undefined || typeof input.variant === 'string')
     if (!inputOk) return false
   }
   if (v.loop !== undefined) {

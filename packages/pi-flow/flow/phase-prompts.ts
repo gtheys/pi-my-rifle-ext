@@ -84,6 +84,13 @@ export interface PhasePromptInput {
   epicHasOpenChildren?: boolean
   /** True when the run started with /flow --yolo (gates skipped). */
   yolo?: boolean
+  /** AIDEV-NOTE: PMR-CQ35 1.1 — the A/B arm marker: the PROMPT_VARIANTS
+   *  entry key applied by the /flow loop's sendPhasePrompt (the seam is
+   *  loop-ONLY — standalone phase commands never set or read it). Sourced
+   *  from env PI_FLOW_PROMPT_VARIANT at /flow start, journaled (run-input +
+   *  run-start), journaled-wins on resume. Undefined = arm A: prompts and
+   *  journal lines stay byte-identical to the pre-seam baselines. */
+  variant?: string
   /** /brainstorm override: explicit kind + topic/symptom (flow defaults to feature+ref). */
   brainstorm?: BrainstormOverride
   /** Aven ticket lookup for ticket brainstorming (jira-ref epic, then jira-key
