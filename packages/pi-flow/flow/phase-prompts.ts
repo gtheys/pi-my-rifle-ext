@@ -197,6 +197,12 @@ function planPrompt(input: PhasePromptInput): PhasePrompt {
       mode: input.mode,
       ref: input.ref,
       yolo: input.yolo,
+      // AIDEV-NOTE: PMR-CPZK 4.4 — the autonomous bit rides beside yolo into
+      // the plan builder: work+autonomous composes the autonomy sections
+      // (plan/prompt.ts 4.1, guarded to mode === 'work'); absent/false keeps
+      // the pre-CPZK bytes. Without this pass-through the composed autonomy
+      // sections would be dead code in real flow runs.
+      autonomous: input.autonomous,
       features: featuresOf(input).plan,
     }),
   }
@@ -266,6 +272,12 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
         mode: input.mode,
         ref: input.ref,
         scriptsDir,
+        // AIDEV-NOTE: PMR-CPZK 4.4 — autonomous threads into the WORK call:
+        // the autonomy header prefix + decision-pause contract compose on
+        // the cluster body (validate/prompt.ts 4.2, guarded to work mode
+        // internally). Yolo has no work site (yolo is personal-only), so
+        // this is the functional threading site for validate.
+        autonomous: input.autonomous,
         features,
       }),
     }
@@ -282,6 +294,11 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
       scriptsDir: null,
       oneshot: input.labels.includes('oneshot'),
       yolo: input.yolo,
+      // AIDEV-NOTE: PMR-CPZK 4.4 — autonomous rides beside yolo for shape
+      // parity; validate/prompt.ts guards the autonomy composition to work
+      // mode, so a personal+autonomous call renders the unchanged prompt
+      // (the loop refuses personal autonomous runs at start anyway).
+      autonomous: input.autonomous,
       features,
     }),
   }
@@ -308,6 +325,11 @@ function feedbackPrompt(input: PhasePromptInput): PhasePrompt {
       mode: input.mode,
       ref: input.ref,
       yolo: input.yolo,
+      // AIDEV-NOTE: PMR-CPZK 4.4 — autonomous rides beside yolo into the
+      // feedback builder: work+autonomous composes the prGate AUTONOMOUS
+      // prefix and the decisions-log continuation (feedback/prompt.ts 4.3,
+      // guarded to work mode); absent/false keeps the pre-CPZK bytes.
+      autonomous: input.autonomous,
       features: featuresOf(input).feedback,
     }),
   }
