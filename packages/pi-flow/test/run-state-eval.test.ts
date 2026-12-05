@@ -19,8 +19,10 @@ import {
   isJournalOnlyEvent,
   journalPathFor,
   latestEvalSince,
+  latestPlanEvalSinceRunStart,
   projectRunState,
   readLatestEvalRecord,
+  readLatestPlanEvalRecord,
   readRunEvents,
   recordRunEvent,
   runStatePath,
@@ -475,3 +477,233 @@ function unknownLineAsEvent(): FlowRunEvent {
   // intentionally absent from FlowRunEvent.
   return { kind: 'eval-future' } as unknown as FlowRunEvent
 }
+
+// --- plan-eval-record (PMR-8W15) — journal-only sibling of eval-record ---
+// Fixtures ride the same discipline as the eval-record pins above:
+// recordRunEvent into a mkTmpDir agentDir, folds over the raw event list.
+
+interface PlanEvalRecordOverrides {
+  ref?: string
+  at?: string
+  trigger?: 'tool' | 'auto'
+  score?: number
+  threshold?: number
+  passed?: boolean
+}
+
+function planEvalRecord(overrides: PlanEvalRecordOverrides = {}): FlowRunEvent {
+  return {
+    kind: 'plan-eval-record',
+    at: overrides.at ?? SINCE,
+    ref: overrides.ref ?? 'PMR-8W15',
+    trigger: overrides.trigger ?? 'tool',
+    score: overrides.score ?? 78,
+    threshold: overrides.threshold ?? 70,
+    passed: overrides.passed ?? true,
+    planSha256: 'd'.repeat(64),
+    planPath: '/notes/pi-my-rifle-ext/2026-12-05-8w15/plan.md',
+    rubricPath: '/rubrics/flow-eval-rubric.json',
+  }
+}
+
+// --- plan-eval-record: isJournalOnlyEvent / journal-only route ---
+
+test('plan-eval-record is journal-only; every other kind classification is unchanged', () => {
+  assert.equal(isJournalOnlyEvent(planEvalRecord()), true)
+  // The sibling eval-record stays journal-only; projected kinds stay projected.
+  assert.equal(isJournalOnlyEvent(evalRecord()), true)
+  assert.equal(isJournalOnlyEvent(runStart('t0')), false)
+  assert.equal(
+    isJournalOnlyEvent({
+      kind: 'phase-start',
+      at: 't0',
+      ref: 'PMR-8W15',
+      phase: 'plan',
+    }),
+    false,
+  )
+})
+
+test('applyEvent: plan-eval-record hits the default-ignore (the projection never models it)', () => {
+  const baseline = applyEvent(null, runStart('t0', 'PMR-8W15'))
+  const state = applyEvent(baseline, planEvalRecord())
+  assert.deepEqual(state, baseline)
+})
+
+// --- latestPlanEvalSinceRunStart ---
+
+test('latestPlanEvalSinceRunStart: no events gives null', () => {
+  assert.equal(latestPlanEvalSinceRunStart([], 'PMR-8W15'), null)
+})
+
+test('latestPlanEvalSinceRunStart: a record with no journaled run-start is ignored (no epoch)', () => {
+  assert.equal(
+    latestPlanEvalSinceRunStart([planEvalRecord()], 'PMR-8W15'),
+    null,
+  )
+})
+
+test('latestPlanEvalSinceRunStart: records for another ref are ignored', () => {
+  const events = [
+    runStart('2026-12-04T09:00:00.000Z', 'PMR-8W15'),
+    planEvalRecord({ ref: 'PMR-OTHER', score: 1, passed: false }),
+  ]
+  assert.equal(latestPlanEvalSinceRunStart(events, 'PMR-8W15'), null)
+})
+
+test('latestPlanEvalSinceRunStart: records before the latest run-start are ignored (two-epoch reset)', () => {
+  const epoch1 = runStart('2026-12-04T08:00:00.000Z', 'PMR-8W15')
+  const oldRecord = planEvalRecord({
+    at: '2026-12-04T08:30:00.000Z',
+    trigger: 'tool',
+    score: 90,
+    threshold: 70,
+    passed: true,
+  })
+  const epoch2 = runStart('2026-12-04T09:00:00.000Z', 'PMR-8W15')
+  const newRecord = planEvalRecord({
+    at: '2026-12-04T09:30:00.000Z',
+    trigger: 'auto',
+    score: 55,
+    threshold: 70,
+    passed: false,
+  })
+  // A fresh epoch with no records yet: the pre-epoch record does not survive.
+  assert.equal(
+    latestPlanEvalSinceRunStart([epoch1, oldRecord, epoch2], 'PMR-8W15'),
+    null,
+  )
+  // Only post-epoch-2 records are visible to the fold.
+  assert.deepEqual(
+    latestPlanEvalSinceRunStart(
+      [epoch1, oldRecord, epoch2, newRecord],
+      'PMR-8W15',
+    ),
+    newRecord,
+  )
+})
+
+test('latestPlanEvalSinceRunStart: true-latest by at wins regardless of file order', () => {
+  const start = runStart('2026-12-04T09:00:00.000Z', 'PMR-8W15')
+  const early = planEvalRecord({
+    at: '2026-12-04T10:00:00.000Z',
+    score: 40,
+    threshold: 70,
+    passed: false,
+  })
+  const late = planEvalRecord({
+    at: '2026-12-04T10:05:00.000Z',
+    score: 82,
+    threshold: 70,
+    passed: true,
+  })
+  const mid = planEvalRecord({
+    at: '2026-12-04T10:02:00.000Z',
+    score: 65,
+    threshold: 70,
+    passed: false,
+  })
+  assert.deepEqual(
+    latestPlanEvalSinceRunStart([start, early, late, mid], 'PMR-8W15'),
+    late,
+  )
+})
+
+test('latestPlanEvalSinceRunStart: equal at — the later file position wins (>= tiebreak)', () => {
+  const start = runStart('2026-12-04T09:00:00.000Z', 'PMR-8W15')
+  const first = planEvalRecord({
+    at: SINCE,
+    score: 40,
+    threshold: 70,
+    passed: false,
+  })
+  const second = planEvalRecord({
+    at: SINCE,
+    score: 85,
+    threshold: 70,
+    passed: true,
+  })
+  assert.deepEqual(
+    latestPlanEvalSinceRunStart([start, first, second], 'PMR-8W15'),
+    second,
+  )
+})
+
+// --- readLatestPlanEvalRecord (journal fixtures via recordRunEvent) ---
+
+test('readLatestPlanEvalRecord: null journal gives null; delegates to the fold with every field intact', async () => {
+  await withIsolatedAgentDir(async () => {
+    // No journal exists for the ref at all.
+    const missing = await readLatestPlanEvalRecord(AGENT_DIR, 'PMR-8W15W')
+    assert.equal(missing, null)
+    await recordRunEvent(
+      AGENT_DIR,
+      runStart('2026-12-04T09:00:00.000Z', 'PMR-8W15W'),
+    )
+    await recordRunEvent(
+      AGENT_DIR,
+      planEvalRecord({
+        ref: 'PMR-8W15W',
+        at: '2026-12-04T10:05:00.000Z',
+        trigger: 'auto',
+        score: 71,
+        threshold: 70,
+        passed: true,
+      }),
+    )
+    const record = await readLatestPlanEvalRecord(AGENT_DIR, 'PMR-8W15W')
+    assert.deepEqual(record, {
+      kind: 'plan-eval-record',
+      at: '2026-12-04T10:05:00.000Z',
+      ref: 'PMR-8W15W',
+      trigger: 'auto',
+      score: 71,
+      threshold: 70,
+      passed: true,
+      planSha256: 'd'.repeat(64),
+      planPath: '/notes/pi-my-rifle-ext/2026-12-05-8w15/plan.md',
+      rubricPath: '/rubrics/flow-eval-rubric.json',
+    })
+  })
+})
+
+test('readLatestPlanEvalRecord: a readFile failure gives null (best-effort, never throws)', async () => {
+  await withIsolatedAgentDir(async () => {
+    const record = await readLatestPlanEvalRecord(AGENT_DIR, 'PMR-8W15F', {
+      readFile: async () => {
+        throw new Error('disk gone')
+      },
+    })
+    assert.equal(record, null)
+  })
+})
+
+// --- round trip: recordRunEvent → readRunEvents → fold ---
+
+test('round trip: recordRunEvent → readRunEvents → fold keeps every field intact', async () => {
+  const dir = mkTmpDir('pi-flow-plan-eval-roundtrip-')
+  try {
+    await recordRunEvent(
+      dir,
+      runStart('2026-12-04T09:00:00.000Z', 'PMR-8W15RT'),
+    )
+    const written = planEvalRecord({
+      ref: 'PMR-8W15RT',
+      at: '2026-12-04T10:00:00.000Z',
+      trigger: 'auto',
+      score: 74,
+      threshold: 70,
+      passed: true,
+    })
+    await recordRunEvent(dir, written)
+    const events = await readRunEvents(dir, 'PMR-8W15RT')
+    assert.ok(events)
+    assert.deepEqual(
+      events.map((event) => event.kind),
+      ['run-start', 'plan-eval-record'],
+    )
+    assert.deepEqual(latestPlanEvalSinceRunStart(events, 'PMR-8W15RT'), written)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
