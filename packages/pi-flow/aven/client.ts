@@ -555,6 +555,32 @@ export async function readPlanState(ref: string): Promise<string | null> {
   }
 }
 
+// AIDEV-NOTE: PMR-8W15 — reader of the ticket's plan-path metadata for the
+// flow loop and the plan_eval tool. Mirrors readPlanState line for line:
+// avenArgsWithWorkspace workspace threading rides the ref, the
+// AVEN_TIMEOUT_MS exec, avenErrorText on stderr only (PMR-69V8 — note
+// bodies may quote "Error:"), and the shared parseMetadataBlock from
+// spec-review/aven-spec.ts. Name-collision disambiguation: the sibling
+// `readPlanPath(aven, ref, opts)` exported by spec-review/aven-spec.ts is
+// the AvenRunner-injectable variant for /spec-review returning a
+// PlanPathResult — this one is the boundary-rule singleton spawn (the
+// readPlanState precedent), failing closed to null on any failure or
+// absent field. Plan.md is NEVER written by this feature — this function
+// only reads metadata.
+export async function readPlanPath(ref: string): Promise<string | null> {
+  try {
+    const args = await avenArgsWithWorkspace(['show', ref, '--full'], ref)
+    const { stdout, stderr } = await execFileAsync('aven', args, {
+      timeout: AVEN_TIMEOUT_MS,
+    })
+    // AIDEV-NOTE: PMR-69V8 — stderr only; note bodies may quote "Error:".
+    if (avenErrorText('', stderr) !== null) return null
+    return parseMetadataBlock(stdout, 'plan-path')
+  } catch {
+    return null
+  }
+}
+
 // AIDEV-NOTE (PMR-ZGPY 2.2, D5; PMR-384R): refs of tickets with
 // plan-state=review, across ALL projects (--all-projects required per
 // DP-252 — aven >=0.1.51 scopes a plain `list` to the cwd-inferred
