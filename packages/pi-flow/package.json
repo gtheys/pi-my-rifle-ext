@@ -125,6 +125,7 @@
     "plan-eval/rubric-path.ts",
     "plan-eval/run.ts",
     "plan-eval/score.ts",
+    "plan-eval/trigger.ts",
     "pr-quality/index.ts",
     "brainstorm/args.ts",
     "brainstorm/artifact.ts",
