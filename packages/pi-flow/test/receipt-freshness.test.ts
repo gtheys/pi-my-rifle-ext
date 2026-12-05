@@ -34,9 +34,11 @@ import {
 import { setAvenSessionCwd } from '../index.ts'
 import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
 import {
+  autonomousRunCurrentFromEvents,
   createReceiptJournal,
   type FlowRunEvent,
   type FlowRunState,
+  isAutonomousRunCurrent,
   isYoloRunCurrent,
   type LoopRunStatus,
   type OwnerRecord,
@@ -287,6 +289,19 @@ function runInput(at: string, ref: string, yolo: boolean): FlowRunEvent {
   }
 }
 
+function runInputAutonomous(
+  at: string,
+  ref: string,
+  autonomous: boolean,
+): FlowRunEvent {
+  return {
+    kind: 'run-input',
+    at,
+    ref,
+    input: { mode: 'personal', gitRoot: '/tmp/x', workRoots: [], autonomous },
+  }
+}
+
 function loopState(
   at: string,
   ref: string,
@@ -395,6 +410,97 @@ test('isYoloRunCurrent (production reader): reads the journal under the agent di
     assert.equal(await isYoloRunCurrent('PMR-FCUR'), true)
     assert.equal(await isYoloRunCurrent('PMR-FDONE'), false)
     assert.equal(await isYoloRunCurrent('PMR-ABSENT'), false)
+  })
+})
+
+// PMR-CPZK — autonomous currency twins of the yolo epoch block above: the
+// journaled bit must postdate the latest run-start, a terminal loop state
+// (halted/done) fails closed, and no journal / no run-start = false.
+test('autonomousRunCurrentFromEvents: live autonomous run is current', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runInputAutonomous(T1, 'PMR-F', true),
+    loopState(T2, 'PMR-F', 'running'),
+  ]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), true)
+})
+
+test('autonomousRunCurrentFromEvents: paused autonomous run stays current', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runInputAutonomous(T1, 'PMR-F', true),
+    loopState(T2, 'PMR-F', 'paused'),
+  ]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), true)
+})
+
+test('autonomousRunCurrentFromEvents: done run fails closed (terminal)', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runInputAutonomous(T1, 'PMR-F', true),
+    loopState(T2, 'PMR-F', 'done'),
+  ]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), false)
+})
+
+test('autonomousRunCurrentFromEvents: halted run fails closed (terminal)', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runInputAutonomous(T1, 'PMR-F', true),
+    loopState(T2, 'PMR-F', 'halted'),
+  ]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), false)
+})
+
+test('autonomousRunCurrentFromEvents: autonomous bit from before the latest run-start is stale', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runInputAutonomous(T1, 'PMR-F', true),
+    runStart(T2, 'PMR-F'),
+    loopState(T3, 'PMR-F', 'running'),
+  ]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), false)
+})
+
+test('autonomousRunCurrentFromEvents: a new run-start re-arms currency for a fresh bit', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runInputAutonomous(T1, 'PMR-F', true),
+    runStart(T2, 'PMR-F'),
+    runInputAutonomous(T3, 'PMR-F', true),
+    loopState(T4, 'PMR-F', 'running'),
+  ]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), true)
+})
+
+test('autonomousRunCurrentFromEvents: no run-start means no currency (standalone fail-closed)', () => {
+  const events = [runInputAutonomous(T1, 'PMR-F', true)]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), false)
+})
+
+test('autonomousRunCurrentFromEvents: a non-autonomous current seed is not current', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runInputAutonomous(T1, 'PMR-F', false),
+    loopState(T2, 'PMR-F', 'running'),
+  ]
+  assert.equal(autonomousRunCurrentFromEvents(events, 'PMR-F'), false)
+})
+
+test('isAutonomousRunCurrent (production reader): reads the journal under the agent dir', async () => {
+  seedJournal('PMR-FCUR-A', [
+    runStart(T0, 'PMR-FCUR-A'),
+    runInputAutonomous(T1, 'PMR-FCUR-A', true),
+  ])
+  seedJournal('PMR-FDONE-A', [
+    runStart(T0, 'PMR-FDONE-A'),
+    runInputAutonomous(T1, 'PMR-FDONE-A', true),
+    loopState(T2, 'PMR-FDONE-A', 'done'),
+  ])
+  await withFreshEnv(async () => {
+    assert.equal(await isAutonomousRunCurrent('PMR-FCUR-A'), true)
+    assert.equal(await isAutonomousRunCurrent('PMR-FDONE-A'), false)
+    assert.equal(await isAutonomousRunCurrent('PMR-ABSENT-A'), false)
   })
 })
 
