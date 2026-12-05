@@ -148,6 +148,54 @@ test('readConfigFile: malformed yolo value → clear throw mentioning the proper
   await assert.rejects(readConfigFile(file), /yolo/)
 })
 
+// AIDEV-NOTE: PMR-CPZK 1.2 — modes.<mode>.autonomous pins beside the yolo
+// pins: the work-mode always-on scalar parses, absent stays undefined (the
+// downstream OR-resolution treats absent as false), personal true is a
+// boundary error naming the key AND the --yolo alternative, and the value is
+// strict like its yolo sibling.
+test('readConfigFile: modes.work.autonomous true parses and reads back (PMR-CPZK)', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { work: { autonomous: true } },
+  })
+  const cfg = await readConfigFile(file)
+  assert.equal(cfg.modes?.work?.autonomous, true)
+})
+
+test('readConfigFile: autonomous absent → undefined (wired as false default) (PMR-CPZK)', async (t) => {
+  // NB: no workRoots here — workRoots + modes.work.roots would trip the
+  // legacy-alias conflict check; artifactRoot keeps the mode block non-empty.
+  const file = await modesConfigWith(t, {
+    modes: { work: { artifactRoot: '/srv/notes' } },
+  })
+  const cfg = await readConfigFile(file)
+  assert.equal(cfg.modes?.work?.autonomous, undefined)
+  // The /flow wiring `flag || config` (resolveAutonomy, flow/args.ts) only
+  // treats the config scalar as true when === true; absent stays off.
+  assert.equal(false || cfg.modes?.work?.autonomous === true, false)
+})
+
+test('readConfigFile: modes.personal.autonomous true → throw naming the key and the --yolo alternative (PMR-CPZK)', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { personal: { autonomous: true } },
+  })
+  await assert.rejects(readConfigFile(file), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /modes\.personal\.autonomous/)
+    assert.match(error.message, /--yolo/)
+    return true
+  })
+})
+
+test('readConfigFile: non-boolean autonomous → throw naming the key path (PMR-CPZK)', async (t) => {
+  const bad = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { work: { autonomous: 'yes' } },
+  })
+  await assert.rejects(readConfigFile(bad), /modes\/work\/autonomous/)
+})
+
 import { resolveReconcileSettings } from '../config.ts'
 // AIDEV-NOTE: PMR-MSDJ (2.1) — the `reconcile` config surface. These tests pin
 // the EXTENSION-side boundary (TypeBox `PiFlowConfigSchema` via readConfigFile:
