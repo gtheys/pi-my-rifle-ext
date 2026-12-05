@@ -302,6 +302,9 @@ test('escalation on a non-yolo ref does not apply the error label', async () => 
   let labelCalls = 0
   const execute = captureTool(undefined, {
     isYoloRunFn: async () => false,
+    // AIDEV-NOTE: PMR-CPZK 2.4 — pin BOTH readers false: no yolo AND no
+    // autonomous means no label call at all (the label is the OR of the two).
+    isAutonomousRunFn: async () => false,
     applyErrorLabel: async () => {
       labelCalls += 1
       return true
@@ -324,6 +327,51 @@ test('label failure does not change the escalation result', async () => {
     await execute(`f${i}`, { ref: 'PMR-LABELFAIL', result: FAIL })
   }
   const escalated = await execute('f2', { ref: 'PMR-LABELFAIL', result: FAIL })
+  assert.equal(escalated.isError, true)
+  assert.equal(escalated.details?.status, 'escalate')
+  assert.match(
+    escalated.content[0]?.text ?? '',
+    /error label write FAILED/,
+    'escalation still reports the failed label write',
+  )
+})
+
+// AIDEV-NOTE: PMR-CPZK 2.4 — autonomous twins beside the yolo 5.2 pins:
+// escalation on an autonomous (non-yolo) ref applies the `error` label; a
+// failing label write only adds the suffix note and never changes the
+// escalation result (ISC-11).
+test('escalation on an autonomous ref applies the error label', async () => {
+  const labels: string[] = []
+  const execute = captureTool(undefined, {
+    isYoloRunFn: async () => false,
+    isAutonomousRunFn: async () => true,
+    applyErrorLabel: async (ref) => {
+      labels.push(ref)
+      return true
+    },
+  })
+  const statuses: string[] = []
+  for (let i = 0; i < 3; i++) {
+    const r = await execute(`a${i}`, { ref: 'PMR-AUTO', result: FAIL })
+    statuses.push(r.details?.status ?? '')
+  }
+  assert.deepEqual(statuses, ['retry', 'retry', 'escalate'])
+  assert.deepEqual(labels, ['PMR-AUTO'])
+})
+
+test('autonomous escalation label failure only adds the suffix note', async () => {
+  const execute = captureTool(undefined, {
+    isYoloRunFn: async () => false,
+    isAutonomousRunFn: async () => true,
+    applyErrorLabel: async () => false,
+  })
+  for (let i = 0; i < 2; i++) {
+    await execute(`g${i}`, { ref: 'PMR-AUTOLABELFAIL', result: FAIL })
+  }
+  const escalated = await execute('g2', {
+    ref: 'PMR-AUTOLABELFAIL',
+    result: FAIL,
+  })
   assert.equal(escalated.isError, true)
   assert.equal(escalated.details?.status, 'escalate')
   assert.match(

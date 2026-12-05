@@ -29,6 +29,7 @@ import {
 } from '../implement/retry.ts'
 import {
   type FlowRunEvent,
+  isAutonomousRunCurrent,
   isYoloRun,
   readRunEvents,
   recordRunEvent,
@@ -132,6 +133,12 @@ export function registerRunAttemptTool(
   // failure never changes the escalation result.
   deps: {
     isYoloRunFn?: (ref: string) => Promise<boolean>
+    // AIDEV-NOTE: PMR-CPZK 2.4 — autonomous twin of isYoloRunFn: the
+    // production default is the journal-based epoch reader
+    // (isAutonomousRunCurrent, same run-state.ts import seam), so the
+    // escalation label fires on yolo OR autonomous; a reader or label
+    // failure never changes the escalation result.
+    isAutonomousRunFn?: (ref: string) => Promise<boolean>
     applyErrorLabel?: (ref: string) => Promise<boolean>
     /**
      * AIDEV-NOTE: PMR-ZV9Y 2.2 — v2 state-machine emission seam for the
@@ -151,6 +158,7 @@ export function registerRunAttemptTool(
   } = {},
 ): void {
   const isYoloRunFn = deps.isYoloRunFn ?? isYoloRun
+  const isAutonomousRunFn = deps.isAutonomousRunFn ?? isAutonomousRunCurrent
   const applyErrorLabel = deps.applyErrorLabel ?? applyAvenErrorLabel
   const retryStates = new Map<string, RetryState>()
   pi.registerTool({
@@ -253,6 +261,9 @@ export function registerRunAttemptTool(
       // path, yolo runs only. Mirrors 5.1: never throws, failure only adds a
       // suffix and never changes the escalation result; further attempts stay
       // refused as before.
+      // AIDEV-NOTE: PMR-CPZK 2.4 (ISC-11) — autonomous runs join yolo: both
+      // readers are read best-effort (any throw = false) and the label fires
+      // on yolo OR autonomous; non-yolo non-autonomous refs get none.
       let labelSuffix = ''
       let yolo = false
       try {
@@ -260,7 +271,17 @@ export function registerRunAttemptTool(
       } catch {
         yolo = false
       }
-      if (yolo) {
+      let autonomous = false
+      try {
+        autonomous = await isAutonomousRunFn(params.ref)
+      } catch {
+        autonomous = false
+      }
+      let applyLabel = false
+      if (yolo || autonomous) {
+        applyLabel = true
+      }
+      if (applyLabel) {
         let labeled = false
         try {
           labeled = await applyErrorLabel(params.ref)
