@@ -845,10 +845,15 @@ function cmdCleanup({ caseId, all, dryRun }) {
 		console.log(`flow-optimize: ${step}: ${entry.case} arm ${entry.arm} (${entry.ref})`);
 		// (1) close every recorded open PR; already-closed counts as success —
 		// cleanup must be re-runnable after a partial pass.
-		if (entry.prUrl || entry.prNumber) {
+		// Only close on a REAL target: a bogus 0 (bad ledger parse) must
+		// not become `gh pr close 0` — skip and keep cleanup re-runnable.
+		let closeTarget = null;
+		if (entry.prNumber && entry.prNumber > 0) closeTarget = String(entry.prNumber);
+		else if (entry.prUrl && !/pull\/0$/.test(entry.prUrl)) closeTarget = entry.prUrl;
+		if (closeTarget) {
 			const close = runner.run(
 				`${step}:close-pr`,
-				['gh', 'pr', 'close', String(entry.prNumber ?? entry.prUrl), '--delete-branch'],
+				['gh', 'pr', 'close', closeTarget, '--delete-branch'],
 				{ capture: true },
 			);
 			if (close && !close.skipped && /already closed/i.test(`${close.stdout}${close.stderr}`)) {
