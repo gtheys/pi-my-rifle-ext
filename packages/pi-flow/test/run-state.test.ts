@@ -771,6 +771,65 @@ test('isFlowRunState: input without yolo stays valid; non-boolean yolo rejected'
   )
 })
 
+// PMR-CPZK: the journaled run-input may carry the autonomous flag. Old
+// journals lack the field and must stay guard-valid (back-compat).
+test('run-input: applyEvent journals autonomous on the input snapshot', () => {
+  let state = applyEvent(null, inputRun)
+  state = applyEvent(state, {
+    kind: 'run-input',
+    at: 't1',
+    ref: 'PMR-INPUT',
+    input: {
+      mode: 'work',
+      gitRoot: '/repo',
+      workRoots: ['/a'],
+      autonomous: true,
+    },
+  })
+  assert.equal(state.input?.autonomous, true)
+})
+
+test('isFlowRunState: input without autonomous stays valid; non-boolean autonomous rejected', () => {
+  const legacy = {
+    schema: 'gtheys.pi-flow.run.v1',
+    ref: 'PMR-1',
+    mode: 'work',
+    startedAt: 't0',
+    updatedAt: 't0',
+    completedPhases: [],
+    currentPhase: null,
+    notes: [],
+  }
+  assert.ok(
+    isFlowRunState({
+      ...legacy,
+      input: { mode: 'work', gitRoot: '/repo', workRoots: [] },
+    }),
+  )
+  assert.ok(
+    isFlowRunState({
+      ...legacy,
+      input: {
+        mode: 'work',
+        gitRoot: '/repo',
+        workRoots: [],
+        autonomous: true,
+      },
+    }),
+  )
+  assert.ok(
+    !isFlowRunState({
+      ...legacy,
+      input: {
+        mode: 'work',
+        gitRoot: '/repo',
+        workRoots: [],
+        autonomous: 'yes',
+      },
+    }),
+  )
+})
+
 test('loop-state: applyEvent sets and overwrites the loop snapshot', () => {
   let state = applyEvent(null, loopRun)
   state = applyEvent(state, {

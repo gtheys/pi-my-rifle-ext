@@ -726,6 +726,11 @@ export interface RunInputRecord {
   // when the env differs. OMITTED when unset so arm-A records keep the
   // pre-variant shape.
   variant?: string
+  // AIDEV-NOTE: PMR-CPZK — optional so pre-feature journals stay valid;
+  // same journaled-value-wins contract as the yolo bit above (the resume
+  // seed merge in flow/resume.ts keeps the journaled bit over a flag-less
+  // re-invocation, so an autonomous run stays autonomous across resumes).
+  autonomous?: boolean
 }
 
 export type LoopRunStatus = 'running' | 'paused' | 'halted' | 'done'
@@ -1065,7 +1070,13 @@ export function applyEvent(
       // a state isFlowRunState then rejects.
       const inputVariantOk =
         input.variant === undefined || typeof input.variant === 'string'
-      if (!inputYoloOk || !inputVariantOk) return state as FlowRunState
+      // AIDEV-NOTE: PMR-CPZK — same drift protection for the autonomous bit:
+      // a leniently parsed journal with a non-boolean autonomous is ignored
+      // rather than projected, mirroring the yolo guard above.
+      const inputAutonomousOk =
+        input.autonomous === undefined || typeof input.autonomous === 'boolean'
+      if (!inputYoloOk || !inputVariantOk || !inputAutonomousOk)
+        return state as FlowRunState
       return {
         ...state,
         input: event.input,
@@ -1415,7 +1426,11 @@ export function isFlowRunState(value: unknown): value is FlowRunState {
       (input.yolo === undefined || typeof input.yolo === 'boolean') &&
       // PMR-CQ35 1.1 — the variant arm marker mirrors the yolo optionality:
       // validated only when present (old journals/projections lack it).
-      (input.variant === undefined || typeof input.variant === 'string')
+      (input.variant === undefined || typeof input.variant === 'string') &&
+      // AIDEV-NOTE: PMR-CPZK — the autonomous bit is guard-validated like the
+      // yolo bit above (absent or boolean only), so a hand-edited or future-
+      // writer input the guard would reject can never reach the fold.
+      (input.autonomous === undefined || typeof input.autonomous === 'boolean')
     if (!inputOk) return false
   }
   if (v.loop !== undefined) {
@@ -1864,6 +1879,67 @@ export async function isYoloRunCurrent(ref: string): Promise<boolean> {
   const events = await readRunEvents(getAgentDir(), ref)
   if (events === null) return false
   return yoloRunCurrentFromEvents(events, ref)
+}
+
+/**
+ * AIDEV-NOTE: PMR-CPZK — PURE autonomous-mode currency over journal events,
+ * the byte-mirror twin of yoloRunCurrentFromEvents above. The journaled
+ * autonomous bit is current only when ALL of these hold:
+ *   1. a run-start exists for the ref (no journal / no run-start = no
+ *      currency — standalone calls are never autonomous);
+ *   2. the bit was journaled AT or AFTER the latest run-start (a bit from a
+ *      previous run epoch is stale);
+ *   3. the latest loop snapshot in the CURRENT epoch is non-terminal
+ *      (running/paused/absent — halted/done runs fail closed).
+ * Each new run-start resets both the bit and the terminal flag, so the
+ * scan is epoch-correct by construction. Autonomy gates (receipt self-
+ * approval legs, halt/escalation wording) read through this, never
+ * through the live flag, so a pre-epoch bit can never self-approve into
+ * a fresh run.
+ */
+export function autonomousRunCurrentFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): boolean {
+  let runStartAt: string | null = null
+  let autonomousCurrent = false
+  let terminal = false
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      runStartAt = event.at
+      autonomousCurrent = false
+      terminal = false
+      continue
+    }
+    if (runStartAt === null) continue
+    if (event.kind === 'run-input') {
+      if (event.input.autonomous === true) {
+        autonomousCurrent = true
+      }
+      continue
+    }
+    if (event.kind === 'loop-state') {
+      if (event.loop.status === 'halted' || event.loop.status === 'done') {
+        terminal = true
+      }
+    }
+  }
+  if (runStartAt === null) return false
+  if (terminal) return false
+  return autonomousCurrent
+}
+
+/**
+ * AIDEV-NOTE: PMR-CPZK — the epoch-aware autonomous read for autonomy-
+ * gated consumers: journaled-after-latest-run-start plus non-terminal,
+ * else no autonomy (fail closed). JOURNAL-based like readRunMode, so it
+ * works for standalone tool use even when the daemon owns the projection.
+ */
+export async function isAutonomousRunCurrent(ref: string): Promise<boolean> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return false
+  return autonomousRunCurrentFromEvents(events, ref)
 }
 
 /**
