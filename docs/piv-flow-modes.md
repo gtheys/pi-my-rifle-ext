@@ -15,7 +15,7 @@ Prose lives in the sibling docs. This page is the picture layer.
 | [`piv-flow-personal.md`](piv-flow-personal.md) | Personal-mode detail (aven, worktree, PR delivery) |
 | this page | Mode split, diagrams, "who acts" tables |
 
-Verified 2026-12-03 against `packages/pi-flow`. Every claim has a `file:line`.
+Verified 2026-12-03 against `packages/pi-flow`; the PMR-CPZK autonomous-run claims re-verified 2026-12-05 against the feature branch. Every claim has a `file:line`.
 
 ---
 
@@ -146,6 +146,7 @@ flowchart LR
 | `workRoots` | `string[]` (optional legacy alias) | seeded `[]` (`config.ts:839`) | Fills `modes.work.roots` when that block omits `roots`; both set with different values is a config error naming both paths. First entry is also the devctl-scripts parent | **defines** mode (alias) |
 | `modes` | `object` — `work` / `personal` blocks | built-in defaults (`BUILTIN_MODES`, `mode-registry.ts:280`) | Per mode: `roots` (detection prefixes), `artifactRoot` (external flow-doc root), `features` (per-phase: `plan` five flags, `implement` one, `validate` six, `feedback` two). Strict: unknown mode/phase/feature keys are config errors naming the key path | **defines** mode + all four phases' behavior |
 | `modes.<mode>.artifactRoot` | `string` | unset = repo-local fallback | External root for the mode's flow documents: `<artifactRoot>/<repo>/…` | resolvers + brainstorm + publish |
+| `modes.<mode>.autonomous` | `boolean` | unset = gated runs | Always-on autonomy (PMR-CPZK): `modes.work.autonomous: true` makes **every** work run autonomous — no `--autonomous` flag needed; the flag is the per-run alternative and either alone enables (`resolveAutonomy`, `flow/args.ts:35` — the yolo `flag` OR `config` shape). `modes.personal.autonomous: true` is a **config error** at the `readConfigFile` boundary (`config.ts:675`) — personal mode stays gated; ungated personal runs use `--yolo`. The resolved bit is journaled at run start and epoch-read by the gates (`isAutonomousRunCurrent`, `run-state.ts:1881`) | **work only** — a personal+autonomous start refuses (`flow/loop.ts:266`) |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` (`mode-registry.ts:340`) | Fallback mode when no configured roots match the git toplevel | **defines** mode fallback |
 | `avenWorkspace` | `string` | unset | Forces the workspace on every aven call | personal + work |
 | `yolo` | `boolean` | unset | Runs without confirmation gates | **personal only** — `--yolo` in work mode refuses the run (`loop.ts:251`) |
@@ -161,6 +162,7 @@ Precedence per setting:
 | Any config key | worktree project > main checkout > global |
 | Aven workspace | explicit `--workspace` flag > config `avenWorkspace` > per-ref memoized resolution |
 | Yolo | explicit `--yolo` flag > config `yolo` (work mode refuses both) |
+| Autonomy | `--autonomous` flag OR config `modes.work.autonomous` — either alone enables the work run; personal mode refuses both (`flow/loop.ts:266`) |
 | Artifact root | the current mode's configured `artifactRoot` (live config read); absent = repo-local fallback |
 | Gate mode | the flow worktree toplevel, never the model-supplied param |
 | Ref kind | `aven:` / `jira:` prefix > registered aven project prefix > letter-digit heuristic |
@@ -239,6 +241,7 @@ Rules that hold in both modes:
 - Kill the session at any point. Re-run `/flow <ref>`. It resumes at the first missing label. That is also why a completed phase is never re-run.
 - On any halt, the loop writes the aven note `flow halted at <phase>: <reason>` and leaves labels untouched (`flow/loop.ts:345`).
 - A validate fail path writes a note with `reviewed-at: <sha>` and stops. The loop sees that marker and re-runs implement (bounded). The route-back is **code**, not an agent decision (`PMR-69V8`, `validate/prompt.ts` AIDEV note).
+- An autonomous work run (PMR-CPZK) can park on a human business decision: `flow_decision_pause` (`tools/decision-pause.ts:47`) writes the `autonomy-pause:` note and journals `state-change{waiting_human, autonomous_decision_pending}`, then the agent ends its turn. The loop's settle branch (`flow/loop-settle.ts:226-258`) — placed before the plan spec-approval gate, so any phase can pause — converts that line into the paused snapshot (`paused` + `autonomous_decision_pending`) and tears the run down. Recovery: resolve the decision on the ticket, rerun `/flow <ref>` (the fresh run-start re-seeds the autonomy bit).
 
 ---
 
@@ -499,6 +502,60 @@ flowchart TD
   its autonomy prefix; the delivery steps — `flow_land`, one push, one PR, verify, journal,
   wrap-up — are identical. The open PR is the end state.
 
+### 9.1 Autonomous: the work-mode sibling (PMR-CPZK)
+
+Same no-human shape, mirrored side: yolo is personal-only and skips gates; autonomy is
+work-only and keeps every gate but answers them itself, logging each self-made decision.
+
+```mermaid
+flowchart TD
+    A["/flow ref --autonomous<br/>or config modes.work.autonomous true"] --> B{"mode"}
+    B -- personal --> C["refuse to start<br/>loop.ts:266"]
+    B -- work --> D["autonomy journaled at run start<br/>resolveAutonomy: flag OR config, flow/args.ts:35<br/>never agent-writable — epoch-read, run-state.ts:1881"]
+    D --> E["plan: decisions log beside the artifact,<br/>self-approved-at audit note, then spec_approve +<br/>flow_phase_complete plan receipt-free, same turn"]
+    E --> F["implement: normal, worktree,<br/>PI_FLOW_AUTONOMOUS stamped for workers"]
+    F --> G["validate: no human test gate, no pass/fail ask —<br/>deviations always route back to implement"]
+    G --> H{"undecidable business<br/>question?"}
+    H -- "yes" --> I["flow_decision_pause: autonomy-pause note on the ticket,<br/>waiting_human with reason autonomous_decision_pending,<br/>run pauses — resolve it, rerun /flow ref"]
+    I --> G
+    H -- no --> J["feedback: same ONE delivery section —<br/>flow_land, one push, one gh pr create"]
+    J --> K["PR is the end state.<br/>Merge stays manual."]
+```
+
+- **Enablement is flag OR config, work mode only.** `resolveAutonomy(flag, mode, configEnabled)`
+  (`flow/args.ts:35`) returns `refused` for personal mode (the message names `--yolo` as the
+  personal alternative), `enabled` when the `--autonomous` flag or the `modes.work.autonomous`
+  config is set, `off` otherwise. The loop re-checks at start (`flow/loop.ts:266`), and a work
+  config whose validate `humanGate` is `'human'` conflicts with autonomy — the run refuses at
+  start (`index.ts:2921`): an autonomous run answers no human test gate.
+- **The bit is journaled, never agent-writable.** The gates read epoch currency, not the live
+  flag: `autonomousRunCurrentFromEvents` / `isAutonomousRunCurrent` (`run-state.ts:1842,1881`)
+  — a bit from a previous run epoch, or a halted/done loop, fails closed, so a stale bit can
+  never self-approve into a fresh run. Workers see `PI_FLOW_AUTONOMOUS=1` (`flow/attribution.ts:36,116`).
+- **Decisions log.** The plan prompt's autonomous tail — and the feedback continuation — require
+  every self-made decision to be appended to a decisions log beside the plan artifact:
+  `decisions.md` beside `plan.md` (feature-plan layout) or `<JIRA>__<slug>.decisions.md` beside
+  the spec (jira-spec layout), derived by `decisionsLogPath` (`plan-tools/decisions.ts:23`) with
+  the four-field entry contract `DECISIONS_FORMAT` (`plan-tools/decisions.ts:15`), plus one
+  linking aven note on the ticket.
+- **Self-approval — the receipt-gate 4th exemption leg.** In place of your
+  `/flow answer <ref> approve` receipt, the run writes the audit note `self-approved-at:
+  <plan-revision>` on the ticket — the pin is the sha256 of the plan file's CURRENT content,
+  re-written after any plan edit (`selfApprovedRevisionFromNotes` / `readSelfApprovedRevision`,
+  `aven/client.ts:849,874`). On a current autonomous run BOTH plan gates accept it:
+  `flow_phase_complete(plan)` (`tools/phase-complete.ts:485`) and `spec_approve`
+  (`tools/spec-approve.ts:276`). A missing, stale, or unreadable pin refuses fail-closed with
+  the self-approval recovery; `/flow answer <ref> approve` stays the human override; the
+  autonomous path never mints a spec-answer receipt.
+- **Pause, don't invent.** A genuinely undecidable business question routes to
+  `flow_decision_pause` (`tools/decision-pause.ts:47`): it writes the `autonomy-pause:` note
+  (question, context, recovery), journals the `waiting_human` + `autonomous_decision_pending`
+  line, and the agent must END ITS TURN — the settle branch pauses the run
+  (`flow/loop-settle.ts:253`) and it surfaces on the Waiting-on-me board. Recovery: resolve the
+  decision, rerun `/flow <ref>`.
+- **Error labels fire like yolo:** the halt and the run-attempt escalation apply the `error`
+  type label on yolo OR autonomous runs (`flow/loop.ts:376`, `tools/run-attempt.ts:281`).
+
 ---
 
 ## 10. Command cheat sheet
@@ -508,6 +565,7 @@ flowchart TD
 | `/flow <ref>` | both | run the remaining phases (loop, `index.ts:1110`) |
 | `/flow` | both | open the gate picker for all open gates |
 | `/flow --yolo` | personal | same, without confirmation gates |
+| `/flow <ref> --autonomous` | work | self-driving run, this run only; `modes.work.autonomous: true` makes every work run autonomous (`resolveAutonomy`, `flow/args.ts:35`) |
 | `/flow answer <ref> approve\|reject` | both | spec-gate receipt (`flow/answer.ts:19-30`) — the only answer kind; the review pass/fail answers are gone (PMR-V31Z 7.1) |
 | `/flow dashboard` | both | pin the flow dashboard |
 | `/plan`, `/implement`, `/validate`, `/feedback` | both | one phase only; no loop armed (`registerPhaseCommands`, `flow/phase-command.ts:241`) |
