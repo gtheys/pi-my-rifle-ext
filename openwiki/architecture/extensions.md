@@ -3,9 +3,15 @@
 Deep-dive on each `packages/*` extension: what it registers, key files, and
 non-obvious implementation decisions worth knowing before you touch it.
 
-## pi-bootstrap
+Since PMR-Y62F the seven small batteries extensions (bootstrap, ask-user-question,
+prompt-snippets, tool-pills, desktop-notify, sudo, herdr-title) live together in
+`packages/rifle-batteries/` — one package, seven `pi.extensions` entries, one
+directory per extension. Their retired standalone packages
+(`@gtheys/pi-<name>`) are no longer updated.
 
-- **File:** `packages/pi-bootstrap/index.ts` (37 lines)
+## bootstrap (rifle-batteries)
+
+- **File:** `packages/rifle-batteries/bootstrap/index.ts`
 - **Registers:** `session_start` handler (only on `reason === 'startup'`).
 - **What:** Symlinks this repo's `agents/AGENTS.md` → `~/.pi/agent/AGENTS.md` so the
   global agent picks up this repo's rules automatically. If a file/symlink already
@@ -13,7 +19,9 @@ non-obvious implementation decisions worth knowing before you touch it.
   existing AGENTS.md always wins.
 - **Gotcha:** if you edit `agents/AGENTS.md` expecting it to take effect, check
   whether the symlink was ever actually created (it silently no-ops if something
-  else is already there).
+  else is already there). The source path is resolved by the doctor's
+  `resolveRepoRoot` walk-up (a `rifle.lock.json` anchor), NOT a relative URL —
+  the old depth-relative URL broke when bootstrap moved into rifle-batteries.
 
 ## pi-interactive-subagents (vendored)
 
@@ -72,9 +80,9 @@ non-obvious implementation decisions worth knowing before you touch it.
   `Symbol.for(...)` globals; a fresh module load aborts the previous load's
   poll controller (`POLL_ABORT_KEY`) so old closures can't keep polling.
 
-## pi-ask-user-question
+## ask-user-question (rifle-batteries)
 
-- **Files:** `packages/pi-ask-user-question/index.ts` (+ test)
+- **Files:** `packages/rifle-batteries/ask-user-question/index.ts` (+ test)
 - **Registers:** `ask_user_question` tool.
 - **What:** Lets the agent pause and ask the user exactly one question through an
   interactive TUI dialog — free-form text, single-select, or multi-select — always
@@ -84,13 +92,14 @@ non-obvious implementation decisions worth knowing before you touch it.
   OR-pair gate (`isSubagentSession`, PMR-XQZM `588e85d`) returns the same
   `unavailable` result shape as the no-UI branch, with the message routing
   questions to `ask_owner` instead.
-- **Concurrency:** all pop-ups share a global UI mutex (keyed on `globalThis`) so
+- **Concurrency:** all pop-ups share a global UI mutex (the `__piSharedUiLock`
+  globalThis key, now the shared `rifle-batteries/shared/ui-lock.ts` module) so
   concurrent calls — or races with other pop-up tools — serialize instead of
   corrupting the TUI.
 
-## pi-prompt-snippets
+## prompt-snippets (rifle-batteries)
 
-- **Files:** `packages/pi-prompt-snippets/index.ts`, `snippets/*.md`
+- **Files:** `packages/rifle-batteries/prompt-snippets/index.ts`, `snippets/*.md`
 - **Registers:** alt+s keybinding + `/snippets` command; a widget showing active snippets.
 - **What:** One-shot prompt rules — toggle snippets on, send a message, and the active
   bodies are prepended/appended to it. Toggles reset to all-off after each send and at
@@ -111,9 +120,9 @@ non-obvious implementation decisions worth knowing before you touch it.
 Absorbed into pi-flow (PMR-K0ZV) as `packages/pi-flow/worktree/` — see
 [pi-flow → worktree/](#worktree--absorbed-from-pi-worktree) below.
 
-## pi-desktop-notify
+## desktop-notify (rifle-batteries)
 
-- **File:** `packages/pi-desktop-notify/index.ts` (158 lines)
+- **File:** `packages/rifle-batteries/desktop-notify/index.ts`
 - **Registers:** `session_start`, `agent_start`, `agent_end` handlers; `/notify` command.
 - **What:** Fires a `notify-send` desktop notification when the agent finishes work,
   but only if the user has been idle for `idleThresholdMs` (default 30s) — avoids
@@ -122,9 +131,9 @@ Absorbed into pi-flow (PMR-K0ZV) as `packages/pi-flow/worktree/` — see
   scanning entries backward on `session_start`.
 - **Commands:** `/notify`, `/notify on|off`, `/notify idle [seconds]`.
 
-## pi-tool-pills
+## tool-pills (rifle-batteries)
 
-- **Files:** `packages/pi-tool-pills/index.ts`, `pill.ts`, `diff-renderer.ts`
+- **Files:** `packages/rifle-batteries/tool-pills/index.ts`, `pill.ts`, `diff-renderer.ts`
 - **Registers:** re-registers `ls`, `read`, `find`, `grep`, `bash` (colored pill labels
   + collapsed output, 15-line default) and `write`/`edit` (Shiki syntax-highlighted
   diffs via `registerDiffTools`).
@@ -220,9 +229,9 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   A vault copy is treated as done regardless of summary state — push never
   overwrites an existing vault note, so that file is canonical.
 
-## pi-sudo
+## sudo (rifle-batteries)
 
-- **Files:** `packages/pi-sudo/index.ts` (+ test)
+- **Files:** `packages/rifle-batteries/sudo/index.ts` (+ test)
 - **Registers:** `sudo_run` tool.
 - **What:** Executes a shell command as root behind a two-stage overlay: an
   Allow/Deny confirmation showing the command + the AI's stated reason, then an
@@ -494,7 +503,7 @@ pi-flow subsections [review/](#review--absorbed-from-pi-review),
   transition stream. (3) **Tempo** — live OTLP/HTTP spans per pi process
   (opt-in, metadata-only by default) now carry **step spans** under the phase
   spans (`telemetry/index.ts`, deterministic ids, export-once). The fan-out also
-  fires a desktop notification (`@gtheys/pi-desktop-notify`, optional dep,
+  fires a desktop notification (`@gtheys/rifle-batteries/notify`, optional dep,
   `notify.desktop.enabled`) on `waiting_human`/`halted`; Grafana alerting is the
   independent second channel. Full stack (Caddy/Tempo/Loki/Pushgateway/Grafana
   wiring, boards, traps, cutover) is documented in

@@ -10,7 +10,7 @@
   ],
   "scripts": {
     "prepare": "lefthook install || true",
-    "doctor": "bun packages/pi-bootstrap/doctor/cli.ts",
+    "doctor": "bun packages/rifle-batteries/bootstrap/doctor/cli.ts",
     "format": "bunx @biomejs/biome check --write .",
     "lint": "bunx @biomejs/biome check .",
     "lint:fix": "bunx @biomejs/biome check --write .",
@@ -26,20 +26,20 @@
   },
   "pi": {
     "extensions": [
-      "./packages/pi-bootstrap/index.ts",
-      "./packages/pi-ask-user-question/index.ts",
-      "./packages/pi-prompt-snippets/index.ts",
+      "./packages/rifle-batteries/bootstrap/index.ts",
+      "./packages/rifle-batteries/ask-user-question/index.ts",
+      "./packages/rifle-batteries/prompt-snippets/index.ts",
       "./packages/pi-test-runner/index.ts",
       "./packages/pi-interactive-subagents/pi-extension/subagents/index.ts",
       "./packages/pi-sem/index.ts",
-      "./packages/pi-tool-pills/index.ts",
-      "./packages/pi-desktop-notify/index.ts",
+      "./packages/rifle-batteries/tool-pills/index.ts",
+      "./packages/rifle-batteries/desktop-notify/index.ts",
       "./packages/pi-teams-transcript/index.ts",
       "./packages/pi-pr-digest/index.ts",
       "./packages/pi-aven-context/index.ts",
       "./packages/pi-flow/index.ts",
-      "./packages/pi-sudo/index.ts",
-      "./packages/pi-herdr-title/index.ts"
+      "./packages/rifle-batteries/sudo/index.ts",
+      "./packages/rifle-batteries/herdr-title/index.ts"
     ],
     "skills": [
       "./skills"

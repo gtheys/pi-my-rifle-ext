@@ -184,7 +184,7 @@ checkout) instead of machine-wide.
 | `telemetry.loki.enabled` | `boolean` | `false` | Push flow **transition-event** streams (`state-change` / `step-start` / `step-stop`) to Loki from the live session (PMR-ZV9Y 4.2). `false` or a missing `loki` block = zero Loki network calls. Session-side only — the daemon never pushes Loki. See [Loki transition events](#loki-transition-events) |
 | `telemetry.loki.endpoint` | `string` | unset (required with `telemetry.loki.enabled`) | Loki **base** URL you provide yourself (e.g. `http://loki.example.com:3100`); events POST to `<endpoint>/loki/api/v1/push` (the push path is appended for you) |
 | `telemetry.loki.headers` | `record<string, string>` | `{}` | Static extra headers for the Loki push (e.g. a Bearer token in front of a reverse proxy). Secrets belong in env, not config |
-| `notify.desktop.enabled` | `boolean` | `true` | Send a desktop notification on `waiting_human` / `halted` flow transitions through [`pi-desktop-notify`](../pi-desktop-notify/README.md) (PMR-ZV9Y 5.2). `false` turns the **flow-side page** off — the user's own channel toggles (desktop / herdr / ntfy) still live in pi-desktop-notify's config, and Grafana alerting is unaffected (independent channel). See [Notifications](#notifications) |
+| `notify.desktop.enabled` | `boolean` | `true` | Send a desktop notification on `waiting_human` / `halted` flow transitions through the rifle-batteries desktop-notify extension ([`@gtheys/rifle-batteries`](../rifle-batteries/README.md), PMR-ZV9Y 5.2). `false` turns the **flow-side page** off — the user's own channel toggles (desktop / herdr / ntfy) still live in desktop-notify's config (`pi-rifle-batteries/desktop-notify/config.json`), and Grafana alerting is unaffected (independent channel). See [Notifications](#notifications) |
 | `runServer.enabled` | `boolean` | `true` | Kill switch for the durable run server (PMR-XTQQ). `false` = never spawn the daemon; journal writers permanently use the full in-session path (runs don't survive a session exit) |
 | `reconcile.enabled` | `boolean` | `true` | Reconcile stale run-liveness metrics — tombstone the v2 `pi_flow_state` series whose aven ticket is neither active nor todo (`state="halted"`/`"waiting_human"`/`"waiting_machine"` → `state="stale"`), so the alerts only ever fire on runs that still need you. Setting it on a RUNNING daemon takes effect on the next tick: a `false` → `true` flip needs no restart, because a disabled tick skips the pass but stays armed and re-reads the config. Only a daemon that STARTED with `enabled: false` needs a restart — no timer was armed at startup, so nothing re-reads — or a one-off `/flow-reconcile-push` for an immediate pass. See [Reconcile](#reconcile-stale-run-tombstoning) |
 | `reconcile.intervalMinutes` | `integer` (≥ 1) | `360` | Daemon reconcile interval in minutes (6 h by default). An interval change applies on the next cycle — no daemon restart needed |
@@ -478,7 +478,7 @@ either one off and the other keeps working, and neither affects the run itself.
 
 | Channel | What it does | Off-switch |
 | --- | --- | --- |
-| **Desktop** | Pages you on a `waiting_human` or `halted` transition, through [`pi-desktop-notify`](../pi-desktop-notify/README.md) (notify-send / herdr / ntfy) | `notify.desktop.enabled` in pi-flow config (default `true`) — and the channel toggles in pi-desktop-notify's own config |
+| **Desktop** | Pages you on a `waiting_human` or `halted` transition, through the rifle-batteries desktop-notify extension ([`@gtheys/rifle-batteries`](../rifle-batteries/README.md); notify-send / herdr / ntfy) | `notify.desktop.enabled` in pi-flow config (default `true`) — and the channel toggles in desktop-notify's own config |
 | **Grafana alerting** | Fires the `pi-flow-runs` alert rules (`piflow-waiting-on-human`, `piflow-run-halted`, …) on the Prometheus/Loki series | Grafana itself: pause or mute the rule / alert group. pi-flow has no switch for it and never will — the alerting backend is not this extension's business |
 
 **Desktop channel.** Only two v2 states page: `waiting_human` (a human unblocks
@@ -527,8 +527,9 @@ Semantics (test-gated, see `telemetry/dispatch.ts` and `test/notify-hook.test.ts
   genuinely re-asks (you declined a review, the run re-parked) — that earns a
   second page. A resumed run in another session re-notifies the same wait:
   accepted, because the journal is the audit record and the notification mirrors it.
-- **Fail-silent, optional dependency.** `@gtheys/pi-desktop-notify` is an
-  *optional* dependency, loaded by dynamic import on the first paging event.
+- **Fail-silent, optional dependency.** `@gtheys/rifle-batteries` is an
+  *optional* dependency, loaded by dynamic import of its `./notify` subpath on
+  the first paging event.
   Not installed, or its config malformed, or the notify backend dead → **one**
   journal note (`desktop notify unavailable: … (channel off, further failures
   silent)`) and the channel switches off for the session. It is fire-and-forget:

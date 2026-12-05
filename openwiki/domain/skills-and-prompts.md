@@ -62,6 +62,6 @@ are plain markdown templates pi loads directly (no TypeScript logic).
 ## Themes (`themes/`)
 
 - `themes/tokyo-night.json` — the one theme shipped in this repo; loaded via the
-  `pi.themes` manifest entry. `pi-tool-pills`' diff renderer reads theme config from
+  `pi.themes` manifest entry. The rifle-batteries `tool-pills` extension's diff renderer reads theme config from
   `~/.pi/agent/settings.json` (fixed in `e58efbdd`) to pick colors consistent with
   whichever theme (including this one) is active.

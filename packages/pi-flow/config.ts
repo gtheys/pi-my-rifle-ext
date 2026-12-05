@@ -170,7 +170,8 @@ const PiFlowConfigSchema = Type.Object({
   // DEFAULT TRUE — the channel is opt-OUT, so a fresh install pages on a
   // waiting_human run instead of silently notifying nobody. pi-flow's switch
   // gates the FLOW-side page only; the user's own channel toggles
-  // (desktop/herdr/ntfy) keep living in pi-desktop-notify's config, and
+  // (desktop/herdr/ntfy) keep living in the desktop-notify extension's
+  // config (pi-rifle-batteries/desktop-notify/config.json), and
   // Grafana alerting is the independent second channel with its own
   // pause/mute (PMR-ZV9Y D3).
   notify: Type.Optional(
@@ -182,14 +183,14 @@ const PiFlowConfigSchema = Type.Object({
               enabled: Type.Optional(
                 Type.Boolean({
                   description:
-                    'Send a desktop notification on waiting_human / halted flow transitions through pi-desktop-notify. Default true (opt-out)',
+                    'Send a desktop notification on waiting_human / halted flow transitions through the rifle-batteries desktop-notify extension. Default true (opt-out)',
                   default: true,
                 }),
               ),
             },
             {
               description:
-                'Desktop channel via @gtheys/pi-desktop-notify (optional dependency)',
+                'Desktop channel via @gtheys/rifle-batteries/notify (optional dependency)',
             },
           ),
         ),

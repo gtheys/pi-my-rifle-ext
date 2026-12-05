@@ -1,7 +1,7 @@
 // AIDEV-NOTE: PMR-ZV9Y 4.3 — THE writer fan-out dispatcher (renderer #2's
 // router of the plan's three-renderer architecture: Prometheus folds the
 // journal in the push chain, THIS module re-renders each event live to Loki +
-// the Tempo step spans, and since 5.2 pi-desktop-notify shares the same bag —
+// the Tempo step spans, and since 5.2 the desktop-notify extension (now @gtheys/rifle-batteries) shares the same bag —
 // see createNotifySink below).
 //
 // ══ SEAM MAP: where v2 events are journaled, and why ONE wrap point covers
@@ -369,10 +369,10 @@ export function createTelemetryHandlers(
 // machine: the live session's paging channel. It is a SIBLING of the Loki push
 // inside `createTelemetryHandlers().onStateChange`, and each sink is guarded
 // SEPARATELY — a throwing notify never costs the Loki line, and vice versa
-// (ISC-A-5). pi-desktop-notify is an OPTIONAL dependency: the ONLY reference to
+// (ISC-A-5). desktop-notify (in @gtheys/rifle-batteries) is an OPTIONAL dependency: the ONLY reference to
 // it in this file is `typeof import(...)` (type-only, erased at emit) plus the
 // dynamic `import()` in loadNotifyModule below. NEVER add a static import of
-// '@gtheys/pi-desktop-notify' here — test/notify-hook.test.ts pins that, and a
+// '@gtheys/rifle-batteries' here — test/notify-hook.test.ts pins that, and a
 // static edge would make an absent package a load-time crash instead of a
 // degraded channel.
 //
@@ -407,7 +407,7 @@ export function createTelemetryHandlers(
 // rest of the session — never a retry storm, never a rejected promise into the
 // host, never a throw into the flow loop.
 
-/** The `@gtheys/pi-desktop-notify/notify` surface (subtask 5.1), referenced
+/** The `@gtheys/rifle-batteries/notify` surface (subtask 5.1), referenced
  * TYPE-ONLY so an uninstalled optional dependency never breaks this module at
  * RUNTIME (the type reference erases; only `loadNotifyModule` below touches the
  * package, dynamically, inside a try/catch). Caveat: a consumer that runs `tsc`
@@ -415,19 +415,19 @@ export function createTelemetryHandlers(
  * type — pi's loader does not typecheck, so an installed-without-notify setup
  * still runs, it just degrades the channel on the first paging event. */
 export type DesktopNotifyModule =
-  typeof import('@gtheys/pi-desktop-notify/notify')
+  typeof import('@gtheys/rifle-batteries/notify')
 
 /** The production dynamic-import seam. Rejects when the package is absent or
  * broken; `createNotifySink` turns that into one warn line + channel off. */
 function loadNotifyModule(): Promise<DesktopNotifyModule> {
-  return import('@gtheys/pi-desktop-notify/notify')
+  return import('@gtheys/rifle-batteries/notify')
 }
 
 export interface NotifySinkDeps {
   /** Late-bound `notify.desktop.enabled` (default TRUE — an opt-out channel).
    * Checked BEFORE the import, so a disabled channel loads nothing. */
   desktop: () => boolean
-  /** Session cwd: pi-desktop-notify loads ITS OWN channel config (desktop /
+  /** Session cwd: desktop-notify loads ITS OWN channel config (desktop /
    * herdr / ntfy toggles) with it, so the user's per-repo notify settings win
    * and pi-flow only decides whether a flow event pages at all. */
   cwd: () => string

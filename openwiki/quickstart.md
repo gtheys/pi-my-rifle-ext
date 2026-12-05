@@ -89,7 +89,7 @@ pi-my-rifle-ext/
 ├── skills/         # SKILL.md-driven agent skills (engineering/tools)
 ├── prompts/        # slash-command prompt templates
 ├── themes/         # theme JSON (tokyo-night)
-├── agents/AGENTS.md  # symlinked to ~/.pi/agent/AGENTS.md by pi-bootstrap on startup
+├── agents/AGENTS.md  # symlinked to ~/.pi/agent/AGENTS.md by the rifle-batteries bootstrap extension on startup
 ├── mise.toml, biome.json, lefthook.yml, tsconfig.json
 ```
 

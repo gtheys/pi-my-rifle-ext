@@ -27,7 +27,7 @@
 # pi-lock verify reads the real installed packages (subtasks 2.1/2.2/4.3
 # recipe; plan Key Decision 2). The repo path is the WORKTREE root — derived
 # via git rev-parse --show-toplevel, matching how the doctor resolves
-# repoRoot from its module location (packages/pi-bootstrap/doctor/env.ts).
+# repoRoot from its module location (packages/rifle-batteries/bootstrap/doctor/env.ts).
 
 set -euo pipefail
 
@@ -173,7 +173,7 @@ run_doctor() {
 	(
 		cd "${REPO_ROOT}" &&
 			PATH="${DOCTOR_PATH}" PI_CODING_AGENT_DIR="${FIXTURE}" \
-				bun packages/pi-bootstrap/doctor/cli.ts ${flags}
+				bun packages/rifle-batteries/bootstrap/doctor/cli.ts ${flags}
 	)
 }
 

@@ -584,8 +584,9 @@ export default function (
   //  - `notifyDesktop` is the `notify.desktop.enabled` gate — default TRUE,
   //    an opt-OUT channel (the opposite of telemetry.loki's opt-in default),
   //    so a fresh install pages on a waiting_human/halted transition;
-  //  - `sessionCwd` is the session cwd, which pi-desktop-notify needs to load
-  //    ITS OWN channel config (desktop / herdr / ntfy toggles stay the user's;
+  //  - `sessionCwd` is the session cwd, which desktop-notify (now in
+  //    @gtheys/rifle-batteries) needs to load ITS OWN channel config
+  //    (desktop / herdr / ntfy toggles stay the user's;
   //    pi-flow only decides whether a flow event pages at all — D3).
   // Grafana alerting is the independent second channel: neither switch here
   // affects it, and it is paused/muted in Grafana, never from here.
@@ -623,7 +624,7 @@ export default function (
     env: process.env,
     // PMR-ZV9Y 5.2 — fire-and-forget desktop page on waiting_human/halted.
     // The sink never blocks the fan-out (it never awaits into `record`) and
-    // NEVER throws: an absent/broken @gtheys/pi-desktop-notify (it is an
+    // NEVER throws: an absent/broken @gtheys/rifle-batteries (it is an
     // OPTIONAL dependency) journals ONE note, then the channel stays off.
     notify: {
       desktop: () => notifyDesktop,
@@ -675,7 +676,7 @@ export default function (
   /** Resolve `notify.desktop.enabled` + the session cwd into the fan-out's
    * notify sink. Called from the same config reads as syncLokiSettings
    * (best-effort: an unreadable config keeps the enabled-by-default channel
-   * and the previous cwd, never throws). The cwd is what pi-desktop-notify
+   * and the previous cwd, never throws). The cwd is what desktop-notify
    * loads ITS OWN channel config with, so a project override of the notify
    * channels works exactly like the extension's own hooks do. */
   function syncNotifySettings(
@@ -1283,7 +1284,7 @@ export default function (
     setAvenSessionCwd(ctx.cwd)
     // AIDEV-NOTE: PMR-ZV9Y 5.2 — the notify sink's cwd is stamped HERE too,
     // not only in syncNotifySettings: if the session_start telemetry probe's
-    // config read throws, pi-desktop-notify still resolves its project
+    // config read throws, desktop-notify still resolves its project
     // override against the real session cwd instead of process.cwd().
     sessionCwd = ctx.cwd
     void ensureLabels(notifyUser)
@@ -1987,7 +1988,7 @@ export default function (
     // to the extension loader's load-time cwd (fixed when pi starts), which is
     // a different repo than the session may be in by the time the command runs
     // — `sessionCwd` is refreshed on every session_start, so it is read live
-    // here like pi-desktop-notify's `cwd: () => sessionCwd`.
+    // here like desktop-notify's `cwd: () => sessionCwd`.
     checkDaemonStaleness: () =>
       checkDaemonStaleness(
         sessionStalenessDeps(

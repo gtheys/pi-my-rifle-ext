@@ -202,6 +202,6 @@
     "@gtheys/pi-interactive-subagents": "workspace:*"
   },
   "optionalDependencies": {
-    "@gtheys/pi-desktop-notify": "workspace:*"
+    "@gtheys/rifle-batteries": "workspace:*"
   }
 }

@@ -1,0 +1,81 @@
+{
+  "name": "@gtheys/rifle-batteries",
+  "version": "0.1.0",
+  "description": "Rifle distro batteries — bootstrap, ask-user-question, prompt-snippets, tool-pills, desktop-notify, sudo, and herdr-title extensions in one package",
+  "type": "module",
+  "scripts": {
+    "test": "bun test"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gtheys/pi-my-rifle-ext.git",
+    "directory": "packages/rifle-batteries"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    "./notify": {
+      "types": "./desktop-notify/notify.ts",
+      "default": "./desktop-notify/notify.ts"
+    }
+  },
+  "files": [
+    "README.md",
+    "shared/migrate.ts",
+    "shared/config-loader.ts",
+    "shared/ui-lock.ts",
+    "bootstrap/index.ts",
+    "bootstrap/doctor/types.ts",
+    "bootstrap/doctor/env.ts",
+    "bootstrap/doctor/checks.ts",
+    "bootstrap/doctor/engine.ts",
+    "bootstrap/doctor/render.ts",
+    "bootstrap/doctor/cli.ts",
+    "ask-user-question/index.ts",
+    "ask-user-question/config.ts",
+    "ask-user-question/config.schema.json",
+    "prompt-snippets/index.ts",
+    "prompt-snippets/snippets/",
+    "tool-pills/index.ts",
+    "tool-pills/diff-renderer.ts",
+    "tool-pills/fff.ts",
+    "tool-pills/icons.ts",
+    "tool-pills/pill.ts",
+    "desktop-notify/index.ts",
+    "desktop-notify/notify.ts",
+    "desktop-notify/config.ts",
+    "desktop-notify/config.schema.json",
+    "sudo/index.ts",
+    "herdr-title/index.ts"
+  ],
+  "pi": {
+    "extensions": [
+      "./bootstrap/index.ts",
+      "./ask-user-question/index.ts",
+      "./prompt-snippets/index.ts",
+      "./tool-pills/index.ts",
+      "./desktop-notify/index.ts",
+      "./sudo/index.ts",
+      "./herdr-title/index.ts"
+    ]
+  },
+  "dependencies": {
+    "@ff-labs/fff-node": "^0.11.0",
+    "@shikijs/cli": "^4.3.1",
+    "diff": "^9.0.0",
+    "shiki": "^4.3.1"
+  },
+  "devDependencies": {
+    "@types/diff": "latest"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}
