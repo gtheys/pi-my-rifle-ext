@@ -299,6 +299,18 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   with per-dimension feedback (`evalRoundSuffix`, two-label reset) and an
   exhausted budget halts `eval_budget_exhausted`; feature-gated
   `features.validate.flowEval`, default off, journaled),
+  `plan_eval` (plan-quality decision support — NEVER gates approval, PMR-8W15:
+  `tools/plan-eval.ts` scores the ticket's plan-path plan.md against a rubric
+  (`resolvePlanRubricPath`: `<artifactRoot>/<repo>/rubrics/plan-eval-rubric.json`,
+  else repo-local `plan-eval-rubric.json`, else the shipped
+  `plan-eval/default-plan-rubric.json`; deterministic checks only), posts the
+  structured `plan-evaluated-at:` findings note (deliberately invisible to the
+  validate settle's `/^evaluated-at:/m` round grep) and journals a
+  `plan-eval-record` event; feature-gated `features.plan.planEval`, default
+  off, journaled — the explicit tool works standalone while the spec sits at
+  plan-state=review, and with the feature on the plan settle's spec-approval
+  pause runs the same orchestrator (`plan-eval/trigger.ts`) before building
+  the pause note),
   `code_review` (STANDALONE ad-hoc human-review tool since PMR-V31Z 7.2 —
   no flow phase calls it and a verdict carries no run-journal authority:
   resolves the ref's worktree incl. external ones (binding → aven note →
