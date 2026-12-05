@@ -38,14 +38,27 @@ export function readJsonChecked<T>(
     raw = readFileSync(file, 'utf8')
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return {} as T
-    const msg = error instanceof Error ? error.message : String(error)
+    // AIDEV-NOTE: PMR-Y62F deviation fix — repo style forbids ternaries even
+    // in carried-over shapes (ISC-A-5), so the original
+    // `error instanceof Error ? … : …` one-liners are plain if/else here.
+    let msg: string
+    if (error instanceof Error) {
+      msg = error.message
+    } else {
+      msg = String(error)
+    }
     throw new Error(`Failed to read ${label} config ${file}: ${msg}`)
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error)
+    let msg: string
+    if (error instanceof Error) {
+      msg = error.message
+    } else {
+      msg = String(error)
+    }
     throw new Error(`${label} config ${file} is not valid JSON: ${msg}`)
   }
   if (!Value.Check(schema, parsed)) {
