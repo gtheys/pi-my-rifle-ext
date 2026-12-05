@@ -241,6 +241,7 @@ import { registerTelemetry } from './telemetry/index.ts'
 import type { LokiSettings } from './telemetry/loki.ts'
 import { registerCodeReviewTool } from './tools/code-review.ts'
 import { buildCodeReviewGatePrompt } from './tools/code-review-parse.ts'
+import { registerDecisionPauseTool } from './tools/decision-pause.ts'
 import { registerDeviationReviewTool } from './tools/deviation.ts'
 import { createEvalLedger, registerFlowEvalTool } from './tools/flow-eval.ts'
 import { registerFlowSubmitTool } from './tools/flow-submit.ts'
@@ -1728,6 +1729,19 @@ export default function (
       },
     },
   )
+  // AIDEV-NOTE: PMR-CPZK 3.3 — the autonomous decision pause rides the SAME
+  // mode-aware writer as the run-attempt escalation wait above: the
+  // waiting_human line reaches the journal (and the PMR-ZV9Y fan-out) in one
+  // turn so the loop's settle branch can convert it into the paused snapshot
+  // on its next turn. The tool wraps the call in try/catch, so a throwing
+  // writer can never change the pause result (ISC-A-5). The autonomy reader
+  // stays on the tool's production default (isAutonomousRunCurrent,
+  // journal-based), so standalone calls read the same journal the loop wrote.
+  registerDecisionPauseTool(pi, {
+    journalV2: async (event) => {
+      await writer.record(event)
+    },
+  })
   // AIDEV-NOTE: PMR-XAS2 — the flow_eval budget is durable like the
   // attempt-record ledger: eval-record snapshots ride the SAME mode-aware
   // writer (journal-only while the daemon owns the projection; the fold
