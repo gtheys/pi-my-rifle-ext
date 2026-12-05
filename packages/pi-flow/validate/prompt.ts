@@ -277,12 +277,20 @@ ${buildDeltaReviewStep(ref)}
 // tool derives its own mode + journaled-or-live basePin — PMR-E3HC 3.3 —
 // so the prose value cannot flip the base); the 6a base-pin step rides the
 // basePin data row in buildReviewGateSection.
+// AIDEV-NOTE: PMR-CPZK 4.2 — the trailing autonomous flag re-routes D5's
+// "> 0" branch to the yolo variant's never-ask contract (record the report
+// as an aven note with reviewed-at: and STOP — the loop routes back to
+// implement; never auto-accept, never present to the human and WAIT).
+// Only the cluster body passes it: the human ladder stays reachable only
+// by non-autonomous runs (Phase 1.5 refuses the conflict at run start).
+// Default-absent keeps every legacy positional caller's bytes identical.
 export function buildDeviationGateSection(
   mode: 'work' | 'personal',
   ref: string,
   oneshot = false,
   deviationGate?: SpecPath,
   landingRoute?: boolean,
+  autonomous?: boolean,
 ): string {
   // AIDEV-NOTE: PMR-E3HC 3.2 — absent-arg fallback to the mode's built-in
   // defaults (same contract as ValidatePromptInput.features): the legacy
@@ -332,6 +340,36 @@ ends the validate phase`
      ref=${ref} and phase="validate" — the loop then advances to the
      feedback phase, which owns the PR delivery.`
   }
+  // AIDEV-NOTE: PMR-CPZK 4.2 — D5's "> 0" branch is composed, not string-
+  // patched: the non-autonomous branch reproduces the ask-the-human wording
+  // byte-for-byte (including the acceptTarget route), the autonomous branch
+  // mirrors the yolo variant's never-ask contract (same reviewed-at marker,
+  // same STOP). Sits AFTER the acceptTarget declarations it embeds. The
+  // "0 deviations" route is untouched — flow_phase_complete / flow_land
+  // are tool calls, not human gates.
+  let autonomousRoute: boolean
+  if (autonomous === true) {
+    autonomousRoute = true
+  } else {
+    autonomousRoute = false
+  }
+  let d5MoreRoute: string
+  if (autonomousRoute) {
+    d5MoreRoute = `   - more than 0: record the full deviation report as an aven note on
+     ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — do not
+     land. In an autonomous run deviations ALWAYS route back to implement
+     via the blocker-retry loop; never auto-accept, never present the
+     report to the human and WAIT (there is no human gate in an autonomous
+     run).`
+  } else {
+    d5MoreRoute = `   - more than 0: present the full deviation report to the human via
+     ask_user_question with exactly two options: "accept" and "fix". WAIT
+     for the answer. Record the human decision as an aven note on ${ref}
+     either way. ${acceptTarget} On "fix": record the deviation
+     report as an aven note on ${ref} (append "reviewed-at: <git rev-parse
+     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     automatically and points the agent at that note.`
+  }
   // AIDEV-NOTE: PMR-ZV9Y 1.2 step registry — the lettered deviation steps in
   // the template below bind 1:1 to flow/steps.ts STEP_REGISTRY names, so a
   // future rename there must be reflected here (and vice versa). This section
@@ -369,13 +407,7 @@ deviations_count.
 D5. Route on the returned deviations_count:
    - 0 deviations: record an aven note on ${ref} reading
      "no deviation from spec", ${continueTarget}
-   - more than 0: present the full deviation report to the human via
-     ask_user_question with exactly two options: "accept" and "fix". WAIT
-     for the answer. Record the human decision as an aven note on ${ref}
-     either way. ${acceptTarget} On "fix": record the deviation
-     report as an aven note on ${ref} (append "reviewed-at: <git rev-parse
-     HEAD>") and STOP — do not land. The flow loop re-runs implement
-     automatically and points the agent at that note.`
+${d5MoreRoute}`
 }
 
 export interface ValidatePromptInput {
@@ -388,6 +420,16 @@ export interface ValidatePromptInput {
   // AIDEV-NOTE: /flow --yolo run: gates are skipped and the agent acts
   // autonomously. Personal-only — the work-mode prompt ignores this bit.
   yolo?: boolean
+  // AIDEV-NOTE: PMR-CPZK 4.2 — work-mode autonomous run (the --autonomous
+  // flag or the always-on modes.work.autonomous config). true composes the
+  // autonomy sections over the CLUSTER body only: the AUTONOMOUS header
+  // prefix, the D5 never-ask route, and the flow_decision_pause contract.
+  // The loop refuses a personal autonomous run at start and the run-start
+  // humanGate conflict check keeps the 'human' ladder off autonomous runs,
+  // so a personal/mode-guarded or human-ladder call renders the standard
+  // gated prompt unchanged. Unlike yolo, the autonomous sections never
+  // depend on oneshotRouting.
+  autonomous?: boolean
   /** PMR-E3HC 3.1/3.2 — the mode's resolved validate feature set. Flow-driven
    *  prompts pass the JOURNALED validate slice (featuresOf in
    *  flow/phase-prompts.ts; the loop overrides every phase from the run
@@ -624,6 +666,19 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
   if (features === undefined) {
     features = BUILTIN_MODES[input.mode].features.validate
   }
+  // AIDEV-NOTE: PMR-CPZK 4.2 — the autonomy sections compose for work mode
+  // only (defensive guard: the loop refuses personal autonomous runs at
+  // start, and the run-start humanGate conflict check keeps the 'human'
+  // ladder off autonomous runs). The prefix and contract apply at the
+  // CLUSTER return site below — the human ladder body stays byte-untouched
+  // even for a direct builder call with the refused combination. Unlike
+  // yolo, the autonomous sections never depend on oneshotRouting.
+  let autonomous: boolean
+  if (input.autonomous === true && input.mode === 'work') {
+    autonomous = true
+  } else {
+    autonomous = false
+  }
   const header = `Validate phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
   // AIDEV-NOTE: the yolo variant stays yolo-bit-driven (never-flag list) and
   // keeps the personal-default shape: only a personal run with the yolo bit
@@ -721,8 +776,30 @@ ${buildDeviationGateSection(
   if (features.flowEval === true) {
     evalBlock = `${buildEvalStep(input.ref)}\n\n`
   }
-  return `${header}
-Run the work-mode validation gate. Execute these steps IN ORDER and do not skip
+  // AIDEV-NOTE: PMR-CPZK 4.2 — the autonomy header prefix and the
+  // decision-pause contract compose ONLY on the cluster body (autonomous,
+  // guarded to work above). Absent/False renders an unchanged header and an
+  // empty contract block, so the baseline bytes are identical. The contract
+  // mirrors plan/prompt.ts's autonomyContract minus the code_review line:
+  // PMR-V31Z 1.2 deleted the human code_review gate from validate, and the
+  // review tool here is the fresh-context reviewer, not the ad-hoc
+  // human-blocking tool. The D5 route rides the autonomous flag into
+  // buildDeviationGateSection below.
+  let autoHeader = header
+  if (autonomous) {
+    autoHeader = `${header} AUTONOMOUS run: act without human confirmation steps — there is no human test gate and no human pass/fail question.`
+  }
+  let contractBlock = ''
+  if (autonomous) {
+    contractBlock = `Autonomy contract: when a genuinely undecidable BUSINESS question blocks
+you, call the flow_decision_pause tool with ref=${input.ref}, the question, and
+the context, then END THE TURN — the run pauses for the human and surfaces
+on their waiting-on-me board; never invent an answer.
+
+`
+  }
+  return `${autoHeader}
+${contractBlock}Run the work-mode validation gate. Execute these steps IN ORDER and do not skip
 or reorder any of them. Every step must succeed before the next one starts.
 
 1. Minikube (bounded): run \`minikube status\`. If it is not Running:
@@ -751,6 +828,7 @@ ${buildDeviationGateSection(
   false,
   features.deviationGate,
   features.landingRoute,
+  autonomous,
 )}`
 }
 
