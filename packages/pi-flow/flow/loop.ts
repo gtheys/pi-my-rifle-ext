@@ -366,7 +366,14 @@ class FlowLoopImpl implements FlowLoop {
     // label, deliberately outside lifecycleLabelMutation, and only applied
     // for yolo runs. A failing/throwing label write never masks the halt:
     // it is journaled and the loop continues tearing down.
-    if (this.settle.state?.promptInput.yolo === true && this.deps.avenLabel) {
+    // AIDEV-NOTE: PMR-CPZK 2.4 (ISC-11) — autonomous runs are the twin leg:
+    // the label now fires when the run is yolo OR autonomous (plain || over
+    // the promptInput bits — both are journaled human-invocation provenance,
+    // never agent-writable), same best-effort shape and non-fatal note.
+    const promptInput = this.settle.state?.promptInput
+    const yolo = promptInput?.yolo === true
+    const autonomous = promptInput?.autonomous === true
+    if ((yolo || autonomous) && this.deps.avenLabel) {
       let labeled = false
       try {
         labeled = await this.deps.avenLabel(ref, 'error')

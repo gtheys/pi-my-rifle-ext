@@ -148,6 +148,18 @@ function startYoloInput() {
   }
 }
 
+// AIDEV-NOTE: PMR-CPZK 2.4 — the autonomous twin of startYoloInput: work-mode
+// run (autonomy is work-only, refused for personal at loop start) with the
+// merged autonomous bit on both the prompt input and the start input.
+function startAutonomousInput() {
+  return {
+    ref: 'TP-1',
+    phase: 'plan' as const,
+    promptInput: { ...PROMPT_INPUT, mode: 'work' as const, autonomous: true },
+    autonomous: true,
+  }
+}
+
 test('start: work-mode yolo is refused loudly and never starts', async () => {
   // PMR-ZRMQ — yolo is personal-only: the receipt-gate exemptions fire on
   // the journaled yolo bit regardless of mode, so a work-mode yolo run must
@@ -1032,6 +1044,47 @@ test('yolo halt with throwing label dep: still halts cleanly', async () => {
   assert.equal(loop.isActive(), false)
   const last = h.events.at(-1)
   if (last?.kind === 'loop-state') assert.equal(last.loop.status, 'halted')
+})
+
+// PMR-CPZK 2.4 (ISC-11): autonomous halt applies the `error` label exactly
+// like the yolo halt — best-effort, before the terminal snapshot.
+test('autonomous halt: applies the error label before the terminal snapshot', async () => {
+  const h = makeHarness([])
+  const order: string[] = []
+  h.deps.journal = (event) => {
+    h.events.push(event)
+    if (event.kind === 'loop-state') order.push(`snapshot:${event.loop.status}`)
+  }
+  h.deps.avenLabel = async (ref, label) => {
+    order.push(`label:${label}:${ref}`)
+    h.errorLabels.push({ ref, label })
+    return true
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startAutonomousInput())
+  await loop.onSettled() // no label -> halt
+  assert.deepEqual(order.slice(-2), ['label:error:TP-1', 'snapshot:halted'])
+  assert.deepEqual(h.errorLabels, [{ ref: 'TP-1', label: 'error' }])
+  assert.equal(loop.isActive(), false)
+})
+
+// PMR-CPZK 2.4: a failing label write never masks the halt — the failure is
+// journaled non-fatally and the run still tears down to halted.
+test('autonomous halt with failing label write: still halts cleanly', async () => {
+  const h = makeHarness([])
+  h.errorLabelResult = false
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startAutonomousInput())
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  const last = h.events.at(-1)
+  if (last?.kind === 'loop-state') assert.equal(last.loop.status, 'halted')
+  const labelFailNote = h.events.find(
+    (e) =>
+      e.kind === 'note' &&
+      /failed to apply the "error" label/.test(e.text) === true,
+  )
+  assert.ok(labelFailNote, 'failed label write is journaled non-fatally')
 })
 
 test('halt: onRunEnd fires but onFlowDone is never called', async () => {
