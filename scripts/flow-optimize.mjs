@@ -563,7 +563,7 @@ function extractPrEvidence(ref) {
 		if (typeof e.prNumber === 'number') prNumber = e.prNumber;
 		const text = `${e.detail ?? ''} ${e.output ?? ''}`;
 		const numMatch = /PR #(\d+)/.exec(text);
-		if (numMatch) prNumber = Number(numMatch[1]);
+		if (numMatch && Number(numMatch[1]) > 0) prNumber = Number(numMatch[1]);
 		const urlMatch = /https:\/\/github\.com\/[^\s)\"]+\/pull\/\d+/.exec(text);
 		if (urlMatch) prUrl = urlMatch[0];
 	}
