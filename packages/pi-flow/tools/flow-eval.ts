@@ -230,6 +230,22 @@ export function formatScoreNote(input: {
   return lines.join('\n')
 }
 
+/**
+ * AIDEV-NOTE: PMR-XAS2 fix round — the ONE production bridge between the
+ * eval seam and Pi: Pi's ExecOptions key is `timeout` while the seam's is
+ * `timeoutMs`, and Pi silently ignores unknown keys (reviewer-verified:
+ * { timeoutMs } ran unbounded, { timeout } killed with code 143). Without
+ * this translation every rubric command — including the default rubric's
+ * suite run — would run with no timeout in production.
+ */
+export function productionEvalExec(pi: ExtensionAPI): Exec {
+  return (cmd, args, options) =>
+    pi.exec(cmd, args, {
+      cwd: options?.cwd,
+      timeout: options?.timeoutMs,
+    })
+}
+
 export function registerFlowEvalTool(
   pi: ExtensionAPI,
   ledger: EvalLedger = createEvalLedger(getAgentDir()),
@@ -244,8 +260,7 @@ export function registerFlowEvalTool(
     readFeatures?: (ref: string) => Promise<RunPhaseFeatures | null>
   } = {},
 ): void {
-  const exec: Exec =
-    deps.exec ?? ((cmd, args, options) => pi.exec(cmd, args, options))
+  const exec: Exec = deps.exec ?? productionEvalExec(pi)
   const readFeatures = deps.readFeatures ?? readRunPhaseFeatures
   const writeNote = deps.writeNote ?? writeAvenNote
   pi.registerTool({

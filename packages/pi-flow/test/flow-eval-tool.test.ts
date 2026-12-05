@@ -30,6 +30,7 @@ import {
   type EvalProvenance,
   type FlowEvalDetails,
   formatScoreNote,
+  productionEvalExec,
   registerFlowEvalTool,
 } from '../tools/flow-eval.ts'
 import type { EvalScore } from '../validate/eval-core.ts'
@@ -285,6 +286,27 @@ interface Harness {
   execute: Execute
   calls: ExecCall[]
 }
+
+// PMR-XAS2 fix round: the production bridge must translate the seam's
+// timeoutMs to Pi's ExecOptions `timeout` key — Pi silently ignores unknown
+// keys, so a missing translation means rubric commands run unbounded (the
+// reviewed blocker).
+test('productionEvalExec translates timeoutMs to the pi.exec timeout key', async () => {
+  let captured: { cwd?: string; timeout?: number } | undefined
+  const fakePi = {
+    exec: async (
+      _cmd: string,
+      _args: string[],
+      opts: { cwd?: string; timeout?: number },
+    ) => {
+      captured = opts
+      return { code: 0, stdout: '', stderr: '' }
+    },
+  } as unknown as ExtensionAPI
+  const exec = productionEvalExec(fakePi)
+  await exec('sh', ['-c', 'bun run test'], { cwd: '/repo', timeoutMs: 1234 })
+  assert.deepEqual(captured, { cwd: '/repo', timeout: 1234 })
+})
 
 function captureTool(
   ledger: EvalLedger,
