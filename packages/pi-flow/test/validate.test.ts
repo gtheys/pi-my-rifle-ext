@@ -703,3 +703,92 @@ test('buildValidatePrompt: flowEval absent and false compose byte-identical prom
     }
   }
 })
+
+// --- PMR-CPZK 4.2: work autonomy composition over the cluster body ---
+
+// AIDEV-NOTE: PMR-CPZK 4.2 — composition twins beside the PMR-XAS2 flowEval
+// pins: work+autonomous composes exactly three pieces over the cluster body
+// (the AUTONOMOUS header prefix, the D5 never-ask route, the
+// flow_decision_pause contract) and changes nothing else. Non-autonomous
+// runs (field absent or false) stay byte-identical to the pre-change
+// baseline — whose golden bytes the PMR-C6AK pin above locks for these
+// exact args.
+const AUTONOMOUS_PREFIX =
+  'AUTONOMOUS run: act without human confirmation steps — there is no human test gate and no human pass/fail question.'
+
+test('buildValidatePrompt: work+autonomous composes the autonomy sections over the cluster body (PMR-CPZK 4.2)', () => {
+  const baseline = buildValidatePrompt({
+    mode: 'work',
+    ref: 'DP-71',
+    scriptsDir: '/x/sh-devctl/scripts',
+  })
+  const p = buildValidatePrompt({
+    mode: 'work',
+    ref: 'DP-71',
+    scriptsDir: '/x/sh-devctl/scripts',
+    autonomous: true,
+  })
+  // (1) the autonomy header prefix rides the first line
+  assert.ok(
+    p.startsWith(
+      `Validate phase (PIV flow). Mode: work. Ref: DP-71. ${AUTONOMOUS_PREFIX}\n`,
+    ),
+  )
+  // (3) the decision-pause contract line
+  assert.ok(p.includes('flow_decision_pause'))
+  assert.ok(p.includes('END THE TURN'))
+  // (2) the D5 deviation route mirrors the yolo variant's never-ask contract
+  assert.ok(p.includes('never auto-accept, never present the'))
+  assert.ok(p.includes('report to the human and WAIT'))
+  assert.ok(p.includes('route back to implement'))
+  assert.ok(p.includes('record the full deviation report as an aven note'))
+  assert.ok(p.includes('append "reviewed-at: <git rev-parse HEAD>"'))
+  // ...and never instructs waiting on a human decision in D5
+  assert.ok(!p.includes('ask_user_question with exactly two options'))
+  assert.ok(baseline.includes('ask_user_question with exactly two options'))
+  // cluster ladder steps and both gates are unchanged
+  assert.ok(p.includes('1. Minikube (bounded)'))
+  assert.ok(p.includes('5. Manual tests'))
+  assert.ok(p.includes('6. Jira evidence comment'))
+  assert.ok(p.includes('Completion rule:'))
+  assert.ok(
+    p.includes('Review gate — run ONLY after validation has fully passed'),
+  )
+  assert.ok(p.includes('Deviation gate — run ONLY after the review gate'))
+  // D1-D4 and the 0-deviation route keep their wording
+  assert.ok(p.includes('D1. Resolve the spec source.'))
+  assert.ok(p.includes('D5. Route on the returned deviations_count:'))
+  assert.ok(p.includes('"no deviation from spec"'))
+})
+
+test('buildValidatePrompt: autonomous absent and false stay byte-identical to the pre-change baseline (PMR-CPZK 4.2)', () => {
+  const baseline = buildValidatePrompt({
+    mode: 'work',
+    ref: 'DP-71',
+    scriptsDir: '/x/sh-devctl/scripts',
+  })
+  const explicitFalse = buildValidatePrompt({
+    mode: 'work',
+    ref: 'DP-71',
+    scriptsDir: '/x/sh-devctl/scripts',
+    autonomous: false,
+  })
+  assert.equal(explicitFalse, baseline)
+  assert.ok(!baseline.includes('AUTONOMOUS run'))
+  assert.ok(!baseline.includes('flow_decision_pause'))
+  // D5 still asks the human on the non-autonomous path
+  assert.ok(baseline.includes('ask_user_question with exactly two options'))
+})
+
+test('buildValidatePrompt: personal+autonomous composes no autonomy sections (loop refuses the run; PMR-CPZK 4.2)', () => {
+  const p = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'R-1',
+    scriptsDir: null,
+    autonomous: true,
+  })
+  assert.ok(!p.includes('AUTONOMOUS run'))
+  assert.ok(!p.includes('flow_decision_pause'))
+  // the human ladder stays untouched: it still asks the human
+  assert.ok(p.includes('ask_user_question'))
+})
