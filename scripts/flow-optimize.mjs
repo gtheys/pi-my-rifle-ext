@@ -12,9 +12,10 @@
 //                                   config, create a fresh aven replay ticket,
 //                                   record the replay in replays.json
 //   run <case-id> --arm A|B         preflight the prompt-variant seam in the
-//                                   MAIN checkout, then supervise one
-//                                   `pi --print "/flow <ref> --yolo"` process
-//                                   inside the clone, polling the run journal
+//                                   MAIN checkout, then launch interactive pi
+//                                   in a supervised herdr tab inside the clone
+//                                   (typed `pi "/flow <ref> --yolo"`), polling
+//                                   the run journal
 //   cleanup <case-id> | --all       close recorded PRs (gh, delete branch),
 //                                   delete the scratch clones, mark the replay
 //                                   tickets canceled — tickets and journals
@@ -45,7 +46,7 @@
 //   - scratch clones:  /home/geert/Code/personal/flow-replays/<case>-<arm>
 //   - run journals:    <agentDir>/pi-flow/runs/<REF>.json (pi-flow's own
 //                      journal; this script only READS it)
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -598,9 +599,9 @@ function cmdRun({ caseId, arm, dryRun, mainCheckout, timeoutMin }) {
 		const envNote =
 			arm === 'B' ? `${ARM_B_ENV_KEY}=${ARM_B_ENV_VALUE} (arm B only)` : `${ARM_B_ENV_KEY} unset (arm A)`;
 		console.log(
-			`flow-optimize: ${step}: would spawn (cwd=${entry.clone}): pi --print "/flow ${entry.ref} --yolo"`,
+			`flow-optimize: ${step}: would create a herdr tab (cwd=${entry.clone}${arm === 'B' ? ', env ' + envNote : ''}) and type: pi "/flow ${entry.ref} --yolo"`,
 		);
-		console.log(`flow-optimize: ${step}: env ${envNote}`);
+		if (arm === 'A') console.log(`flow-optimize: ${step}: env ${envNote}`);
 		console.log(
 			`flow-optimize: ${step}: would poll ${join(agentDir(), 'pi-flow', 'runs', `${entry.ref}.json`)} currentState every ${POLL_SECONDS}s, timeout ${timeoutMin}min`,
 		);
@@ -609,10 +610,74 @@ function cmdRun({ caseId, arm, dryRun, mainCheckout, timeoutMin }) {
 	superviseReplay(ledger, entry, { arm, timeoutMin });
 }
 
-// The supervised half of `run` (never reached under --dry-run): stream one
-// `pi --print "/flow <ref> --yolo"` into this console, poll the journal every
-// 30s, page loudly on human-attention states, kill at the timeout, and record
-// the final verdict + PR evidence in replays.json.
+// AIDEV-NOTE: PMR-CQ35 4.1 — pi --print cannot drive the flow loop: the
+// /flow input is handled as ONE command turn, the phase prompt is injected
+// into a turn that ends with an EMPTY assistant message before any model
+// call (reproduced 2x on PMR-C5RY: system+user entries 13ms apart, zero
+// model output, instant label_miss halt). Interactive pi in a supervised
+// herdr tab is the plan's designed fallback (same setup/cleanup/report
+// tooling): the loop self-drives turn-by-turn, the human watches and
+// answers ask_user_question in the pane, and this driver only types the
+// initial command, polls the journal, pages, and enforces the timeout.
+// herdr tab create returns JSON: result.root_pane.pane_id is the pane to
+// type into. The tab's shell needs a beat to boot before send-text.
+function launchReplayPane(entry, arm, step) {
+	const probe = spawnSync('herdr', ['pane', 'list'], { encoding: 'utf8' });
+	if (probe.error || probe.status !== 0) {
+		violation(step, 'herdr is not available — the supervised-pane driver requires it (plan 4.1 fallback)');
+		exitOnViolations(step);
+		return null;
+	}
+	const tabArgs = [
+		'tab',
+		'create',
+		'--cwd',
+		entry.clone,
+		'--label',
+		`replay-${entry.case}-${arm}`.toLowerCase(),
+		'--no-focus',
+	];
+	if (arm === 'B') tabArgs.push('--env', `${ARM_B_ENV_KEY}=${ARM_B_ENV_VALUE}`);
+	const created = spawnSync('herdr', tabArgs, { encoding: 'utf8' });
+	let pane = null;
+	try {
+		const parsed = JSON.parse(created.stdout ?? '');
+		pane = parsed?.result?.root_pane?.pane_id ?? null;
+	} catch {
+		pane = null;
+	}
+	if (!pane) {
+		violation(
+			step,
+			`herdr tab create did not return a pane id: ${(created.stderr || created.stdout || '(no output)').trim().slice(0, 200)}`,
+		);
+		exitOnViolations(step);
+		return null;
+	}
+	console.log(
+		`flow-optimize: ${step}: herdr tab created for ${entry.ref} — pane ${pane} (cwd ${entry.clone}, arm ${arm}${arm === 'B' ? `, ${ARM_B_ENV_KEY}=${ARM_B_ENV_VALUE}` : ''})`,
+	);
+	spawnSync('sleep', ['3']);
+	herdrPane(['send-text', pane, `pi "/flow ${entry.ref} --yolo"`], step);
+	herdrPane(['send-keys', pane, 'enter'], step);
+	console.log(
+		`flow-optimize: ${step}: interactive pi typed into ${pane} for ${entry.ref} — arm ${arm}, poll every ${POLL_SECONDS}s`,
+	);
+	return pane;
+}
+
+// Best-effort herdr pane mutation; failures log but never throw — the journal
+// remains the source of truth for the outcome.
+function herdrPane(args, step) {
+	const res = spawnSync('herdr', ['pane', ...args], { encoding: 'utf8' });
+	if (res.error || res.status !== 0) {
+		console.log(
+			`flow-optimize: ${step || 'run'}: herdr pane ${args[0]} failed: ${(res.stderr || res.stdout || String(res.error) || '(no output)').trim().slice(0, 200)}`,
+		);
+	}
+	return res;
+}
+
 // Fold the final journal verdict + PR evidence into the replay ledger entry.
 function recordOutcome(ledger, entry, { timedOut, startedAt }) {
 	const step = 'run';
@@ -645,34 +710,27 @@ function recordOutcome(ledger, entry, { timedOut, startedAt }) {
 
 function superviseReplay(ledger, entry, { arm, timeoutMin }) {
 	const step = 'run';
-	// AIDEV-NOTE: arm A leaves PI_FLOW_PROMPT_VARIANT fully unset — an empty
-	// string would not count as "unset" for the seam's env check.
-	const childEnv = { ...process.env };
-	if (arm === 'B') childEnv[ARM_B_ENV_KEY] = ARM_B_ENV_VALUE;
-	const child = spawn('pi', ['--print', `/flow ${entry.ref} --yolo`], {
-		cwd: entry.clone,
-		env: childEnv,
-		stdio: 'inherit',
-	});
-	console.log(
-		`flow-optimize: ${step}: spawned pi (pid ${child.pid}) for ${entry.ref} — arm ${arm}, timeout ${timeoutMin}min, poll every ${POLL_SECONDS}s`,
-	);
+	// Arm A leaves PI_FLOW_PROMPT_VARIANT fully unset — an empty string would
+	// not count as "unset" for the seam's env check; arm B's env rides the
+	// herdr tab (--env), so no child env is composed here at all.
+	const pane = launchReplayPane(entry, arm, step);
+	if (pane === null) return;
 
 	let timedOut = false;
-	let killTimer = null;
+	let closeTimer = null;
 	const timeoutTimer = setTimeout(() => {
 		timedOut = true;
-		console.log(`flow-optimize: ${step}: timeout (${timeoutMin}min) — killing pi (pid ${child.pid})`);
-		child.kill('SIGTERM');
-		killTimer = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+		console.log(`flow-optimize: ${step}: timeout (${timeoutMin}min) — interrupting pi in pane ${pane} (ctrl+c, then close)`);
+		herdrPane(['send-keys', pane, 'ctrl+c'], step);
+		closeTimer = setTimeout(() => herdrPane(['close', pane], step), KILL_GRACE_MS);
 	}, timeoutMin * 60_000);
 	const clearTimers = () => {
 		clearTimeout(timeoutTimer);
-		if (killTimer) clearTimeout(killTimer);
+		if (closeTimer) clearTimeout(closeTimer);
 	};
-	// Ctrl-C on the supervised console forwards to pi; the exit handler below
-	// still records the final journal verdict.
-	process.on('SIGINT', () => child.kill('SIGINT'));
+	// Ctrl-C on the supervised console records the journal verdict and leaves
+	// the pane running — the human decides its fate (rerun /flow there, or
+	// close the tab).
 
 	const startedAt = Date.now();
 	let lastKey = '';
@@ -705,11 +763,11 @@ function superviseReplay(ledger, entry, { arm, timeoutMin }) {
 				step,
 			);
 		}
-		if (state === 'done') {
-			// The flow loop is finished; give pi a moment to exit on its own.
-			setTimeout(() => {
-				if (child.exitCode === null && !timedOut) child.kill('SIGTERM');
-			}, KILL_GRACE_MS);
+		if (state === 'done' || state === 'halted') {
+			// Terminal in the journal: the interactive pane stays open (pi sits
+			// at its prompt either way), so there is no child exit to await —
+			// give the terminal journal writes a settle beat, then record.
+			setTimeout(finish, KILL_GRACE_MS);
 			return;
 		}
 		setTimeout(poll, POLL_SECONDS * 1000);
@@ -1419,9 +1477,11 @@ function usage() {
 	console.error('      rewrite the clone origin to the real GitHub URL, arm flowEval in the clone\'s .pi/pi-flow/config.json,');
 	console.error('      create a fresh aven replay ticket (planned label ONLY + plan-path metadata), record it in replays.json');
 	console.error('  run <case-id> --arm A|B [--timeout <minutes>] [--main-checkout <path>]');
-	console.error('      preflight the PI_FLOW_PROMPT_VARIANT seam in the main checkout, then supervise');
-	console.error('      `pi --print "/flow <ref> --yolo"` inside the clone (arm B sets PI_FLOW_PROMPT_VARIANT=implement-commit-b),');
-	console.error('      polling the run journal every 30s; pages loudly on waiting_human{escalation|human_ask_pending|subagent_ask_pending} or halted');
+	console.error('      preflight the PI_FLOW_PROMPT_VARIANT seam in the main checkout, then create a');
+	console.error('      supervised herdr tab in the clone and type `pi "/flow <ref> --yolo"` into it');
+	console.error('      (arm B sets PI_FLOW_PROMPT_VARIANT=implement-commit-b via the tab env);');
+	console.error('      polling the run journal every 30s; pages loudly on waiting_human{escalation|human_ask_pending|subagent_ask_pending} or halted;');
+	console.error('      the pane stays open for supervision — answer ask_user_question there, or `herdr tab close` it after cleanup');
 	console.error('  cleanup <case-id> | cleanup --all');
 	console.error('      close recorded PRs (gh pr close --delete-branch), delete scratch clones, mark replay tickets canceled;');
 	console.error('      tickets and journals stay as evidence');
