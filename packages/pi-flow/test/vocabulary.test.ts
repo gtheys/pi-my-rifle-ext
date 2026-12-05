@@ -29,7 +29,7 @@ test('FLOW_STATES is the v2 state enum (6 values)', () => {
   )
 })
 
-test('FLOW_REASONS is the v2 reason enum (15 values)', () => {
+test('FLOW_REASONS is the v2 reason enum (16 values)', () => {
   assert.deepEqual(
     [...FLOW_REASONS],
     [
@@ -57,6 +57,11 @@ test('FLOW_REASONS is the v2 reason enum (15 values)', () => {
       // PR-effect leg; the ancestry leg is superseded) — fail-closed halt,
       // machine wait.
       'closeout_check_failed',
+      // PMR-CPZK: the work-mode autonomous run parked on a human business
+      // decision — flow_decision_pause journals it, the loop settle converts
+      // it to the paused snapshot. HUMAN wait (the operator resolves the
+      // decision and reruns /flow <ref>).
+      'autonomous_decision_pending',
       // PMR-V31Z 2.2: the PMR-5THZ/PMR-HG75 landing reasons
       // (landing_check_failed, landing_continuation_exhausted) were deleted
       // with the landing gate they served — personal mode delivers via PR,
@@ -77,13 +82,16 @@ test('WAIT_KIND covers every reason exactly once', () => {
   assert.deepEqual(keys, [...FLOW_REASONS].sort())
 })
 
-test('reasonWaitKind: the five human reasons are human, the rest machine', () => {
+test('reasonWaitKind: the six human reasons are human, the rest machine', () => {
   const human: FlowReason[] = [
     'spec_approval_pending',
     'code_review_pending',
     'escalation',
     'subagent_ask_pending',
     'human_ask_pending',
+    // PMR-CPZK: the autonomous decision pause is board/desktop eligible —
+    // the whole point of the pause is to surface on Waiting-on-me.
+    'autonomous_decision_pending',
   ]
   for (const reason of human) {
     assert.equal(reasonWaitKind(reason), 'human', reason)
@@ -152,6 +160,16 @@ test('expectedAction: waiting_human + human_ask_pending tells the human to answe
   assert.ok(!action.includes('{ref}'), action)
 })
 
+// PMR-CPZK — the autonomous decision pause is a LOOP-owned pause like
+// spec_approval_pending, so its action carries a {ref} placeholder: the
+// recovery is rerunning /flow <ref> after resolving the decision off-run.
+test('expectedAction: waiting_human + autonomous_decision_pending points at the rerun', () => {
+  assert.equal(
+    expectedAction('waiting_human', 'autonomous_decision_pending', 'PMR-X'),
+    'resolve the decision, then rerun /flow PMR-X',
+  )
+})
+
 test('expectedAction: machine reasons, no reason, and non-human states all have no action', () => {
   assert.equal(
     expectedAction('waiting_human', 'subagent_in_flight', 'PMR-X'),
@@ -175,7 +193,7 @@ test('EXPECTED_ACTION only maps reasons the wait-kind derivation calls human', (
     assert.ok(FLOW_REASONS.includes(reason), `unknown reason ${reason}`)
     assert.equal(reasonWaitKind(reason), 'human', reason)
   }
-  assert.equal(Object.keys(EXPECTED_ACTION).length, 5)
+  assert.equal(Object.keys(EXPECTED_ACTION).length, 6)
 })
 
 // --- self-closing human waits (PMR-422Q, PMR-0NRH review blocker 2) ---
@@ -200,7 +218,7 @@ test('every self-closing human wait is a WAIT_KIND human reason', () => {
   }
 })
 
-test('reasonOwnsExternalClose: escalation, spec_approval_pending and subagent_ask_pending are NOT self-closing', () => {
+test('reasonOwnsExternalClose: escalation, spec_approval_pending, subagent_ask_pending and autonomous_decision_pending are NOT self-closing', () => {
   // escalation: run_attempt journals the wait but never the running return —
   // arming the hold on it latches the guard for the rest of the process.
   assert.equal(reasonOwnsExternalClose('escalation'), false)
@@ -210,6 +228,11 @@ test('reasonOwnsExternalClose: escalation, spec_approval_pending and subagent_as
   // subagent_ask_pending: emitted by the loop's own settle branch, no
   // external close exists to release a hold.
   assert.equal(reasonOwnsExternalClose('subagent_ask_pending'), false)
+  // PMR-CPZK: autonomous_decision_pending is the second LOOP-owned pause —
+  // its close is the loop's own next snapshot (the settle converts the wait
+  // to paused within one turn), so arming a hold here deadlocks per the
+  // PMR-422Q latch rule.
+  assert.equal(reasonOwnsExternalClose('autonomous_decision_pending'), false)
 })
 
 test('reasonOwnsExternalClose: every machine reason and the empty reason are never self-closing', () => {
