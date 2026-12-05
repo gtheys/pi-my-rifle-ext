@@ -10,20 +10,27 @@
 // repo-identity guard: a daemon spawned from another repo, and a pidfile whose
 // repo identity is unverifiable, are both SILENT (cross-repo false positives
 // were the rev-1 blocker — the daemon is one global process serving every repo).
+// AIDEV-NOTE: PMR-5563 — the old warn-only session helper was subsumed by the
+// handleDaemonStaleness orchestrator (verdict → idle? → restart or warn); the
+// old warn pins migrated below with stubbed isIdle/restart seams. The warning
+// TEXT pins above (message:*) stay byte-identical: that text is now the busy /
+// restart-failure manual guidance and the /flow-reconcile-push advisory source.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { ProbeResult } from '../server/lifecycle.ts'
+import type { ProbeResult, RestartDaemonResult } from '../server/lifecycle.ts'
 import {
   checkDaemonStaleness,
   type DaemonStaleness,
+  daemonRestartedMessage,
   daemonStalenessMessage,
+  type HandleStalenessDeps,
+  handleDaemonStaleness,
   type MainCheckout,
   resolveHeadSha,
   resolveMainCheckout,
   type StalenessDeps,
   type StalenessExec,
   sessionStalenessDeps,
-  warnDaemonStaleness,
 } from '../server/staleness.ts'
 
 const PID = 4242
@@ -540,42 +547,141 @@ test('sessionDeps: probe reads the pidfile under the given agent dir (missing �
 })
 
 // ---------------------------------------------------------------------------
-// warnDaemonStaleness — probe + notify
+// handleDaemonStaleness — PMR-5563 orchestrator (verdict → idle? → restart or
+// warn), with stubbed isIdle/restart closures. This IS the injectable seam
+// doing its job: no pin here sends a real signal.
 // ---------------------------------------------------------------------------
 
-test('warn: stale verdict notifies once with the pi-flow prefix at warning level', async () => {
-  const { deps } = fakeDeps()
-  const notes: Array<{ message: string; level: string }> = []
-  await warnDaemonStaleness(deps, (message, level) => {
-    notes.push({ message, level })
-  })
-  assert.equal(notes.length, 1)
-  assert.equal(notes[0]?.level, 'warning')
-  assert.equal(
-    notes[0]?.message,
-    'pi-flow: daemon is running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. Restart: kill 4242 — the daemon is re-ensured at the next /flow start.',
-  )
-})
+interface HandleFixture {
+  handleDeps: HandleStalenessDeps
+  seamCalls: string[]
+}
 
-test('warn: no-gitsha verdict notifies with the restart-recommended text', async () => {
-  const { deps } = fakeDeps({ probe: { alive: true, pid: PID } })
-  const notes: Array<{ message: string; level: string }> = []
-  await warnDaemonStaleness(deps, (message, level) => {
-    notes.push({ message, level })
-  })
-  assert.deepEqual(notes, [
-    {
-      level: 'warning',
-      message:
-        'pi-flow: daemon predates staleness tracking (pidfile has no git SHA) — restart recommended: kill 4242 — the daemon is re-ensured at the next /flow start.',
+/** Orchestrator deps over fakeDeps with stubbed seams. `idle` false = busy;
+ *  'throw' = the seam explodes. `restart` 'fail' = survived SIGTERM; 'throw'
+ *  = the seam explodes; default = restart succeeds with new pid 5001. */
+function handleFixture(
+  input: Parameters<typeof fakeDeps>[0] = {},
+  seams: {
+    idle?: boolean | 'throw'
+    restart?: 'ok' | 'fail' | 'throw'
+  } = {},
+): HandleFixture {
+  const { deps } = fakeDeps(input)
+  const seamCalls: string[] = []
+  const handleDeps: HandleStalenessDeps = {
+    ...deps,
+    isIdle: async () => {
+      seamCalls.push('isIdle')
+      if (seams.idle === 'throw') throw new Error('isIdle exploded')
+      if (seams.idle === undefined) return true
+      return seams.idle
     },
-  ])
+    restart: async (pid: number) => {
+      seamCalls.push(`restart:${pid}`)
+      if (seams.restart === 'throw') throw new Error('restart exploded')
+      if (seams.restart === 'fail') {
+        const failed: RestartDaemonResult = {
+          status: 'restart-failed',
+          reason: 'old daemon survived SIGTERM',
+        }
+        return failed
+      }
+      const ok: RestartDaemonResult = { status: 'restarted', pid: 5001 }
+      return ok
+    },
+  }
+  return { handleDeps, seamCalls }
+}
+
+const STALE_INFO_TEXT =
+  'pi-flow: daemon was running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. No active flow runs — restarted automatically (pid 5001).'
+const NOGITSHA_INFO_TEXT =
+  'pi-flow: daemon predates staleness tracking (pidfile has no git SHA) — no active flow runs — restarted automatically (pid 5001).'
+const STALE_WARN_TEXT =
+  'pi-flow: daemon is running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. Restart: kill 4242 — the daemon is re-ensured at the next /flow start.'
+const NOGITSHA_WARN_TEXT =
+  'pi-flow: daemon predates staleness tracking (pidfile has no git SHA) — restart recommended: kill 4242 — the daemon is re-ensured at the next /flow start.'
+
+test('orchestrator: stale + idle + restart ok → exactly one INFO note, restart got the verdict pid', async () => {
+  const { handleDeps, seamCalls } = handleFixture()
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(handleDeps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(notes, [{ level: 'info', message: STALE_INFO_TEXT }])
+  assert.deepEqual(seamCalls, ['isIdle', 'restart:4242'])
 })
 
-test('warn: fresh and unchecked verdicts notify nothing', async () => {
+test("orchestrator: stale + busy → today's warning text, restart never called", async () => {
+  const { handleDeps, seamCalls } = handleFixture({}, { idle: false })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(handleDeps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(notes, [{ level: 'warning', message: STALE_WARN_TEXT }])
+  assert.deepEqual(seamCalls, ['isIdle'])
+})
+
+test("orchestrator: no-gitsha + busy → today's restart-recommended warning, restart never called", async () => {
+  const { handleDeps, seamCalls } = handleFixture(
+    { probe: { alive: true, pid: PID } },
+    { idle: false },
+  )
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(handleDeps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(notes, [{ level: 'warning', message: NOGITSHA_WARN_TEXT }])
+  assert.deepEqual(seamCalls, ['isIdle'])
+})
+
+test('orchestrator: no-gitsha + idle → restart called with the verdict pid, info note', async () => {
+  const { handleDeps, seamCalls } = handleFixture({
+    probe: { alive: true, pid: PID },
+  })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(handleDeps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(notes, [{ level: 'info', message: NOGITSHA_INFO_TEXT }])
+  assert.deepEqual(seamCalls, ['isIdle', 'restart:4242'])
+})
+
+test("orchestrator: restart-failed falls back to today's warning text", async () => {
+  const { handleDeps, seamCalls } = handleFixture({}, { restart: 'fail' })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(handleDeps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(notes, [{ level: 'warning', message: STALE_WARN_TEXT }])
+  assert.deepEqual(seamCalls, ['isIdle', 'restart:4242'])
+})
+
+test("orchestrator: a throwing restart falls back to today's warning (never-throws posture)", async () => {
+  const { handleDeps, seamCalls } = handleFixture({}, { restart: 'throw' })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(handleDeps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(notes, [{ level: 'warning', message: STALE_WARN_TEXT }])
+  assert.deepEqual(seamCalls, ['isIdle', 'restart:4242'])
+})
+
+test('orchestrator: a throwing isIdle degrades to busy → warning, restart never called', async () => {
+  const { handleDeps, seamCalls } = handleFixture({}, { idle: 'throw' })
+  const notes: Array<{ message: string; level: string }> = []
+  await handleDaemonStaleness(handleDeps, (message, level) => {
+    notes.push({ message, level })
+  })
+  assert.deepEqual(notes, [{ level: 'warning', message: STALE_WARN_TEXT }])
+  assert.deepEqual(seamCalls, ['isIdle'])
+})
+
+test('orchestrator: fresh and unchecked verdicts stay silent — no isIdle, no restart, no notify', async () => {
   // Every silent shape from the decision matrix — none of them may produce a
-  // notification (ISC-5 fresh, dead daemon / no repo silent; rev 2 adds the
-  // cross-repo and unverifiable-identity cases).
+  // notification or touch either seam (ISC-6: unchecked incl. other-repo;
+  // fresh; dead daemon; no repo; rev-1 pidfile with no repo identity).
   const silent: Array<Parameters<typeof fakeDeps>[0]> = [
     {
       probe: {
@@ -591,7 +697,6 @@ test('warn: fresh and unchecked verdicts notify nothing', async () => {
     { probe: { alive: false, reason: 'dead-process', pid: PID } },
     { probe: { alive: false, reason: 'malformed-pidfile' } },
     { mainCheckout: null },
-    // Rev 2: a daemon from another repo must never warn, whatever its SHA.
     {
       probe: {
         alive: true,
@@ -600,28 +705,61 @@ test('warn: fresh and unchecked verdicts notify nothing', async () => {
         mainWorktree: OTHER_PATH,
       },
     },
-    // Rev 2: a rev-1 pidfile (SHA, no repo identity) must never warn either.
     { probe: { alive: true, pid: PID, gitSha: DAEMON_SHA } },
   ]
   for (const input of silent) {
-    const { deps } = fakeDeps(input)
+    const { handleDeps, seamCalls } = handleFixture(input)
     const notes: string[] = []
-    await warnDaemonStaleness(deps, (message) => {
+    await handleDaemonStaleness(handleDeps, (message) => {
       notes.push(message)
     })
     assert.deepEqual(notes, [])
+    assert.deepEqual(
+      seamCalls,
+      [],
+      'a silent verdict must never reach the busy gate or the restart seam',
+    )
   }
 })
 
-test('warn: a throwing exec (broken git) stays silent and does not reject', async () => {
+test('orchestrator: real sessionDeps with a throwing exec (broken git) stay silent and do not reject', async () => {
   const { exec } = fakeExec({ throws: 'ENOENT: git' })
   const deps = sessionStalenessDeps(
     exec,
     '/tmp/pi-flow-staleness-test-missing-agent-dir',
   )
+  const handleDeps: HandleStalenessDeps = {
+    ...deps,
+    isIdle: async () => true,
+    restart: async () => ({ status: 'restarted', pid: 5001 }),
+  }
   const notes: string[] = []
-  await warnDaemonStaleness(deps, (message) => {
+  await handleDaemonStaleness(handleDeps, (message) => {
     notes.push(message)
   })
   assert.deepEqual(notes, [])
+})
+
+test('restart note: stale text pinned verbatim, short SHAs only', () => {
+  const got = daemonRestartedMessage(
+    { kind: 'stale', pid: PID, daemonSha: DAEMON_SHA, mainHeadSha: HEAD_SHA },
+    5001,
+  )
+  assert.equal(
+    got,
+    'daemon was running stale code — started from aaaaaaa, the main checkout is at bbbbbbb. No active flow runs — restarted automatically (pid 5001).',
+  )
+  assert.ok(!got.includes(DAEMON_SHA))
+  assert.ok(!got.includes(HEAD_SHA))
+})
+
+test('restart note: no-gitsha text pinned verbatim', () => {
+  const got = daemonRestartedMessage(
+    { kind: 'unknown', pid: PID, reason: 'no-gitsha' },
+    5001,
+  )
+  assert.equal(
+    got,
+    'daemon predates staleness tracking (pidfile has no git SHA) — no active flow runs — restarted automatically (pid 5001).',
+  )
 })

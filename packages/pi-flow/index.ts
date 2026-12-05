@@ -141,6 +141,7 @@ import {
   planResumePickerOutcome,
   type ResumeSelection,
 } from './flow/resume-picker.ts'
+import { hasActiveFlowRun } from './flow/run-liveness.ts'
 import {
   type DashboardToggleOutcome,
   initFlowWidget,
@@ -199,13 +200,17 @@ import {
 import { resolveRunTitle } from './run-title.ts'
 import { type ResumeConsumerDeps, resumeParkedRun } from './server/consumer.ts'
 import { pendingDirPath } from './server/daemon.ts'
-import { ensureDaemon } from './server/lifecycle.ts'
+import {
+  ensureDaemon,
+  realPidAlive,
+  restartDaemon,
+} from './server/lifecycle.ts'
 import {
   checkDaemonStaleness,
+  handleDaemonStaleness,
   resolveHeadSha,
   resolveMainCheckout,
   sessionStalenessDeps,
-  warnDaemonStaleness,
 } from './server/staleness.ts'
 import {
   createDaemonAliveProbe,
@@ -1297,6 +1302,14 @@ export default function (
     // or an earlier build still warned "restart the daemon" every session in a
     // repo that never touches it. A config read failure keeps the enabled
     // default (same posture as the resume-consumer sync below).
+    // AIDEV-NOTE: PMR-5563 — the probe now RESTARTS an idle stale daemon
+    // (SIGTERM + bounded death-wait + ensureDaemon) and reports an info note
+    // instead of the warning; busy daemons (a live-owner running flow run
+    // anywhere on disk, or this session's own active loop) and failed
+    // restarts keep the manual-kill warning. The isIdle/restart seams are
+    // injected so the orchestrator stays unit-stubbable; restart resolves the
+    // spawn provenance (HEAD + main worktree) LAZILY — only when a restart
+    // actually fires — so the common fresh path pays zero extra git calls.
     void (async () => {
       let enabled = true
       try {
@@ -1308,13 +1321,31 @@ export default function (
       if (!enabled) {
         return
       }
-      await warnDaemonStaleness(
-        sessionStalenessDeps(
-          (command: string, args: string[], options?: { cwd?: string }) =>
-            pi.exec(command, args, options),
-          getAgentDir(),
-          ctx.cwd,
-        ),
+      const sessionExec = (
+        command: string,
+        args: string[],
+        options?: { cwd?: string },
+      ) => pi.exec(command, args, options)
+      await handleDaemonStaleness(
+        {
+          ...sessionStalenessDeps(sessionExec, getAgentDir(), ctx.cwd),
+          isIdle: async () => {
+            if (loop.isActive()) return false
+            return !(await hasActiveFlowRun(getAgentDir(), realPidAlive))
+          },
+          restart: async (pid: number) => {
+            const headSha = await resolveHeadSha(sessionExec, ctx.cwd)
+            const mainCheckout = await resolveMainCheckout(sessionExec, ctx.cwd)
+            let gitRoot: string | null = null
+            if (mainCheckout !== null) {
+              gitRoot = mainCheckout.path
+            }
+            return restartDaemon(getAgentDir(), pid, {
+              gitSha: headSha,
+              gitRoot,
+            })
+          },
+        },
         (message, level) => ctx.ui.notify(message, level),
       )
     })()
@@ -2524,9 +2555,27 @@ export default function (
         // their existing warnings above. Awaited (never-throws, bounded) so the
         // notification lands before the run continues; a stale pidfile only
         // warns, it never blocks the flow.
+        // AIDEV-NOTE: PMR-5563 — the already-running staleness check now
+        // RESTARTS an idle stale daemon (SIGTERM + re-ensure from THIS
+        // checkout; headSha/gitRoot are already resolved above and in scope)
+        // and reports an info note; busy daemons and failed restarts keep the
+        // manual-kill warning. `loop` is the extension-scoped FlowLoop: an
+        // about-to-start run in THIS session makes the daemon busy by
+        // definition, so isActive() short-circuits the disk scan.
         if (ensured.status === 'already-running') {
-          await warnDaemonStaleness(
-            sessionStalenessDeps(execStaleness, getAgentDir(), ctx.cwd),
+          await handleDaemonStaleness(
+            {
+              ...sessionStalenessDeps(execStaleness, getAgentDir(), ctx.cwd),
+              isIdle: async () => {
+                if (loop.isActive()) return false
+                return !(await hasActiveFlowRun(getAgentDir(), realPidAlive))
+              },
+              restart: (pid: number) =>
+                restartDaemon(getAgentDir(), pid, {
+                  gitSha: headSha,
+                  gitRoot,
+                }),
+            },
             (message, level) => ctx.ui.notify(message, level),
           )
         }

@@ -240,17 +240,26 @@ Since PMR-XTQQ, a small detached daemon (plain node, own event loop) makes
 session does not spawn it — only the pending-record consumer runs then; a
 dead daemon is respawned by the next `/flow`.
 
-**Stale-code warning**: since PMR-7B8M the daemon records the git SHA of the
+**Stale-code handling**: since PMR-7B8M the daemon records the git SHA of the
 checkout it was spawned from in `server.pid`. Sessions compare that SHA against
 the **main checkout's** HEAD — resolved from any worktree via `git worktree list
---porcelain` — and warn when the two differ (main moved on, or the daemon came
-from an unmerged branch) or when the pidfile carries no SHA at all (an older
-daemon): `kill <pid>`, the daemon is re-ensured at the next `/flow` start. A
-worktree's own commits never move main HEAD, so they never trigger this.
-The check is silent when the daemon was spawned from a different repository —
-the daemon is global and serves every repo's runs, so its recorded SHA says
-nothing about yours. Staleness only ever warns: a protocol-version mismatch
-remains the only condition that kills + respawns.
+--porcelain` — when the two differ (main moved on, or the daemon came from an
+unmerged branch) or the pidfile carries no SHA at all (an older daemon).
+Since PMR-5563 an **idle** stale daemon restarts itself: session start and
+`/flow` start SIGTERM it, re-ensure a fresh one from the current checkout, and
+report one info note (`… No active flow runs — restarted automatically (pid
+N).`) — no manual `kill <pid>` needed after a `git pull`. A **busy** daemon —
+any flow run on disk still in `running` state with a live owner pid (parked
+runs included), or an active run in your own session — and a **failed**
+restart (the old daemon survived the SIGTERM, or the fresh spawn timed out or
+died) keep the manual guidance: `kill <pid>`, the daemon is re-ensured at the
+next `/flow` start. A worktree's own commits never move main HEAD, so they
+never trigger this. The check is silent when the daemon was spawned from a
+different repository — the daemon is global and serves every repo's runs, so
+its recorded SHA says nothing about yours (and a cross-repo daemon is never
+restarted). A protocol-version mismatch remains the only kill + respawn
+trigger inside `ensureDaemon` itself; the staleness restart rides on top of
+it, never instead of it.
 
 What it does: the daemon is the ONLY projection writer while alive — journal
 writers route journal-only through `server/writer.ts` (per-write liveness
@@ -279,15 +288,18 @@ On-disk layout under `<agentDir>/pi-flow/`: `server.pid`, `server.log`,
 
 **Restarting the daemon (after pi-flow code changes)**: a running daemon keeps
 the code it loaded at startup — there is no hot-reload. The `/flow`-start probe
-only kills + respawns on a `SERVER_PROTOCOL_VERSION` mismatch, so ordinary
-changes to the daemon's closure (`server/`, `flow/liveness.ts`,
+kills + respawns on a `SERVER_PROTOCOL_VERSION` mismatch, and since PMR-5563
+session start / `/flow` start also auto-restart an **idle** stale daemon (one
+with no live-owner `running` run anywhere in the global runs dir) — so after a
+`git pull` the stale daemon typically replaces itself at the next session.
+Ordinary changes to the daemon's closure (`server/`, `flow/liveness.ts`,
 `flow/reconcile.ts`, the `flow/cost-rows*.ts` family (`cost-rows.ts` +
 `cost-rows-journal.ts`, `cost-rows-rows.ts`, `cost-rows-push.ts`),
-`run-state.ts`, `flow/push.ts`) need
-a manual restart to take effect (a stale daemon silently missed the whole
-PMR-8MQH liveness engine once — PMR-7B8M tracks a drift warning). Restarting
-mid-run is safe: the daemon only reads journals, writes projections, and
-pushes; while it is down, journal writers fall back to the in-session path.
+`run-state.ts`, `flow/push.ts`) still need a manual restart while the daemon is
+BUSY — a mid-run daemon is never restarted (a stale daemon silently missed the
+whole PMR-8MQH liveness engine once — PMR-7B8M tracks a drift warning).
+Restarting mid-run is safe: the daemon only reads journals, writes projections,
+and pushes; while it is down, journal writers fall back to the in-session path.
 
 1. Easiest — kill it and let the next `/flow` respawn it with fresh code:
 

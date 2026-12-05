@@ -9,8 +9,15 @@
 // the Nov 21 SHA, HEAD at a descendant Nov 24 SHA) the daemon SHA stays an
 // ancestor → "fresh" → silent. Equality against main HEAD catches exactly that.
 // A pidfile without gitSha (daemon predates PMR-7B8M) is unknown + WARN
-// "restart recommended". Staleness NEVER respawns — only the protocol-version
-// pin does (EXPECTED_SERVER_PROTOCOL_VERSION stays untouched).
+// "restart recommended". PMR-5563 supersedes the rev-1 "staleness NEVER
+// respawns" invariant: staleness now RESTARTS an idle daemon itself (SIGTERM +
+// bounded death-wait + ensureDaemon, via handleDaemonStaleness) and reports an
+// info note instead of the warning. Busy daemons (a live-owner running flow
+// run, or the local session's own active loop) and failed restarts keep the
+// manual-kill warning; unchecked verdicts (incl. another repo's daemon) stay
+// silent. The protocol-version pin (EXPECTED_SERVER_PROTOCOL_VERSION) is
+// untouched — it remains the ONLY kill+respawn trigger inside ensureDaemon
+// itself.
 //
 // AIDEV-NOTE: PMR-7B8M rev 2 — the daemon is ONE GLOBAL process (a single
 // ~/.pi/agent/pi-flow/server.pid serves every repo: the live runs dir holds
@@ -31,7 +38,11 @@
 // seam (pi.exec), so this module imports no child_process and the daemon never
 // loads it. Every seam is never-throws (null on failure), like
 // resolveSessionRepoRoot in herdr/sync.ts.
-import { type ProbeResult, probeDaemon } from './lifecycle.ts'
+import {
+  type ProbeResult,
+  probeDaemon,
+  type RestartDaemonResult,
+} from './lifecycle.ts'
 
 /** The MAIN worktree of a repo: its path plus the HEAD commit recorded there.
  *  Both halves come from one `git worktree list --porcelain` call, so the path
@@ -223,6 +234,86 @@ export async function resolveMainCheckout(
   }
 }
 
+/** PMR-5563 — deps for handleDaemonStaleness: the verdict deps plus the two
+ *  injected seams the restart decision needs. Both are injectable so unit
+ *  tests stub them (no unit test ever sends a real signal). */
+export interface HandleStalenessDeps extends StalenessDeps {
+  /** Busy gate — false means a live flow run needs the daemon: warn, never
+   *  restart. A throwing isIdle degrades to busy (never-throws posture). */
+  isIdle: () => Promise<boolean>
+  /** Injectable restart seam: SIGTERM + bounded death-wait + ensureDaemon
+   *  (real impl: restartDaemon in server/lifecycle.ts). A throwing restart
+   *  degrades to the warning fallback. */
+  restart: (pid: number) => Promise<RestartDaemonResult>
+}
+
+/** Info-note text for a successful auto-restart (no prefix — callers add
+ *  `pi-flow: `). The stale branch mirrors daemonStalenessMessage's stale text
+ *  with the manual-kill instruction replaced by the auto-restart report; the
+ *  no-gitsha branch mirrors its unknown text the same way. */
+export function daemonRestartedMessage(
+  st: DaemonStaleness,
+  newPid: number,
+): string {
+  if (st.kind === 'stale') {
+    return `daemon was running stale code — started from ${st.daemonSha.slice(0, 7)}, the main checkout is at ${st.mainHeadSha.slice(0, 7)}. No active flow runs — restarted automatically (pid ${newPid}).`
+  }
+  return `daemon predates staleness tracking (pidfile has no git SHA) — no active flow runs — restarted automatically (pid ${newPid}).`
+}
+
+/**
+ * PMR-5563 — the staleness verdict acted upon: probe → (silent for fresh +
+ * unchecked, exactly like the old warn path) → busy gate → restart or warn.
+ * Exactly ONE notification per invocation:
+ *   idle + restart succeeded        → info note (daemonRestartedMessage)
+ *   busy, restart failed, or either
+ *   seam threw                      → warning (daemonStalenessMessage text,
+ *                                     byte-identical to today's — it stays the
+ *                                     correct manual guidance and is also the
+ *                                     /flow-reconcile-push advisory source)
+ *   fresh / unchecked verdicts      → silent
+ * Never throws (a throwing isIdle/restart degrades to the warning), like the
+ * old warn-only helper this function subsumes and replaces.
+ */
+export async function handleDaemonStaleness(
+  deps: HandleStalenessDeps,
+  notify: (message: string, level: 'info' | 'warning') => void,
+): Promise<void> {
+  const staleness = await checkDaemonStaleness(deps)
+  const warnText = daemonStalenessMessage(staleness)
+  if (warnText === null) return // fresh + unchecked stay silent (unchanged order semantics)
+  // Only 'stale' and the actionable 'unknown/no-gitsha' verdicts produce text
+  // (see daemonStalenessMessage), and both carry the daemon pid the restart
+  // seam needs. The kind guard below makes that explicit for the compiler —
+  // a future verdict that texts but carries no pid would exit here instead of
+  // handing undefined to restart.
+  if (staleness.kind !== 'stale' && staleness.kind !== 'unknown') {
+    return
+  }
+  let idle = false
+  try {
+    idle = await deps.isIdle()
+  } catch {
+    idle = false // a throwing busy gate degrades to busy → warning
+  }
+  if (!idle) {
+    notify(`pi-flow: ${warnText}`, 'warning')
+    return
+  }
+  let result: RestartDaemonResult
+  try {
+    result = await deps.restart(staleness.pid)
+  } catch {
+    notify(`pi-flow: ${warnText}`, 'warning')
+    return
+  }
+  if (result.status === 'restarted') {
+    notify(`pi-flow: ${daemonRestartedMessage(staleness, result.pid)}`, 'info')
+    return
+  }
+  notify(`pi-flow: ${warnText}`, 'warning')
+}
+
 /** Session wiring: deps from a pi.exec-shaped seam. `cwd` is the SESSION cwd —
  *  AIDEV-NOTE: PMR-7B8M rev 2 (review P2) — callers must pass it explicitly;
  *  omitting it lets pi.exec fall back to pi's load-time cwd, which judges a
@@ -236,14 +327,4 @@ export function sessionStalenessDeps(
     probe: () => probeDaemon(agentDir),
     mainCheckout: () => resolveMainCheckout(exec, cwd),
   }
-}
-
-/** Probe + notify, never throws. Shared by session_start and /flow start. */
-export async function warnDaemonStaleness(
-  deps: StalenessDeps,
-  notify: (message: string, level: 'warning') => void,
-): Promise<void> {
-  const staleness = await checkDaemonStaleness(deps)
-  const message = daemonStalenessMessage(staleness)
-  if (message !== null) notify(`pi-flow: ${message}`, 'warning')
 }

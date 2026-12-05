@@ -38,6 +38,13 @@ const SPAWN_READY_BUDGET_MS = 2_000
 // typed status — never spawn a duplicate ourselves in that window.
 const SPAWN_IN_PROGRESS_MAX_AGE_MS = 5_000
 const SPAWN_IN_PROGRESS_WAIT_MS = 1_500
+/** PMR-5563 — bounded death-wait for restartDaemon: how long a
+ * SIGTERMed daemon gets to exit before the restart is declared failed and the
+ * caller falls back to the manual-kill warning. The daemon's shutdown() drains
+ * its queue, unlinks the pidfile, and exits 0, which is well inside this
+ * budget; surviving past it means something is wedged and a human must look.
+ * Exported only for the test pin that proves the wait is bounded. */
+export const RESTART_DEATH_WAIT_MS = 1_500
 
 export function pidFilePath(agentDir: string): string {
   return path.join(agentDir, 'pi-flow', PID_FILE_NAME)
@@ -102,7 +109,11 @@ export interface LifecycleIo {
   unlinkFile: (p: string) => Promise<void>
 }
 
-function realIsProcessAlive(pid: number): boolean {
+/** Real liveness probe: `process.kill(pid, 0)` in a try/catch. Exported as the
+ *  single liveness implementation so the flow-side idle check
+ *  (flow/run-liveness.ts, PMR-5563) judges owner pids exactly like the
+ *  lifecycle seams do. */
+export function realPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
@@ -119,7 +130,7 @@ const realIo: LifecycleIo = {
       return null
     }
   },
-  isProcessAlive: realIsProcessAlive,
+  isProcessAlive: realPidAlive,
   kill: (pid, signal) => {
     try {
       process.kill(pid, signal)
@@ -620,4 +631,64 @@ export async function ensureDaemon(
   } catch (err) {
     return { status: 'spawn-failed', reason: String(err) }
   }
+}
+
+/** PMR-5563 — result of an idle-stale-daemon restart: `restarted` carries the
+ *  live daemon pid (the freshly spawned one, or the winner of a concurrent
+ *  restart race — any live daemon from this checkout is fine);
+ *  `restart-failed` names why the caller must fall back to the manual-kill
+ *  warning. */
+export type RestartDaemonResult =
+  | { status: 'restarted'; pid: number }
+  | { status: 'restart-failed'; reason: string }
+
+// AIDEV-NOTE: PMR-5563 — verdict-level restart, deliberately NOT inside
+// ensureDaemon: ensureDaemon's already-running fast path returns before any
+// kill and cannot distinguish a SHA-stale daemon from a fresh one (and its
+// own respawn path only fires for DEAD/version-mismatched daemons). A stale
+// daemon is alive and protocol-current, so only an explicit restart at the
+// staleness-verdict level can replace it. Sequence: SIGTERM the old pid →
+// bounded wait for its death (RESTART_DEATH_WAIT_MS, injectable clock via
+// io.now/io.sleep so tests cost nothing) → the existing ensureDaemon, whose
+// spawn-claim protocol still guards concurrent-session races. The real
+// io.kill swallows ESRCH, so a daemon that died between the staleness verdict
+// and this call degrades to the plain ensureDaemon path. `already-running`
+// maps to `restarted` on purpose: it means a concurrent session won the race
+// and left a live daemon — good enough, nobody restarts twice. Never throws:
+// every failure degrades to `restart-failed` + the caller's warning fallback.
+export async function restartDaemon(
+  agentDir: string,
+  pid: number,
+  opts: EnsureDaemonOptions = {},
+  io: LifecycleIo = realIo,
+): Promise<RestartDaemonResult> {
+  io.kill(pid, 'SIGTERM')
+  const deadline = io.now() + RESTART_DEATH_WAIT_MS
+  let survived = true
+  if (!io.isProcessAlive(pid)) {
+    survived = false
+  }
+  while (survived && io.now() < deadline) {
+    await io.sleep(POLL_INTERVAL_MS)
+    if (!io.isProcessAlive(pid)) {
+      survived = false
+    }
+  }
+  if (survived) {
+    return { status: 'restart-failed', reason: 'old daemon survived SIGTERM' }
+  }
+  const ensured = await ensureDaemon(agentDir, io, opts)
+  if (ensured.status === 'spawned') {
+    return { status: 'restarted', pid: ensured.pid }
+  }
+  if (ensured.status === 'already-running') {
+    return { status: 'restarted', pid: ensured.pid }
+  }
+  if (ensured.status === 'spawn-timeout') {
+    return { status: 'restart-failed', reason: 'spawn timeout' }
+  }
+  if (ensured.status === 'spawn-failed') {
+    return { status: 'restart-failed', reason: ensured.reason }
+  }
+  return { status: 'restart-failed', reason: 'spawn in progress' }
 }
