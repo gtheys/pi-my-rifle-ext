@@ -199,6 +199,7 @@ import {
   type FlowRunEvent,
   featuresSnapshotForJournal,
   isAutonomousRunCurrent,
+  isAutonomyPauseCurrent,
   isYoloRun,
   isYoloRunCurrent,
   projectRunState,
@@ -1174,6 +1175,12 @@ export default function (
     prEffectFn: prLandingEffect,
     readPlanState: (ref) => readPlanState(ref),
     hasFreshBlockers: (ref, since) => readFreshBlockers(ref, since),
+    // AIDEV-NOTE: PMR-CPZK 3.4 — the settle's autonomy-pause branch reads
+    // the same journal the flow_decision_pause tool wrote (the tool's line
+    // is the early-visibility channel; the settle converts it into the
+    // paused snapshot within one turn). Journal-backed + fail-closed: a
+    // null journal read is false, never a pause.
+    hasAutonomyPause: (ref) => isAutonomyPauseCurrent(ref),
     // AIDEV-NOTE: PMR-XAS2 — the validate-settle eval gate reads the run
     // journal (latest fresh eval-record); a journal failure is null → the
     // gate proceeds (fail-open, D3).

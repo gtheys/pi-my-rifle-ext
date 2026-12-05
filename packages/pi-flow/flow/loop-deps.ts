@@ -65,6 +65,19 @@ export interface FlowLoopDeps {
    */
   hasFreshBlockers?(ref: string, sinceIso: string): Promise<boolean>
   /**
+   * AIDEV-NOTE: PMR-CPZK 3.4 — true when the ref's CURRENT run epoch ends in
+   * a journaled autonomy pause: the flow_decision_pause tool's
+   * state-change{waiting_human, autonomous_decision_pending} line is the
+   * LAST state-change after the latest run-start and the run is non-terminal
+   * (the journal-backed isAutonomyPauseCurrent in run-state.ts). The
+   * settle's label-missing path consults this BEFORE the plan spec-approval
+   * gate so a parked autonomous run converts the tool's early-visibility
+   * wait into the paused snapshot instead of halting label_miss. Optional +
+   * fail-closed: absent or false keeps the generic wait/halt behavior, so
+   * existing harnesses and non-autonomous runs never hit the branch.
+   */
+  hasAutonomyPause?(ref: string): Promise<boolean>
+  /**
    * AIDEV-NOTE: PMR-XAS2 — the validate-settle eval gate's journal read:
    * latest eval-record for the ref at/after sinceIso (the current validate
    * round). null = no fresh record / unreadable journal → the gate proceeds
