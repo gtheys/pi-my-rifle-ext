@@ -84,6 +84,11 @@ export interface PhasePromptInput {
   epicHasOpenChildren?: boolean
   /** True when the run started with /flow --yolo (gates skipped). */
   yolo?: boolean
+  /** AIDEV-NOTE: PMR-CPZK 1.4 — work-mode autonomy (the --autonomous flag
+   *  or the always-on modes.work.autonomous config): true composes the
+   *  autonomy prompt sections. The loop refuses a personal autonomous run
+   *  at start (subtask 1.5), so this bit is only ever true on work runs. */
+  autonomous?: boolean
   /** /brainstorm override: explicit kind + topic/symptom (flow defaults to feature+ref). */
   brainstorm?: BrainstormOverride
   /** Aven ticket lookup for ticket brainstorming (jira-ref epic, then jira-key

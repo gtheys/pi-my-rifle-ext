@@ -120,6 +120,10 @@ export interface JournalablePromptInput {
   gitRoot: string
   workRoots: readonly string[]
   yolo?: boolean
+  // AIDEV-NOTE: PMR-CPZK 1.4 — optional so pre-feature journals stay valid;
+  // same journaled-value-wins contract as the yolo bit (the resume seed
+  // merge pins the journaled bit while the run is non-terminal).
+  autonomous?: boolean
 }
 
 /**
@@ -144,14 +148,22 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
   // run is a FRESH start: the explicit flag/config applies and history never
   // silently vetoes it. The handler must therefore stamp parsed.yolo onto
   // promptInput BEFORE calling this, not after.
+  // AIDEV-NOTE: PMR-CPZK 1.4 — autonomy rides the SAME non-terminal pin (the
+  // exact yolo spread pattern): a flag-less resume of a live autonomous run
+  // stays autonomous, a later --autonomous cannot upgrade a live
+  // non-autonomous seed, and a terminal journal keeps the fresh flag/config
+  // value (the epoch rules re-arm on every run-start).
   const seedYolo = seed.input.yolo === true
+  const seedAutonomous = seed.input.autonomous === true
   return {
     ...promptInput,
     mode: seed.input.mode,
     gitRoot: seed.input.gitRoot,
     workRoots: seed.input.workRoots,
     // terminal journal (no resume block): keep the fresh flag/config value
-    ...(seed.resume !== undefined ? { yolo: seedYolo } : {}),
+    ...(seed.resume !== undefined
+      ? { yolo: seedYolo, autonomous: seedAutonomous }
+      : {}),
   }
 }
 
@@ -205,6 +217,12 @@ export function runInputRecord(
   // the pre-yolo shape (mergeSeedInput treats a missing field as non-yolo).
   if (promptInput.yolo === true) {
     record.yolo = true
+  }
+  // AIDEV-NOTE: PMR-CPZK 1.4 — journal the bit only when on, so
+  // non-autonomous records keep the pre-feature shape (mergeSeedInput
+  // treats a missing field as non-autonomous, mirroring the yolo read).
+  if (promptInput.autonomous === true) {
+    record.autonomous = true
   }
   return record
 }

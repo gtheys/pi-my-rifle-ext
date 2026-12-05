@@ -562,6 +562,151 @@ test('run-input yolo: terminal journal never overrides the fresh flag (review fi
   )
   assert.equal(haltedYolo.yolo, false)
 })
+
+// AIDEV-NOTE: PMR-CPZK 1.4 — the autonomy seed-merge twins mirror the yolo
+// pins above: the JOURNALED bit wins only while the run is non-terminal
+// (seed.resume present); a terminal journal is a fresh start and the fresh
+// flag/config applies (the epoch rules re-arm on every run-start).
+test('run-input autonomous: journaled autonomous seed wins over the fresh value while the run is live', () => {
+  const liveResume = {
+    blockerRetries: 0,
+    validateStartedAt: '2026-12-05T00:00:00Z',
+  }
+  // flag-less resume of a live autonomous run stays autonomous
+  const autonomousResume = mergeSeedInput(
+    {
+      mode: 'work',
+      gitRoot: '/fresh',
+      workRoots: ['/fresh'],
+      yolo: false,
+      autonomous: false,
+    },
+    {
+      resume: liveResume,
+      input: {
+        mode: 'work',
+        gitRoot: '/parked',
+        workRoots: ['/parked-w'],
+        autonomous: true,
+      },
+    },
+  )
+  assert.equal(autonomousResume.autonomous, true)
+  assert.deepEqual(runInputRecord(autonomousResume), {
+    mode: 'work',
+    gitRoot: '/parked',
+    workRoots: ['/parked-w'],
+    autonomous: true,
+  })
+
+  // --autonomous re-invocation of a live non-autonomous journaled run does
+  // NOT upgrade it
+  const nonAutonomousSeed = mergeSeedInput(
+    {
+      mode: 'work',
+      gitRoot: '/fresh',
+      workRoots: ['/fresh'],
+      autonomous: true,
+    },
+    {
+      resume: liveResume,
+      input: {
+        mode: 'work',
+        gitRoot: '/parked',
+        workRoots: ['/parked-w'],
+        autonomous: false,
+      },
+    },
+  )
+  assert.equal(nonAutonomousSeed.autonomous, false)
+
+  // old journal: seed.input without an autonomous field resolves to
+  // non-autonomous (pre-feature journals stay valid)
+  const legacySeed = mergeSeedInput(
+    {
+      mode: 'work',
+      gitRoot: '/fresh',
+      workRoots: ['/fresh'],
+      autonomous: true,
+    },
+    {
+      resume: liveResume,
+      input: { mode: 'work', gitRoot: '/parked', workRoots: ['/parked-w'] },
+    },
+  )
+  assert.equal(legacySeed.autonomous, false)
+})
+
+test('run-input autonomous: terminal journal never overrides the fresh flag/config', () => {
+  // halted/done run: seed.input WITHOUT a resume block = terminal. The
+  // explicit flag/config applies; history does not silently veto it.
+  const freshWinsOverStaleBit = mergeSeedInput(
+    {
+      mode: 'work',
+      gitRoot: '/fresh',
+      workRoots: ['/fresh'],
+      autonomous: false,
+    },
+    {
+      input: {
+        mode: 'work',
+        gitRoot: '/parked',
+        workRoots: ['/parked-w'],
+        autonomous: true,
+      },
+    },
+  )
+  assert.equal(freshWinsOverStaleBit.autonomous, false)
+
+  // terminal non-autonomous journal + --autonomous re-invocation starts
+  // autonomous
+  const freshFlagApplies = mergeSeedInput(
+    {
+      mode: 'work',
+      gitRoot: '/fresh',
+      workRoots: ['/fresh'],
+      autonomous: true,
+    },
+    {
+      input: {
+        mode: 'work',
+        gitRoot: '/parked',
+        workRoots: ['/parked-w'],
+        autonomous: false,
+      },
+    },
+  )
+  assert.equal(freshFlagApplies.autonomous, true)
+})
+
+test('run-input autonomous: journaled only when on (pre-feature record shape unchanged)', () => {
+  // on: the record carries the bit
+  const on = runInputRecord({
+    mode: 'work',
+    gitRoot: '/r',
+    workRoots: [],
+    autonomous: true,
+  })
+  assert.deepEqual(on, {
+    mode: 'work',
+    gitRoot: '/r',
+    workRoots: [],
+    autonomous: true,
+  })
+  // off: the key is OMITTED — the record stays byte-identical to the
+  // pre-CPZK shape (assert.deepEqual is strict, so an undefined-valued key
+  // would fail this pin).
+  const off = runInputRecord({
+    mode: 'work',
+    gitRoot: '/r',
+    workRoots: [],
+    autonomous: false,
+  })
+  assert.deepEqual(off, { mode: 'work', gitRoot: '/r', workRoots: [] })
+  // absent (pre-CPZK callers): same shape
+  const absent = runInputRecord({ mode: 'work', gitRoot: '/r', workRoots: [] })
+  assert.deepEqual(absent, { mode: 'work', gitRoot: '/r', workRoots: [] })
+})
 // --- /flow handler dispatch: answer path (PMR-R5VB subtask 1.4) ---
 
 const HANDLER_BIN = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-handler-bin-'))

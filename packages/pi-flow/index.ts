@@ -63,7 +63,12 @@ import {
   parseFlowAnswerArgs,
 } from './flow/answer.ts'
 import { wakeOnGateAnswer } from './flow/answer-wake.ts'
-import { FLOW_USAGE, type FlowArgs, parseFlowArgs } from './flow/args.ts'
+import {
+  FLOW_USAGE,
+  type FlowArgs,
+  parseFlowArgs,
+  resolveAutonomy,
+} from './flow/args.ts'
 import { createAskEmitter } from './flow/ask-emitter.ts'
 import { spawnJournalTarget } from './flow/attribution.ts'
 import {
@@ -2572,6 +2577,29 @@ export default function (
       syncLokiSettings(config)
       // PMR-ZV9Y 5.2: same re-sync for the desktop channel (+ the /flow cwd).
       syncNotifySettings(config, ctx.cwd)
+      // AIDEV-NOTE: PMR-CPZK 1.4 — autonomy resolution at the entry gate,
+      // BEFORE any journal write (the run-start journal sits far below): a
+      // refused --autonomous attempt notifies via the same channel as the
+      // jiraRefs/charset entry gates and returns with NOTHING journaled. It
+      // needs the live config for the configEnabled param, so it sits right
+      // after the yolo config read above (next in line behind the jiraRefs
+      // gate). The call is gated on the REQUEST (flag or config actually on):
+      // resolveAutonomy refuses personal mode outright, and a plain personal
+      // /flow (nothing requested) must fall through as a normal gated run.
+      // `configAutonomous`/`parsed.autonomous` are re-read in the hoisted
+      // block below — pure field reads, no drift.
+      const configAutonomous = config.modes?.work?.autonomous === true
+      if (parsed.autonomous || configAutonomous) {
+        const resolution = resolveAutonomy(
+          parsed.autonomous,
+          mode,
+          configAutonomous,
+        )
+        if (resolution.kind === 'refused') {
+          ctx.ui.notify(`/flow ${ref}: ${resolution.reason}`, 'warning')
+          return
+        }
+      }
       // AIDEV-NOTE: PMR-7B8M — resolve the checkout HEAD BEFORE ensureDaemon:
       // a fresh spawn records it in the pidfile (PI_FLOW_DAEMON_GIT_SHA env);
       // an already-running daemon is probed for staleness instead. 'spawned' is
@@ -2751,6 +2779,14 @@ export default function (
       // PMR-V31Z 2.1: this resolution still runs before the run-input journal
       // below; the landing reconciliation that motivated the original hoist
       // (PMR-5THZ) is deleted — personal feedback entry is label-ordered.
+      // AIDEV-NOTE: PMR-CPZK 1.4 — autonomy threads beside yolo on the same
+      // PMR-5THZ hoisted shape: the fresh flag||config value
+      // (resolveAutonomy already refused impossible combinations above) goes
+      // onto promptInput BEFORE mergeSeedInput, and mergeSeedInput pins the
+      // journaled bit while the run is non-terminal (flag-less resume of a
+      // live autonomous run stays autonomous; a later --autonomous cannot
+      // upgrade a live non-autonomous seed; terminal restarts apply the
+      // fresh values).
       let promptInput = {
         ...(await commandPhaseInput(pi, {
           mode,
@@ -2758,10 +2794,13 @@ export default function (
           cwd: ctx.cwd,
         })),
         yolo: parsed.yolo || config.yolo,
+        autonomous: parsed.autonomous || configAutonomous,
       }
       promptInput = mergeSeedInput(promptInput, seed)
       const yolo = promptInput.yolo === true
       promptInput = { ...promptInput, yolo }
+      const autonomous = promptInput.autonomous === true
+      promptInput = { ...promptInput, autonomous }
       // AIDEV-NOTE: work/personal separation — the run is TRACKED by its Jira
       // key in work mode (typed Jira ID, else the epic's jira-ref metadata),
       // by the aven ref in personal mode. `ref` (aven) still drives the
@@ -2885,6 +2924,9 @@ export default function (
         phase: next.phase,
         promptInput,
         yolo,
+        // AIDEV-NOTE: PMR-CPZK 1.4 — the MERGED (seed-effective) autonomy
+        // bit, beside yolo; the loop-side consumers land in subtask 1.5.
+        autonomous,
       }
       if (seed.resume !== undefined) {
         startInput.resume = seed.resume

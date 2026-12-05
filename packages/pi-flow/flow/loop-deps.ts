@@ -195,6 +195,11 @@ export interface FlowStartInput {
   promptInput: Omit<PhasePromptInput, 'labels'>
   /** /flow --yolo: propagate the mode onto the prompt input + env stamp. */
   yolo?: boolean
+  /** AIDEV-NOTE: PMR-CPZK 1.4 — work-mode autonomy riding beside yolo:
+   *  index.ts passes the MERGED (seed-effective) bit here. The loop-side
+   *  consumers (the personal-mode refusal at start and the PI_FLOW_AUTONOMOUS
+   *  env stamp) land with subtask 1.5; start() ignores it until then. */
+  autonomous?: boolean
   /**
    * AIDEV-NOTE: PMR-XTQQ phase 2 — resume seed from the journal tail
    * (flow/resume.ts). Restores blockerRetries and validateStartedAt exactly;
