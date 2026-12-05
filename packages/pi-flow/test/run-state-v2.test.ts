@@ -17,8 +17,10 @@ import { test } from 'node:test'
 import type { FlowReason, FlowState } from '../flow/vocabulary.ts'
 import {
   applyEvent,
+  autonomyPauseCurrentFromEvents,
   type FlowRunEvent,
   type FlowRunState,
+  isAutonomyPauseCurrent,
   isFlowRunState,
   isJournalOnlyEvent,
   projectRunState,
@@ -43,6 +45,30 @@ function stateChange(
 
 function stepEvent(kind: 'step-start' | 'step-stop', at = AT): FlowRunEvent {
   return { kind, at, ref: REF, phase: 'plan', step: 'plan.spec-approval' }
+}
+
+// PMR-CPZK 3.4 — loop-state records for the autonomy-pause scanner's
+// terminal/non-terminal legs (shape mirrors LoopStateRecord).
+function loopRecord(status: 'running' | 'paused' | 'halted' | 'done') {
+  return {
+    phase: 'plan' as const,
+    awaitingOutcome: false,
+    blockerRetries: 0,
+    validateStartedAt: AT,
+    status,
+  }
+}
+
+function pauseLoopEvent(): FlowRunEvent {
+  return { kind: 'loop-state', at: AT, ref: REF, loop: loopRecord('paused') }
+}
+
+function haltLoopEvent(): FlowRunEvent {
+  return { kind: 'loop-state', at: AT, ref: REF, loop: loopRecord('halted') }
+}
+
+function doneLoopEvent(): FlowRunEvent {
+  return { kind: 'loop-state', at: AT, ref: REF, loop: loopRecord('done') }
 }
 
 /** A fresh projection with a valid currentState for the guard tests. */
@@ -380,4 +406,122 @@ test('replaying a v2 journal through projectRunState is idempotent', () => {
   assert.deepEqual(once.currentState, twice.currentState)
   assert.ok(isFlowRunState(once))
   assert.ok(isFlowRunState(twice))
+})
+
+// ===========================================================================
+// PMR-CPZK 3.4 — autonomy-pause currency over the v2 state-change stream.
+// The flow_decision_pause tool journals the early-visibility line
+// state-change{waiting_human, autonomous_decision_pending}; the loop's
+// settle branch converts it into the paused snapshot. The scanner pins the
+// epoch contract: last state-change in the CURRENT epoch must be exactly
+// the pause pair, the run must be non-terminal, and every run-start resets.
+// ===========================================================================
+
+test('autonomyPauseCurrentFromEvents: the tool line after a run-start is a live pause', () => {
+  const events = [
+    startEvent(),
+    stateChange('running', ''),
+    stateChange('waiting_human', 'autonomous_decision_pending'),
+  ]
+  assert.equal(autonomyPauseCurrentFromEvents(events, REF), true)
+})
+
+test('autonomyPauseCurrentFromEvents: paused snapshot (loop-owned wait) is still a live pause', () => {
+  // The settle pause itself journals loop-state{paused} + the matching
+  // state-change; paused is non-terminal, so a /flow restart checker still
+  // sees the pause until the new run-start resets the epoch.
+  const events: FlowRunEvent[] = [
+    startEvent(),
+    stateChange('running', ''),
+    stateChange('waiting_human', 'autonomous_decision_pending'),
+    { kind: 'note', at: AT, ref: REF, text: 'flow paused at plan: ...' },
+    pauseLoopEvent(),
+    stateChange('waiting_human', 'autonomous_decision_pending'),
+  ]
+  assert.equal(autonomyPauseCurrentFromEvents(events, REF), true)
+})
+
+test('autonomyPauseCurrentFromEvents: no run-start means no pause (standalone fail-closed)', () => {
+  const events = [stateChange('waiting_human', 'autonomous_decision_pending')]
+  assert.equal(autonomyPauseCurrentFromEvents(events, REF), false)
+})
+
+test('autonomyPauseCurrentFromEvents: a later running echo supersedes the pause line', () => {
+  // Any later state-change (the loop's running snapshot, another wait
+  // flavor) wins — a stale pause line must never re-pause a working run.
+  const events = [
+    startEvent(),
+    stateChange('waiting_human', 'autonomous_decision_pending'),
+    stateChange('running', ''),
+  ]
+  assert.equal(autonomyPauseCurrentFromEvents(events, REF), false)
+})
+
+test('autonomyPauseCurrentFromEvents: a different wait flavor is not an autonomy pause', () => {
+  const events = [
+    startEvent(),
+    stateChange('waiting_human', 'spec_approval_pending'),
+  ]
+  assert.equal(autonomyPauseCurrentFromEvents(events, REF), false)
+})
+
+test('autonomyPauseCurrentFromEvents: halted/done runs fail closed (terminal)', () => {
+  const base = [
+    startEvent(),
+    stateChange('waiting_human', 'autonomous_decision_pending'),
+  ]
+  assert.equal(
+    autonomyPauseCurrentFromEvents([...base, haltLoopEvent()], REF),
+    false,
+  )
+  assert.equal(
+    autonomyPauseCurrentFromEvents([...base, doneLoopEvent()], REF),
+    false,
+  )
+})
+
+test('autonomyPauseCurrentFromEvents: a new run-start resets the pause', () => {
+  const events = [
+    startEvent(),
+    stateChange('waiting_human', 'autonomous_decision_pending'),
+    startEvent(),
+    stateChange('running', ''),
+  ]
+  assert.equal(autonomyPauseCurrentFromEvents(events, REF), false)
+})
+
+test('autonomyPauseCurrentFromEvents: other refs never count', () => {
+  const events: FlowRunEvent[] = [
+    startEvent(),
+    {
+      kind: 'state-change' as const,
+      at: AT,
+      ref: 'PMR-OTHER',
+      state: 'waiting_human',
+      reason: 'autonomous_decision_pending',
+    },
+  ]
+  assert.equal(autonomyPauseCurrentFromEvents(events, REF), false)
+})
+
+test('isAutonomyPauseCurrent: reads the seeded journal under the agent dir; absent journal fails closed', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-flow-v2-pause-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = dir
+  try {
+    await recordRunEvent(dir, startEvent())
+    await recordRunEvent(
+      dir,
+      stateChange('waiting_human', 'autonomous_decision_pending'),
+    )
+    assert.equal(await isAutonomyPauseCurrent(REF), true)
+    assert.equal(await isAutonomyPauseCurrent('PMR-ABSENT'), false)
+  } finally {
+    if (previousAgentDir === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR
+    } else {
+      process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

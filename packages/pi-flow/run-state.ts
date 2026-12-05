@@ -1885,6 +1885,76 @@ export async function isAutonomousRunCurrent(ref: string): Promise<boolean> {
 }
 
 /**
+ * AIDEV-NOTE: PMR-CPZK 3.4 — PURE epoch-aware autonomy-pause read over
+ * journal events, the state-change sibling of autonomousRunCurrentFromEvents
+ * above. The flow_decision_pause tool journals the early-visibility line
+ * state-change{waiting_human, autonomous_decision_pending} (the run-attempt
+ * escalation precedent); the loop's settle branch converts it into the
+ * paused snapshot. True only when ALL of these hold:
+ *   1. a run-start exists for the ref (no journal / no run-start → false —
+ *      a standalone tool write can never pause a phantom run);
+ *   2. the LAST state-change in the CURRENT epoch is exactly `waiting_human`
+ *      + `autonomous_decision_pending` — any later state-change (the loop's
+ *      running echo, another wait flavor, a superseded wait's close)
+ *      supersedes the line, so a stale pause can never re-pause a working
+ *      run;
+ *   3. the latest loop snapshot in the CURRENT epoch is non-terminal
+ *      (running/paused/absent — halted/done fail closed: a terminal run has
+ *      nothing to pause).
+ * Every run-start resets both flags, so the scan is epoch-correct by
+ * construction. Fail-closed everywhere: false on any doubt.
+ */
+export function autonomyPauseCurrentFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): boolean {
+  let runStartAt: string | null = null
+  let pauseCurrent = false
+  let terminal = false
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      runStartAt = event.at
+      pauseCurrent = false
+      terminal = false
+      continue
+    }
+    if (runStartAt === null) continue
+    if (event.kind === 'state-change') {
+      if (
+        event.state === 'waiting_human' &&
+        event.reason === 'autonomous_decision_pending'
+      ) {
+        pauseCurrent = true
+      } else {
+        pauseCurrent = false
+      }
+      continue
+    }
+    if (event.kind === 'loop-state') {
+      if (event.loop.status === 'halted' || event.loop.status === 'done') {
+        terminal = true
+      }
+    }
+  }
+  if (runStartAt === null) return false
+  if (terminal) return false
+  return pauseCurrent
+}
+
+/**
+ * AIDEV-NOTE: PMR-CPZK 3.4 — journal-backed autonomy-pause read (see
+ * autonomyPauseCurrentFromEvents for the contract). JOURNAL-based like
+ * isAutonomousRunCurrent, so the loop dep reads the same lines the tool
+ * wrote; a null journal (absent/unreadable) is false — fail-closed.
+ */
+export async function isAutonomyPauseCurrent(ref: string): Promise<boolean> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return false
+  return autonomyPauseCurrentFromEvents(events, ref)
+}
+
+/**
  * AIDEV-NOTE: PMR-N0D5 — PURE oneshot provenance over journal events:
  * the LAST run-start event's `oneshot` snapshot (the ticket's label state
  * AT start time). Returns null when the journal has NO run-start for the

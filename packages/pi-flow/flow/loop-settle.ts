@@ -223,6 +223,42 @@ export class FlowSettleEngine {
         })
         return
       }
+      // AIDEV-NOTE: PMR-CPZK 3.4 — the autonomy-pause branch (ALL phases,
+      // placed BEFORE the plan spec-approval gate so a parked autonomous run
+      // converts even when plan-state happens to be 'review'): a settled
+      // turn whose agent called flow_decision_pause (the tool journaled
+      // state-change{waiting_human, autonomous_decision_pending} and ended
+      // its turn) is the expected human-decision gate, not a label miss.
+      // The dep reads the JOURNAL (isAutonomyPauseCurrent, fail-closed): the
+      // tool's line is the early-visibility channel (the run-attempt
+      // escalation precedent) and THIS settle converts it into the paused
+      // snapshot within one turn — so no noteExternalV2State wiring for the
+      // tool's write, and NO step boundary (v1 owns no step here; unlike
+      // spec_approval_pending there is no plan.spec-approval pairing to
+      // keep open). Teardown mirrors the spec-approval pause block below
+      // minus the step events: note event → info notify → paused snapshot
+      // (waiting_human + autonomous_decision_pending, so the run surfaces
+      // on the Waiting-on-me board) → run state cleared → flow env cleared
+      // → onRunEnd. Recovery is a fresh /flow <ref>: the new run-start
+      // resets the pause scan and re-seeds the autonomous bit.
+      if (this.deps.hasAutonomyPause !== undefined) {
+        const autonomyPaused = await this.deps.hasAutonomyPause(
+          this.runState.ref,
+        )
+        if (autonomyPaused) {
+          const ref = this.runState.ref
+          const text = `flow paused at ${phase}: autonomous run needs a human business decision — see the autonomy-pause note on ${ref}; resolve it, then rerun /flow ${ref}`
+          this.deps.journal({ kind: 'note', at: now(), ref, text })
+          this.deps.notify(`/flow ${ref}: ${text}`, 'info')
+          this.snapshot('paused', 'autonomous_decision_pending')
+          this.runState = null
+          clearFlowEnv(this.env)
+          this.deps.onFlowEnvChange?.()
+          this.deps.setActiveRef?.(null)
+          this.deps.onRunEnd?.(ref)
+          return
+        }
+      }
       // AIDEV-NOTE: PMR-W60H — a plan settle without "planned" while the
       // spec is at plan-state=review is the expected approval gate, not a
       // failure: pause with clear wording (info, no "halted" note) so the

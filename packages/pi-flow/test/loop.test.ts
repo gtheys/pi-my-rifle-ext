@@ -470,6 +470,108 @@ test('plan settles without "planned" while plan-state=review: awaiting-approval 
   }
 })
 
+// AIDEV-NOTE: PMR-CPZK 3.4 — the autonomy-pause twin of the plan-pause test
+// above: a settled autonomous turn that called flow_decision_pause (dep
+// true) is the expected human-decision gate, not a label miss. The branch
+// sits BEFORE the spec-approval gate in the same label-missing path; the
+// teardown mirrors that pause minus the plan.spec-approval step (v1 owns no
+// step boundary here): note event → info notify → paused snapshot → run
+// state cleared → flow env cleared → onRunEnd.
+test('autonomy pause: settled without label with the dep true pauses the run (paused snapshot, cleared run, info notify)', async () => {
+  const h = makeHarness([])
+  h.deps.hasAutonomyPause = async () => true
+  const endOrder: string[] = []
+  h.deps.onRunEnd = (ref) => {
+    endOrder.push(`onRunEnd:${ref}`)
+  }
+  let flowDoneCalled = false
+  h.deps.onFlowDone = async () => {
+    flowDoneCalled = true
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startAutonomousInput())
+  await loop.onSettled()
+  assert.equal(h.sent.length, 1) // no implement prompt
+  assert.equal(loop.isActive(), false) // run state cleared
+  // ISC-9: the pause journals a note event AND the paused loop-state
+  // snapshot (last event; awaitingOutcome=false so the pending protocol
+  // never parks on it).
+  const noteEvent = h.events.find((e) => e.kind === 'note')
+  assert.ok(noteEvent, 'the autonomy pause must journal a note event')
+  if (noteEvent?.kind === 'note') {
+    assert.match(
+      noteEvent.text,
+      /flow paused at plan: autonomous run needs a human business decision/,
+    )
+    assert.match(noteEvent.text, /autonomy-pause note on TP-1/)
+    assert.match(noteEvent.text, /resolve it, then rerun \/flow TP-1/)
+  }
+  const paused = h.events.at(-1)
+  assert.equal(paused?.kind, 'loop-state')
+  if (paused?.kind === 'loop-state') {
+    assert.equal(paused.loop.status, 'paused')
+    assert.equal(paused.loop.awaitingOutcome, false)
+  }
+  const last = h.notifications.at(-1)
+  assert.equal(last?.level, 'info')
+  assert.match(
+    last?.message ?? '',
+    /flow paused at plan: autonomous run needs a human business decision/,
+  )
+  assert.match(last?.message ?? '', /rerun \/flow TP-1/)
+  // Teardown shape: onRunEnd fired (like the spec-approval pause), and
+  // onFlowDone is never called on a pause.
+  assert.deepEqual(endOrder, ['onRunEnd:TP-1'])
+  assert.equal(flowDoneCalled, false)
+})
+
+// AIDEV-NOTE: PMR-CPZK 3.4 — the branch is ALL-phases: the generic
+// label-missing path serves plan/implement/feedback (validate reaches it
+// too when the hoisted guards decline), so an implement settle with the
+// pause must pause, never halt label_miss.
+test('autonomy pause fires at every phase: implement settle without the label pauses too', async () => {
+  // The implement ENTRY gate needs "planned" present at start; the settled
+  // turn then ends without the "active" completion label.
+  const h = makeHarness(['planned'])
+  h.deps.hasAutonomyPause = async () => true
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startAutonomousInput(), phase: 'implement' })
+  assert.equal(h.sent.length, 1)
+  h.labels = []
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  const noteEvent = h.events.find((e) => e.kind === 'note')
+  assert.ok(noteEvent, 'implement autonomy pause journals a note event')
+  if (noteEvent?.kind === 'note') {
+    assert.match(
+      noteEvent.text,
+      /flow paused at implement: autonomous run needs a human business decision/,
+    )
+  }
+  const paused = h.events.at(-1)
+  if (paused?.kind === 'loop-state') {
+    assert.equal(paused.loop.status, 'paused')
+  }
+})
+
+// AIDEV-NOTE: PMR-CPZK 3.4 — non-autonomous runs never hit the branch: dep
+// false (the scanner answered "no live pause line") keeps the generic
+// label_miss halt byte-identical.
+test('autonomy pause with the dep false: generic label_miss halt unchanged', async () => {
+  const h = makeHarness([])
+  h.deps.hasAutonomyPause = async () => false
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startAutonomousInput())
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.match(
+    h.notes[0].text,
+    /flow halted at plan: phase completed without landing the "planned" label/,
+  )
+  const last = h.events.at(-1)
+  if (last?.kind === 'loop-state') assert.equal(last.loop.status, 'halted')
+})
+
 test('done: journals a terminal loop-state snapshot', async () => {
   const h = makeHarness(['planned', 'active', 'review-passed', 'done'])
   const loop = createFlowLoop(h.deps)
@@ -592,6 +694,54 @@ test('resume after approval: /flow re-enters plan, refreshed prompt run lands th
       'loop-state',
     ],
   )
+})
+
+// AIDEV-NOTE: PMR-CPZK 3.4 — the autonomy twin of the resume-after-approval
+// test above: after the decision is resolved on the ticket, /flow <ref>
+// restarts with a fresh run-start (the journal epoch resets, so the pause
+// scanner answers false again — mirrored by flipping the dep), re-enters
+// the phase, re-sends the prompt, and the landed label completes the phase.
+test('resume after an autonomy pause: /flow re-enters the phase and re-sends the prompt', async () => {
+  const h = makeHarness([])
+  let autonomyPause = true
+  h.deps.hasAutonomyPause = async () => autonomyPause
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startAutonomousInput())
+  await loop.onSettled()
+  assert.equal(loop.isActive(), false)
+  assert.equal(h.sent.length, 1)
+  // The human resolved the decision and reran /flow TP-1: fresh epoch, the
+  // pause line is stale, the (re-seeded) autonomous run re-enters plan.
+  autonomyPause = false
+  await loop.start(startAutonomousInput())
+  assert.equal(loop.isActive(), true)
+  assert.equal(h.sent.length, 2)
+  assert.match(h.sent.at(-1) ?? '', /plan\.md|Plan phase/)
+  h.labels = ['planned'] // refreshed plan prompt run lands "planned"
+  await loop.onSettled()
+  assert.equal(h.sent.length, 3)
+  assert.match(h.sent.at(-1) ?? '', /Implement phase/)
+  assert.equal(loop.isActive(), true)
+})
+
+// AIDEV-NOTE: PMR-CPZK 3.4 (ISC-7) — no-orphan pin: an autonomous plan
+// settle WITH the "planned" label advances on the label alone and journals
+// NO plan.spec-approval step-start. The spec-approval pause is the only
+// legitimate step-start source and it requires the label to be MISSING, so
+// the happy path must never mint the step boundary — an orphan start would
+// stretch pi_flow_step_seconds across an approval wait that never happened.
+test('autonomous plan settle with the planned label: no plan.spec-approval step-start (ISC-7)', async () => {
+  const h = makeHarness(['planned'])
+  const v2: FlowRunEvent[] = []
+  h.deps.journalV2 = (event) => {
+    v2.push(event)
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start(startAutonomousInput())
+  await loop.onSettled()
+  assert.match(h.sent.at(-1) ?? '', /Implement phase/)
+  const stepStarts = v2.filter((e) => e.kind === 'step-start')
+  assert.deepEqual(stepStarts, [])
 })
 
 test('settled with aven failure: halts fail-closed', async () => {
