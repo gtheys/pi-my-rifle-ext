@@ -21,6 +21,13 @@
 // `running` close" property that lets flow/v2-emission.ts hold the board for a live
 // ask without latching on a wait nobody ever closes.
 //
+// Vocabulary history (PMR-CPZK): `autonomous_decision_pending` was added as
+// the HUMAN wait for a work-mode autonomous run parked on a business
+// decision — the flow_decision_pause tool journals it for early visibility
+// and the loop's settle branch converts it to the paused snapshot. It is a
+// LOOP-owned pause like spec_approval_pending, so it stays OUT of
+// SELF_CLOSING_HUMAN_WAITS (see the membership list on that table).
+//
 // v2 state is DERIVED, never a rename: LoopRunStatus ('running' | 'paused' |
 // 'halted' | 'done') stays as-is because resume (flow/resume.ts), the
 // phase-3 pending protocol and old journals depend on it (ISC-A-2).
@@ -63,7 +70,11 @@ export type FlowState =
  * superseded); `eval_budget_exhausted` was added by PMR-XAS2 (the
  * rubric-graded flow_eval gate exhausted its round budget during validate,
  * so the settle halts fail-closed instead of advancing past an unscored
- * gate).
+ * gate); `autonomous_decision_pending` was added by PMR-CPZK (a work-mode
+ * autonomous run parked on a human business decision — the
+ * flow_decision_pause tool journals the waiting_human line and the loop's
+ * settle branch snapshots the paused run; the operator resolves the
+ * decision on the ticket and reruns /flow <ref>).
  */
 export type FlowReason =
   | 'spec_approval_pending'
@@ -81,6 +92,7 @@ export type FlowReason =
   | 'prompt_send_failed'
   | 'aven_read_failed'
   | 'closeout_check_failed'
+  | 'autonomous_decision_pending'
 
 /** Who can unblock a wait: the operator (human) or the machine itself. */
 export type WaitKind = 'human' | 'machine'
@@ -112,6 +124,9 @@ export const FLOW_REASONS: readonly FlowReason[] = [
   'prompt_send_failed',
   'aven_read_failed',
   'closeout_check_failed',
+  // PMR-CPZK: the work-mode autonomous run parked on a human business
+  // decision — see the union's doc comment for the emission/teardown shape.
+  'autonomous_decision_pending',
 ]
 
 /**
@@ -167,6 +182,13 @@ export const WAIT_KIND: Readonly<Record<FlowReason, WaitKind>> = {
   // and rerunning /flow <ref> — the label-ordered mapping re-derives the
   // phase from the labels.
   closeout_check_failed: 'machine',
+  // AIDEV-NOTE: PMR-CPZK — human wait: a work-mode autonomous run parked on
+  // a business decision the machine must not answer itself. The blocker is
+  // the OPERATOR resolving the decision (the autonomy-pause note on the
+  // ticket names it) and rerunning /flow <ref>. Without the human kind both
+  // the Waiting-on-me board and the desktop notification would miss the
+  // pause — the entire point of the flow_decision_pause tool.
+  autonomous_decision_pending: 'human',
 }
 
 /**
@@ -193,6 +215,11 @@ export const EXPECTED_ACTION: Readonly<Partial<Record<FlowReason, string>>> = {
   escalation: 'intervene: /flow {ref} (or fix forward)',
   subagent_ask_pending: 'answer the subagent (its pane or answer_subagent)',
   human_ask_pending: 'answer the agent (the ask in this session)',
+  // AIDEV-NOTE: PMR-CPZK — the decision IS resolved off-run (the
+  // autonomy-pause note on the ticket), so unlike the ask-owned waits this
+  // action deliberately carries the {ref} placeholder: the recovery is
+  // rerunning /flow <ref>, the same shape as spec_approval_pending.
+  autonomous_decision_pending: 'resolve the decision, then rerun /flow {ref}',
 }
 
 /** Rendered when nothing unblocks the run (no human action registered). */
@@ -225,6 +252,11 @@ export const NO_EXPECTED_ACTION = '—'
  *  * `spec_approval_pending` — OUT. A loop-owned pause (`snapshot('paused', ...)`)
  *    whose close is the loop's own next snapshot; holding the loop against its
  *    own pause would deadlock the run.
+ *  * `autonomous_decision_pending` (PMR-CPZK) — OUT for the same reason: the
+ *    second loop-owned pause. The flow_decision_pause tool journals the
+ *    waiting_human line for early visibility, but the close is the settle
+ *    branch's own `snapshot('paused', ...)` within the same turn; arming a
+ *    hold here would deadlock the run (the PMR-422Q latch rule).
  *  * `subagent_ask_pending` — OUT. Emitted by the loop's own settle branch; the
  *    child's answer is not an external state-change, so no external close ever
  *    arrives for it.
