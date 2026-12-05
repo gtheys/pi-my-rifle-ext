@@ -53,6 +53,20 @@
 // (PMR-FA3D), and the oneshot exemption keeps its live-label fallback for
 // truly standalone calls while a journaled run-start switches the exemption
 // to the run-start snapshot (mid-run label mutation cannot mint it).
+// AIDEV-NOTE: PMR-CPZK — FOURTH exemption leg beside the oneshot legs
+// (PMR-J6TW/PMR-M4D5) and the yolo bit (yolo plan 3.2), mirroring the plan
+// gate in tools/phase-complete.ts: a current autonomous run (the journaled
+// autonomy bit) may approve the spec without the human receipt WHEN an aven
+// audit note on the ticket pins the live plan revision
+// (`self-approved-at: <plan-revision>`, the sha256 of the plan file's
+// content — the same token readPlanRevision computes). The autonomy read
+// comes FIRST and gates the two revision reads, so non-autonomous refs keep
+// byte-identical gate behavior; any null read fails the leg closed and an
+// autonomous run then refuses with the self-approval recovery (BEFORE the
+// receipt read), /flow answer <ref> approve named as the human override.
+// The autonomous path NEVER mints a spec-answer receipt (no writeGateAnswer
+// anywhere) — it only skips the gate; the approval still flows through
+// specApprove and the PMR-CD46 recordSpecReceipt journal.
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -63,10 +77,12 @@ import {
   readAvenLabels,
   readGateAnswer,
   readPlanRevision,
+  readSelfApprovedRevision,
   specApprove,
 } from '../aven/client.ts'
 import {
   createReceiptJournal,
+  isAutonomousRunCurrent,
   isYoloRunCurrent,
   type ReceiptJournal,
   readOneshotSnapshot,
@@ -100,6 +116,25 @@ export function registerSpecApproveTool(
   // run-start, non-terminal loop, else no exemption — fail-closed). The
   // exemption is this parameter's ONLY consumer in this tool.
   isYoloRunFn: (ref: string) => Promise<boolean> = isYoloRunCurrent,
+  // AIDEV-NOTE: PMR-CPZK — the FOURTH spec-gate exemption leg's readers,
+  // injectable for tests with production defaults (mirrors the PMR-CPZK
+  // pair on registerPhaseCompleteTool). isAutonomousRunFn defaults to the
+  // epoch-aware journal read (isAutonomousRunCurrent: bit after the latest
+  // run-start, non-terminal loop, else not autonomous — journaled, so the
+  // agent cannot self-grant it, the same human-invocation provenance shape
+  // as the yolo CLI flag). selfApprovedFn defaults to the fail-closed
+  // audit-note read (readSelfApprovedRevision: the latest
+  // `self-approved-at: <plan-revision>` aven note's pin, null on any
+  // failure). The leg reads isAutonomousRunFn FIRST and only spends the two
+  // revision reads when the run is autonomous, so non-autonomous refs keep
+  // byte-identical gate behavior; params.workspace threads through BOTH
+  // readers so the pin and the live revision always resolve the SAME
+  // ticket.
+  isAutonomousRunFn: (ref: string) => Promise<boolean> = isAutonomousRunCurrent,
+  selfApprovedFn: (
+    ref: string,
+    workspace?: string,
+  ) => Promise<string | null> = readSelfApprovedRevision,
 ): void {
   let effectiveReceipts = receipts
   if (writer !== undefined) {
@@ -113,7 +148,7 @@ export function registerSpecApproveTool(
     name: 'spec_approve',
     label: 'spec approve',
     description:
-      'Approve a spec under review: pins it to the plan label, sets plan-state=approved, moves it to todo. This is the ONLY way to approve a spec — never run `aven edit <ref> --metadata plan-state=approved` yourself. Tickets carrying the oneshot label OR runs journaled as yolo (--yolo) skip the receipt gate — the oneshot skip additionally requires the journaled plan feature set to have oneshotRouting on (PMR-M4D5). Refuses when the approval receipt predates the latest run start for the ref, or when the plan file changed after the recorded approval (stale answer) — in both cases the human must re-record /flow answer <ref> approve. After this returns ok, call the spec_publish tool with the same ref.',
+      'Approve a spec under review: pins it to the plan label, sets plan-state=approved, moves it to todo. This is the ONLY way to approve a spec — never run `aven edit <ref> --metadata plan-state=approved` yourself. Tickets carrying the oneshot label, runs journaled as yolo (--yolo), and current autonomous runs whose aven audit note pins the live plan revision (`self-approved-at: <plan-revision>`, PMR-CPZK) skip the receipt gate — the oneshot skip additionally requires the journaled plan feature set to have oneshotRouting on (PMR-M4D5); an autonomous run with a missing, stale, or unreadable pin refuses with the self-approval recovery instead. Refuses when the approval receipt predates the latest run start for the ref, or when the plan file changed after the recorded approval (stale answer) — in both cases the human must re-record /flow answer <ref> approve. After this returns ok, call the spec_publish tool with the same ref.',
     promptSnippet:
       'Approval transition for specs in plan-state=review — call instead of raw aven edits.',
     // AIDEV-NOTE: PMR-DMHH 4.2 — guideline 1 frames the recorded receipt
@@ -123,10 +158,12 @@ export function registerSpecApproveTool(
     // for a spoken "approve". A spoken word alone only means "go check" —
     // call the tool and let the fail-closed receipt gate (PMR-R5VB)
     // refuse when the receipt is absent. The oneshot (PMR-J6TW) and yolo
-    // (PMR-ZWX8) exemptions are unchanged.
+    // (PMR-ZWX8) exemptions are unchanged; PMR-CPZK adds the autonomous
+    // audit-note leg (guidelines 1-2 name the note format and the
+    // self-approval recovery).
     promptGuidelines: [
-      'Call spec_approve for the ref the human named once the approval receipt has been recorded — the human runs `/flow answer <ref> approve` (human-only), and that recorded receipt is the sole approval signal. After the receipt is recorded this session is woken automatically, so proceed without waiting for a spoken "approve". A spoken "approve <REF>" without a receipt only means "go check": call the tool anyway and let it refuse fail-closed when the receipt is absent, then tell the human to record the answer with `/flow answer <ref> approve`. Tickets carrying the `oneshot` label skip this receipt, and so do runs the human started with --yolo.',
-      'After spec_approve returns ok, call the spec_publish tool with that ref (never the /spec-publish slash command — agents cannot run slash commands). On a tool error, report the reason to the user — do not retry with raw aven commands. If spec_approve refuses with "no human approval receipt", tell the human to run `/flow answer <ref> approve`, then re-call spec_approve once the receipt exists.',
+      'Call spec_approve for the ref the human named once the approval receipt has been recorded — the human runs `/flow answer <ref> approve` (human-only), and that recorded receipt is the sole approval signal. After the receipt is recorded this session is woken automatically, so proceed without waiting for a spoken "approve". A spoken "approve <REF>" without a receipt only means "go check": call the tool anyway and let it refuse fail-closed when the receipt is absent, then tell the human to record the answer with `/flow answer <ref> approve`. Tickets carrying the `oneshot` label skip this receipt, and so do runs the human started with --yolo. Autonomous runs (PMR-CPZK) skip it too WHEN an aven note on the ticket pins the live plan revision (`self-approved-at: <plan-revision>` — the sha256 of the current plan file content; re-write the note after any plan edit).',
+      'After spec_approve returns ok, call the spec_publish tool with that ref (never the /spec-publish slash command — agents cannot run slash commands). On a tool error, report the reason to the user — do not retry with raw aven commands. If spec_approve refuses with "no human approval receipt", tell the human to run `/flow answer <ref> approve`, then re-call spec_approve once the receipt exists. A refusal naming the self-approval audit note (autonomous runs, PMR-CPZK) is different: write `aven note <ref> "self-approved-at: <plan-revision>"` with the CURRENT plan revision and re-call — `/flow answer <ref> approve` stays the human override.',
       'Dedup is flow-run-only (PMR-FA3D): outside an active flow run the approval receipt is not journaled, so a repeated spec_approve re-checks the human gate instead of adopting a stored receipt. That is expected fail-safe behavior, not an error — the human gate simply applies again.',
       'Freshness (PMR-N0D5): spec_approve only adopts receipts minted in the CURRENT run (after the latest run start), and it refuses when the plan file changed after the approval was recorded (stale answer) or when the journaled answer carries no plan-revision binding. On either refusal, tell the human to re-run `/flow answer <ref> approve` after the plan is final, then re-call spec_approve.',
     ],
@@ -215,7 +252,67 @@ export function registerSpecApproveTool(
         isOneshot = labels?.includes('oneshot') === true
       }
       const isYolo = await isYoloRunFn(params.ref)
-      if (!isOneshot && !isYolo) {
+      // AIDEV-NOTE: PMR-CPZK — the FOURTH exemption leg beside the oneshot
+      // legs (PMR-J6TW/PMR-M4D5) and the yolo bit (yolo plan 3.2), mirroring
+      // tools/phase-complete.ts: a CURRENT autonomous run (isAutonomousRunFn
+      // — the journaled autonomy bit, human-invocation provenance like the
+      // yolo flag) may approve the spec without the human receipt WHEN an
+      // aven audit note on the ticket pins the live plan revision
+      // (`self-approved-at: <plan-revision>`, the sha256 of the plan file's
+      // content — the same token readPlanRevision computes). The autonomy
+      // read comes FIRST and gates the two revision reads, so non-autonomous
+      // refs never spend them and keep byte-identical gate behavior. Both
+      // revision reads are fail-closed: ANY null (aven failure, absent
+      // plan-path metadata, unreadable plan file, missing/stale note) leaves
+      // the leg false, and an autonomous run then hits the self-approval
+      // recovery refusal below (BEFORE the receipt read) with /flow answer
+      // <ref> approve named as the human override — never a silent pass.
+      // params.workspace threads through BOTH reads (readPlanRevision and
+      // selfApprovedFn) so the pin and the live revision always resolve the
+      // SAME ticket. The autonomous path NEVER mints a spec-answer receipt
+      // (no writeGateAnswer anywhere) — it only skips the gate; the approval
+      // still flows through specApprove and the PMR-CD46 recordSpecReceipt
+      // journal after success.
+      const autonomousRun = await isAutonomousRunFn(params.ref)
+      let selfApproved = false
+      if (autonomousRun) {
+        const liveRevision = await readPlanRevision(
+          params.ref,
+          params.workspace,
+        )
+        const pinnedRevision = await selfApprovedFn(
+          params.ref,
+          params.workspace,
+        )
+        if (
+          liveRevision !== null &&
+          pinnedRevision !== null &&
+          liveRevision === pinnedRevision
+        ) {
+          selfApproved = true
+        }
+      }
+      if (!isOneshot && !isYolo && !selfApproved) {
+        // AIDEV-NOTE: PMR-CPZK — the autonomous-but-no-valid-note refusal,
+        // placed BEFORE the receipt read (the phase-complete pattern): when
+        // the run IS autonomous but the leg failed (missing or stale pin, or
+        // a failed plan-revision read), the plain human-gate text would hide
+        // the self-service recovery the agent can perform itself, so the
+        // recovery leads. It names the exact note format
+        // (`self-approved-at: <plan-revision>`, the sha256 of the plan
+        // file's content, re-written after any plan edit because the gate
+        // re-reads the live revision) and keeps /flow answer <ref> approve
+        // named as the human override.
+        if (autonomousRun) {
+          const text = `spec_approve refused: the autonomous run has no valid self-approval audit note for ${params.ref} — write an aven note on ${params.ref} carrying the line "self-approved-at: <plan-revision>" (aven note ${params.ref} "self-approved-at: <plan-revision>"), where <plan-revision> is the sha256 of the plan file's CURRENT content — the same token this gate re-reads live, so re-write the note after any plan edit; a stale pin, a missing note, or a failed plan-revision read refuses fail-closed. Then re-call spec_approve. The human override stays available: the human can run /flow answer ${params.ref} approve to mint the approval receipt instead.`
+          return toolResult(
+            text,
+            { ok: false, reason: text },
+            {
+              isError: true,
+            },
+          )
+        }
         const answer = await readGateAnswer(
           params.ref,
           'spec',

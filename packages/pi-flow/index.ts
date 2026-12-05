@@ -1724,7 +1724,22 @@ export default function (
   // AIDEV-NOTE: PMR-CD46 — mode-aware writer so spec_approve receipt
   // writes route journal-only while the daemon owns the projection
   // (mirrors registerPhaseCompleteTool above).
-  registerSpecApproveTool(pi, undefined, writer)
+  registerSpecApproveTool(
+    pi,
+    undefined,
+    writer,
+    // AIDEV-NOTE: PMR-CPZK — the FOURTH spec-gate exemption leg gets the
+    // epoch-aware autonomy reader + the fail-closed self-approval
+    // audit-note reader (the workspace-threading variants). isYoloRunCurrent
+    // is passed explicitly only to keep the positional slots aligned — it
+    // equals the tool's own production default. The tool also carries the
+    // CPZK readers as production defaults, but they are passed here
+    // explicitly so this seam keeps naming every production reader the
+    // spec gate consults (the registerPhaseCompleteTool pattern above).
+    isYoloRunCurrent,
+    isAutonomousRunCurrent,
+    readSelfApprovedRevision,
+  )
   // AIDEV-NOTE: PMR-C998 — advisory step-output journaling via flow_submit;
   // shares the mode-aware writer so journal writes stay daemon-safe.
   registerFlowSubmitTool(pi, { writer })
