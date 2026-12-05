@@ -22,7 +22,9 @@
 // /validate (commandPhaseInput). ocrScout composes nothing in this file —
 // it is a runtime flag (review/review.ts skipOcrScout). The yolo variant
 // stays yolo-bit-driven (never-flag list) and keeps the personal-default
-// shape; its 6a step reads the same basePin row.
+// shape; its 6a step reads the same basePin row, and PMR-CQ35 2.1 composes
+// the flowEval eval step into it identically for both A/B arms (journaled
+// snapshot — a mid-run config edit cannot flip it).
 
 import {
   type BasePin,
@@ -395,8 +397,9 @@ export interface ValidatePromptInput {
    *  direct builder calls keep the pre-migration behavior. evidenceComment,
    *  landingRoute, humanGate (cluster devctl ladder vs human-as-test-env
    *  body), deviationGate (Jira spec source vs plan-path/description) and
-   *  basePin (the 6a diff-base step prose — PMR-E3HC 3.3) drive the
-   *  composition below; ocrScout is consumed at runtime
+   *  basePin (the 6a diff-base step prose — PMR-E3HC 3.3) and flowEval
+   *  (the eval-gate step, every body incl. yolo — PMR-XAS2/PMR-CQ35 2.1)
+   *  drive the composition below; ocrScout is consumed at runtime
    *  (review/review.ts). */
   features?: ValidateFeatureSet
 }
@@ -447,13 +450,15 @@ have passed. Track progress against the ordered gate steps
 }
 
 // AIDEV-NOTE: PMR-XAS2 — the rubric-graded eval gate step, advisory-style
-// like the evidence-comment advisory: composed in BOTH non-yolo validate
-// bodies (the human ladder and the cluster ladder) when the journaled
-// features.validate.flowEval bit is true; absent/false composes nothing, so
-// the default bytes are unchanged. It is NOT a numbered step — the existing
-// step numbers are pinned — and it sits immediately before the completion
-// rule (in the human body: directly before the review gate section, after
-// the ladder's last routing step): flow_eval scores the worktree diff
+// like the evidence-comment advisory: composed in EVERY validate body —
+// the two non-yolo ladders (human, cluster) and, since PMR-CQ35 2.1, the
+// yolo variant — when the journaled features.validate.flowEval bit is true;
+// absent/false composes nothing, so the default bytes are unchanged. It is
+// NOT a numbered step — the existing step numbers are pinned — and it sits
+// immediately before the review gate / completion rule (in the human body:
+// directly before the review gate section, after the ladder's last routing
+// step; in yolo: between the run-tests step and the review gate): flow_eval
+// scores the worktree diff
 // against the repo rubric after the test gates are green, and its passing
 // score gates flow_phase_complete(validate). The settle engine re-scores on
 // the validate settle and routes back to implement on a below-threshold
@@ -497,10 +502,13 @@ before flow_eval returned a passing score.`
 // personal-default SHAPE; the 6a base-pin step it composes reads the same
 // basePin data row as every other validate body (default personal →
 // 'recorded-sha-integrity' — byte-identical to the pre-3.3 prompt).
+// PMR-CQ35 2.1 — flowEval is the one deliberate flag exception: it composes
+// the eval-gate step into the yolo body (A/B research infrastructure),
+// identically for both arms; the rest of the never-flag list stands.
 function yoloPersonalValidatePrompt(
   ref: string,
   oneshot: boolean,
-  basePin: BasePin,
+  features: ValidateFeatureSet,
 ): string {
   const specSource = oneshot
     ? `This is a personal-mode oneshot with no plan: the spec is the
@@ -511,6 +519,17 @@ function yoloPersonalValidatePrompt(
    for metadata — aven 0.1.39 omits it. Read plan.md from the resolved
    plan-path. If the plan-path metadata is missing or the plan file is
    unreadable: STOP — never invent a spec, never proceed without one.`
+  // AIDEV-NOTE: PMR-CQ35 2.1 — the yolo eval step is A/B research
+  // infrastructure applied IDENTICALLY to both arms (it is never the variant
+  // under test), composed from the JOURNALED features.validate.flowEval
+  // snapshot — a mid-run config edit cannot flip an in-flight run. Same
+  // block shape as the non-yolo human body: flowEval === true renders
+  // '\n' + buildEvalStep + '\n' between the run-tests step and the review
+  // gate; absent/false renders '' and the yolo bytes stay pre-2.1.
+  let evalBlock = ''
+  if (features.flowEval === true) {
+    evalBlock = `\n${buildEvalStep(ref)}\n`
+  }
   return `Validate phase (PIV flow). Mode: personal. Ref: ${ref}. YOLO run: gates are skipped — act autonomously, no human confirmation steps.
 Personal-mode validation (yolo variant): there is no cluster — you run the
 tests yourself. Do NOT run the work-mode gate (no cluster tools, no devctl,
@@ -537,10 +556,10 @@ no acli). There is NO human code-review gate in a yolo run.
    STOP — the flow loop re-runs implement automatically. On pass: record an
    aven note on ${ref} reading "validated by agent (yolo), <today's date>"
    and continue to the review gate.
-
+${evalBlock}
 Review gate — run ONLY after the tests have passed:
 
-${buildBasePinStep(basePin)}
+${buildBasePinStep(features.basePin)}
 7. Call the review tool on this change (the fresh-context reviewer) with target
    { type: "branch", branch: BASE_SHA } — the pinned SHA keeps the reviewer
    range identical to 6a even on a legacy worktree without a recorded flow
@@ -616,11 +635,7 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
     } else {
       isOneshotYolo = false
     }
-    return yoloPersonalValidatePrompt(
-      input.ref,
-      isOneshotYolo,
-      features.basePin,
-    )
+    return yoloPersonalValidatePrompt(input.ref, isOneshotYolo, features)
   }
   // AIDEV-NOTE: PMR-E3HC 3.2 — the humanGate data row (not the mode key)
   // selects the ladder body: 'human' composes the human-as-test-env body

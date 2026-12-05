@@ -703,3 +703,78 @@ test('buildValidatePrompt: flowEval absent and false compose byte-identical prom
     }
   }
 })
+
+// --- PMR-CQ35 2.1: the eval step rides the yolo personal body too ---
+
+// AIDEV-NOTE: PMR-CQ35 2.1 — the yolo eval step is A/B research
+// infrastructure applied identically to both arms, so these twins pin the
+// same contract as the PMR-XAS2 non-yolo twins above: flowEval=true composes
+// buildEvalStep VERBATIM between the run-tests step and the review gate;
+// absent/false leaves the yolo body byte-identical to the pre-2.1 prompt.
+test('buildValidatePrompt: flowEval=true composes the eval step in the yolo body, steps 1-3 and gates unchanged (PMR-CQ35 2.1)', () => {
+  const p = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'R-1',
+    scriptsDir: '/s',
+    yolo: true,
+    features: { ...BUILTIN_MODES.personal.features.validate, flowEval: true },
+  })
+  // the eval step text is buildEvalStep output VERBATIM — no rewording
+  assert.ok(p.includes(EVAL_STEP_R1))
+  // unchanged steps 1-3 (the yolo run-tests ladder)
+  assert.ok(p.includes("1. Locate the ticket's plan/research artifacts"))
+  assert.ok(p.includes('2. Compose concrete runnable test instructions'))
+  assert.ok(p.includes('3. Run the tests YOURSELF via the run_tests tool'))
+  // unchanged review + deviation gates
+  assert.ok(p.includes('Review gate — run ONLY after the tests have passed:'))
+  assert.ok(
+    p.includes(
+      'Deviation gate — run ONLY after the review gate returned blockers_count: 0.',
+    ),
+  )
+  // advisory-style: no step number of its own, existing numbering untouched
+  assert.doesNotMatch(p, /\n[0-9]+a?\. Eval gate/)
+  // composed position: between the tests step and the review gate
+  const evalAt = p.indexOf('Eval gate: call the flow_eval tool')
+  const testsAt = p.indexOf('3. Run the tests YOURSELF')
+  const reviewGateAt = p.indexOf(
+    'Review gate — run ONLY after the tests have passed:',
+  )
+  assert.ok(testsAt > 0, 'tests step present')
+  assert.ok(evalAt > testsAt, 'eval step after the run-tests step')
+  assert.ok(reviewGateAt > evalAt, 'eval step before the review gate')
+})
+
+test('buildValidatePrompt: yolo flowEval absent and false are byte-identical; true is the exact block insertion (PMR-CQ35 2.1)', () => {
+  const baseline = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'R-1',
+    scriptsDir: '/s',
+    yolo: true,
+  })
+  const explicitFalse = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'R-1',
+    scriptsDir: '/s',
+    yolo: true,
+    features: { ...BUILTIN_MODES.personal.features.validate, flowEval: false },
+  })
+  assert.equal(explicitFalse, baseline)
+  // flowEval=true is the ONLY byte delta: the eval block inserted at the
+  // composition point (after the run-tests step, before the review gate),
+  // nothing else moves — today's baseline is the base of that delta.
+  const enabled = buildValidatePrompt({
+    mode: 'personal',
+    ref: 'R-1',
+    scriptsDir: '/s',
+    yolo: true,
+    features: { ...BUILTIN_MODES.personal.features.validate, flowEval: true },
+  })
+  assert.notEqual(enabled, baseline)
+  const at = baseline.indexOf('Review gate')
+  // slice(0, at) already carries the template + section-leading newlines
+  assert.equal(
+    enabled,
+    `${baseline.slice(0, at)}${EVAL_STEP_R1}\n\n${baseline.slice(at)}`,
+  )
+})
