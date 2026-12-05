@@ -62,10 +62,17 @@ offers the ocr-delegate preset, below).
 Beyond `/review`, validate runs one more gate (`packages/pi-flow/tools/`):
 - `deviation_review` (`review/deviation.ts`, `validate/deviation-gate.ts`) —
   fresh-context reviewer compares spec text vs the diff; strict artifact
-  parsing, parse error = re-run, never 0 deviations.
+  parsing, parse error = re-run, never 0 deviations. The `> 0` route line in
+  the tool result is autonomy-aware (PMR-CPZK): an autonomous run gets the
+  route-back-to-implement wording (no human mid-run), everyone else the
+  ask-the-human D5 decision (`tools/deviation.ts`, journaled autonomy bit,
+  fail-closed read).
 - `code_review` (`tools/code-review.ts`, `code-review-parse.ts`) — since
   PMR-V31Z 7.2 a STANDALONE ad-hoc human-review tool, NOT a validate gate:
   no flow phase calls it and its verdict carries no run-journal authority.
+  An autonomous run must never call it either — the plan prompt's autonomy
+  contract names the prohibition explicitly, because the blocking
+  `ask_user_question` would wait on a human that is not there (PMR-CPZK).
   It resolves the ref's worktree (matched by title-derived branch; external
   worktrees accepted, every hit verified) and opens `tuicr` on the stable
   range — the recorded creation-time `flowbasesha..HEAD` for a bound flow
@@ -130,7 +137,9 @@ backoff; the user re-runs `/pr-watch` to resume watching.
 
 Review is no longer a standalone post-step: inside the PIV flow
 (`packages/pi-flow`), `/validate` ends with a **review gate**. After the
-environment/human gate passes, `/review` runs on the change and its verdict
+environment/human gate passes (on an autonomous work run there is no human
+gate — the autonomy sections compose over the cluster ladder and the run
+answers every step itself, PMR-CPZK), `/review` runs on the change and its verdict
 is written as a machine-readable artifact — exactly one `blockers_count: <N>`
 line plus `- blocker: <description>` lines. Since `9ae1fce` the pi-flow
 review extension emits this verdict natively (`review/verdict.ts`), so the gate

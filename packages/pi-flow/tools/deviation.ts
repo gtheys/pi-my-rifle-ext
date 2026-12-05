@@ -30,7 +30,7 @@ import {
   type DeviationReviewInput,
   startDeviationReview,
 } from '../review/deviation.ts'
-import type { FlowRunEvent } from '../run-state.ts'
+import { type FlowRunEvent, isAutonomousRunCurrent } from '../run-state.ts'
 import {
   createDaemonAliveProbe,
   createEventWriter,
@@ -317,9 +317,15 @@ function rawArtifactExcerpt(artifact: string): string {
  * artifact (bounded) so the caller can SEE what the reviewer emitted and
  * diagnose the mismatch. PMR-C0YV failed 3 identical blind re-runs because
  * the error named only the count parity, never the artifact.
+ * AIDEV-NOTE: PMR-CPZK 6.2 — the "> 0" summary is autonomy-aware: an
+ * autonomous run executes this gate with no human mid-run, so its route
+ * must NOT say a HUMAN decides via ask_user_question (the validate
+ * prompt's autonomous D5 routes deviations back to implement instead).
+ * Default false keeps every non-autonomous byte identical.
  */
 export function deviationResultToToolResult(
   rawArtifact: string,
+  autonomous = false,
 ): AgentToolResult<DeviationReviewDetails> {
   const parsed = parseDeviationArtifact(rawArtifact)
   if (!parsed.ok) {
@@ -344,6 +350,8 @@ export function deviationResultToToolResult(
   if (parsed.deviationsCount === 0) {
     summary =
       'deviation_review: 0 deviations from spec — continue to D5 (record the "no deviation from spec" aven note, then flow_phase_complete).'
+  } else if (autonomous) {
+    summary = `deviation_review: ${parsed.deviationsCount} deviation(s) from spec${recoveredNote}:\n${listed}\nAutonomous run: deviations ALWAYS route back to implement via the blocker-retry loop — record the full deviation report as an aven note on the ticket (append "reviewed-at: <git rev-parse HEAD>") and STOP; never auto-accept, never present the report to the human and WAIT (there is no human gate in an autonomous run).`
   } else {
     summary = `deviation_review: ${parsed.deviationsCount} deviation(s) from spec${recoveredNote}:\n${listed}\nContinue to D5 — a HUMAN decides via ask_user_question (accept / fix).`
   }
@@ -375,9 +383,20 @@ export function registerDeviationReviewTool(
   // unreachable from execute. Default = the real startDeviationReview.
   deps: {
     review?: typeof startDeviationReview
+    /**
+     * AIDEV-NOTE: PMR-CPZK 6.2 — autonomy read for the "> 0" summary's
+     * route line: an autonomous run has no human mid-run, so the summary
+     * must route back to implement instead of naming the ask_user_question
+     * human decision. Production default isAutonomousRunCurrent
+     * (run-state.ts) — the same journaled-bit reader the decision-pause
+     * and run-attempt tools use; read best-effort in execute, fail-closed
+     * to the non-autonomous text on any error.
+     */
+    isAutonomousRunFn?: (ref: string) => Promise<boolean>
   } = {},
 ): void {
   const review = deps.review ?? startDeviationReview
+  const isAutonomousRunFn = deps.isAutonomousRunFn ?? isAutonomousRunCurrent
   // AIDEV-NOTE: PMR-ZV9Y 2.2 — the deviation gate's v2 emissions (plan
   // phase-2 mapping row "deviation"). Pairing per ref, journal-only kinds:
   //   pin      → step-start{validate, validate.deviation}
@@ -692,7 +711,22 @@ export function registerDeviationReviewTool(
             )
           }
         }
-        const mapped = deviationResultToToolResult(result.summary)
+        // AIDEV-NOTE: PMR-CPZK 6.2 — the "> 0" summary's D5 route keys on
+        // the run's autonomy: an autonomous run has no human to answer the
+        // ask_user_question decision, so it gets the route-back-to-
+        // implement wording instead. Best-effort fail-closed read (the
+        // decision-pause / run-attempt pattern): a failed read renders the
+        // non-autonomous text and never masks the gate verdict.
+        let autonomousRoute: boolean
+        try {
+          autonomousRoute = await isAutonomousRunFn(params.ref)
+        } catch {
+          autonomousRoute = false
+        }
+        const mapped = deviationResultToToolResult(
+          result.summary,
+          autonomousRoute,
+        )
         // AIDEV-NOTE: PMR-ZV9Y 2.2 — the gate's terminal fork: a parsed
         // verdict CLOSES the validate.deviation step (step-stop), a parse
         // failure is an isError result mandating a re-run (machine wait, step
