@@ -318,7 +318,10 @@ test('yolo: the prompt input carries the yolo bit (PMR yolo plan 2.1)', async ()
 // the yolo branch can never leak into it. The golden text is POST-DMHH: it
 // carries the plan.route-confirmed prose added by PMR-GXFR and the
 // receipt-as-approval-signal rewrite of APPROVAL_SUFFIX + step 5
-// (PMR-DMHH 4.1). The pin now also covers the raw-Aven main-checkout cwd
+// (PMR-DMHH 4.1). Re-pinned for PMR-AYMZ: step 3 states the journaled
+// row's gate role (evidence half of the mid-run oneshot exemption) and
+// step 4 confirms the journal+label sequence satisfies the plan gate. The
+// pin now also covers the raw-Aven main-checkout cwd
 // rule shared by every plan route.
 const NON_YOLO_PERSONAL_PLAN_PROMPT = `Plan phase (PIV flow). Mode: personal. Ref: TP-1.
 Run every raw \`aven\` command from the main checkout (for example, \`cd <main checkout> && aven ...\`); keep implementation in the flow worktree.
@@ -335,17 +338,23 @@ Personal aven flow. Steps:
    human CONFIRM the route. Never proceed past this gate without explicit
    confirmation.
    Advisory: journal this route gate with the flow_submit tool using
-   step="plan.route-confirmed" and output.phase="plan" — the registered
-   evidence-only name; advisory only, it never replaces this confirmation or
-   the phase-completion label.
+   step="plan.route-confirmed", output.phase="plan", and ok=true — the
+   registered evidence-only name. That journaled row is the evidence half
+   of the mid-run oneshot plan-gate exemption (PMR-AYMZ): together with the
+   "oneshot" label set in step 4 it satisfies the plan gate receipt-free.
+   It still never replaces this human confirmation or the phase-completion
+   label.
 4. If confirmed as oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,
    - the plan for this ticket IS its description; skip writing a plan file,
    - set the ticket status to "todo",
    - skip spec approval ENTIRELY: do NOT send the ticket into spec review
-     (no plan-state metadata, no spec_approve or /spec-review wait). Call
-     the flow_phase_complete tool with ref=TP-1 and phase="plan"
+     (no plan-state metadata, no spec_approve or /spec-review wait). The
+     step-3 journal row plus the "oneshot" label set here together satisfy
+     the plan gate (PMR-AYMZ), so flow_phase_complete applies "planned"
+     receipt-free.
+     Call the flow_phase_complete tool with ref=TP-1 and phase="plan"
      right away — its result confirms the "planned" label landed. Closing
      message: when this phase runs under the /flow loop, tell the human the
      loop advances TP-1 into the implement phase automatically and

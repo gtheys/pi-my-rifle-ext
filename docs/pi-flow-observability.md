@@ -474,7 +474,7 @@ name is already journaled without a registry entry.
 | D2 | `validate.aven-notes` | `validate/prompt.ts` deviation gate |
 | D3 | `validate.deviation` | `validate/prompt.ts` deviation gate (the `deviation_review` tool boundary) |
 | H1 | `validate.code-review` | RETIRED from the prompts (PMR-V31Z 1.2 deleted the personal code-review gate; `buildPersonalCodeReviewGate` is gone). The registry name STAYS: `tools/code-review.ts` — the standalone ad-hoc human-review tool (PMR-V31Z 7.2) — still machine-emits `step-start`/`step-stop{validate.code-review}` around its ask |
-| route gate (plan step 3) | `plan.route-confirmed` | `plan/prompt.ts` — **evidence-only**, the oneshot-vs-plan confirmation (PMR-S7FQ) |
+| route gate (plan step 3) | `plan.route-confirmed` | `plan/prompt.ts` — **evidence-only**, the oneshot-vs-plan confirmation (PMR-S7FQ); since PMR-AYMZ also the evidence half of the mid-run plan-gate oneshot exemption (with the live `oneshot` label) |
 | review verdict (step 7/8) | `validate.review-tool` | `validate/prompt.ts` `buildReviewGateSection` + the yolo copy — **evidence-only**, the reviewer's `blockers_count` verdict (PMR-S7FQ) |
 | landing (step 9) | `validate.land` | `validate/prompt.ts` work step 9 — **evidence-only**, the `flow_land` authorization + landing command (PMR-S7FQ; route-free since PMR-V31Z — personal mode journals its PR delivery in feedback via `flow_submit phase=feedback prUrl`, so it never emits `validate.land`) |
 

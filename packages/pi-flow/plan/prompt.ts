@@ -146,17 +146,23 @@ Personal aven flow. Steps:
    human CONFIRM the route. Never proceed past this gate without explicit
    confirmation.
    Advisory: journal this route gate with the flow_submit tool using
-   step="plan.route-confirmed" and output.phase="plan" — the registered
-   evidence-only name; advisory only, it never replaces this confirmation or
-   the phase-completion label.
+   step="plan.route-confirmed", output.phase="plan", and ok=true — the
+   registered evidence-only name. That journaled row is the evidence half
+   of the mid-run oneshot plan-gate exemption (PMR-AYMZ): together with the
+   "oneshot" label set in step 4 it satisfies the plan gate receipt-free.
+   It still never replaces this human confirmation or the phase-completion
+   label.
 4. If confirmed as oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,
    - the plan for this ticket IS its description; skip writing a plan file,
    - set the ticket status to "todo",
    - skip spec approval ENTIRELY: do NOT send the ticket into spec review
-     (no plan-state metadata, no spec_approve or /spec-review wait). Call
-     the flow_phase_complete tool with ref=${input.ref} and phase="plan"
+     (no plan-state metadata, no spec_approve or /spec-review wait). The
+     step-3 journal row plus the "oneshot" label set here together satisfy
+     the plan gate (PMR-AYMZ), so flow_phase_complete applies "planned"
+     receipt-free.
+     Call the flow_phase_complete tool with ref=${input.ref} and phase="plan"
      ${oneshotClosing}
 5. If confirmed as plan:
    Invoke the user's existing feature-plan-aven skill

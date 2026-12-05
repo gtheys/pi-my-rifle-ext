@@ -51,15 +51,16 @@ Legend — **M** machine-enforced (extension code verifies evidence; agent
 cannot skip) · **A** agent-attested (claim accepted; order/labels checked,
 no external evidence) · **U** unprotected (documented escape hatch or
 uninterceptable) · **n/a** intentionally not applicable. Mode variants fold
-into the close-out table below; `oneshot` (label) only exempts the plan
-receipt, `yolo` only personal mode (work-yolo refused at start, existing).
+into the close-out table below; `oneshot` (label) exempts only the plan
+receipt (run-start snapshot, or mid-run the confirmed route + live label —
+PMR-AYMZ), `yolo` only personal mode (work-yolo refused at start, existing).
 "NEW" rows from the as-designed draft are now unmarked — they shipped.
 
 ### plan → `planned`
 
 | Entrypoint | Classification | Guard |
 | --- | --- | --- |
-| `flow_phase_complete` fresh | M | order + human `spec-answer=approve` receipt (PMR-N0D5 freshness: the answer must be bound to the CURRENT plan revision and resolvable; mismatch/unbound/unresolvable refuse with a re-answer recovery); oneshot exemption is journal-first (run-start `oneshot` snapshot; live label only when no journaled run-start), journaled-yolo exemption is epoch-currency (`isYoloRunCurrent`: bit after the latest run-start, non-terminal loop) |
+| `flow_phase_complete` fresh | M | order + human `spec-answer=approve` receipt (PMR-N0D5 freshness: the answer must be bound to the CURRENT plan revision and resolvable; mismatch/unbound/unresolvable refuse with a re-answer recovery); oneshot exemption is journal-first (run-start `oneshot` snapshot; live label only when no journaled run-start) OR mid-run confirmed route (epoch-current ok=true `plan.route-confirmed` step-output AND the live `oneshot` label — PMR-AYMZ; a label-only mid-run add still refuses, naming the re-run `/flow <ref>` recovery), journaled-yolo exemption is epoch-currency (`isYoloRunCurrent`: bit after the latest run-start, non-terminal loop) |
 | `flow_phase_complete` already | A | idempotent fast path, receipt-free (PMR-4S6V, unchanged) |
 | live settle (plan) | M | label presence, plan-state=review pause, fail-closed reads (existing) |
 | loop start / `/flow` resume at plan | M | label-derived mapping + fail-closed snapshot reads (existing) |
@@ -129,7 +130,7 @@ export lingers in `flow/lifecycle-policy.ts` pending PMR-V31Z 4.1 deletion.
 | Entrypoint | Classification |
 | --- | --- |
 | `/flow answer` (human-only slash) | M — receipt-first (existing) |
-| `spec_approve` | M — receipt (current-run binding: only receipts minted at/after the latest run-start dedupe; same-run idempotent adoption preserved; no journaled run-start → never adopt, PMR-FA3D standalone degradation kept) + oneshot/yolo exemptions (journal-first snapshot / epoch-currency as the plan gate above) + plan-revision binding on the approve answer (stale/unbound/unresolvable refuse with re-answer recovery) |
+| `spec_approve` | M — receipt (current-run binding: only receipts minted at/after the latest run-start dedupe; same-run idempotent adoption preserved; no journaled run-start → never adopt, PMR-FA3D standalone degradation kept) + oneshot/yolo exemptions (journal-first snapshot / epoch-currency as the plan gate above; the PMR-AYMZ mid-run confirmed-route leg is PLAN-GATE-ONLY — a true oneshot never enters spec review, so spec_approve keeps the strict snapshot exemption) + plan-revision binding on the approve answer (stale/unbound/unresolvable refuse with re-answer recovery) |
 | `flow_submit` | advisory only — never authorizes a transition (unchanged) |
 | work-yolo run start | M — refused at `FlowLoop.start` (existing) |
 
@@ -173,6 +174,7 @@ exports every new decision, and these sinks consult it:
 | `resolveCloseoutProofs` / `closeoutHaltReason` | shared fail-closed probe plumbing + the settle halt text (extracted from the policy module to keep `loop-settle.ts` within its line budget); PMR-V31Z superseded the `probeLanded` / `phaseEntryHaltReason` companions with the landing they served | a thrown probe maps to `{kind:'unreadable'}`, never a pass; an absent dep maps to null → refuse |
 | `yoloRunCurrentFromEvents` / `isYoloRunCurrent` (PMR-N0D5) | the RECEIPT gates only: `spec_approve`'s exemption (default reader) and the plan receipt gate (`planYoloFn` wired to `isYoloRunCurrent` in index.ts; the module fallback keeps `isYoloRunFn` so existing injections and the close-out dispatch are untouched) | bit stale (pre-run-start) or terminal loop → no exemption → the full human gate applies |
 | `readOneshotSnapshot` / `oneshotSnapshotFromEvents` (PMR-N0D5) | both plan-receipt gates (`spec_approve`, `flow_phase_complete` plan): journal-first oneshot provenance; null (no journaled run-start) → live-label fallback | snapshot false/absent with a journal → no exemption → the full human gate applies |
+| `routeConfirmedFromEvents` / `readRouteConfirmedCurrent` (PMR-AYMZ) | the plan receipt gate ONLY (spec_approve deliberately not — a true oneshot never reaches spec review): the evidence half of the mid-run oneshot exemption, ANDed with the live `oneshot` label; epoch-current = ok=true `plan.route-confirmed` step-output after the latest run-start (run-start-reset, no loop-terminality check — a route confirmation is a decision fact, not run liveness) | no run-start for the ref / stale pre-epoch row / ok≠true → false → no exemption (fail-closed) |
 | `specAnswerBindingFromEvents` / `readSpecAnswerBinding` / `specAnswerBindingRefusal` (PMR-N0D5) | both plan-receipt gates after the answer reads `approve`: compares the journaled binding to the current plan hash (`readPlanRevision`, aven/client.ts) | no journal → skip (PMR-FA3D); unresolvable/unbound/mismatch → isError refusal naming `/flow answer <ref> approve` |
 
 Production closures live in `index.ts`: `prLandingEffect` (the
@@ -243,7 +245,17 @@ cells above reflect them.
   snapshot when a journaled run-start exists (mid-run label mutation cannot
   mint it) and falls back to the live label only for truly standalone calls
   (sanctioned policy decision, aven note H4NADAF97Y6HD1QF: journal-first,
-  label fallback). The approve answer is bound to the plan revision: the
+  label fallback). PMR-AYMZ adds the PLAN-GATE-ONLY mid-run leg: an
+  epoch-current ok=true `plan.route-confirmed` step-output ANDed with the
+  live `oneshot` label mints the exemption for the human-confirmed route
+  (the journaled row is agent-written evidence OF the human's
+  ask_user_question answer — a consciously accepted extension of the
+  PMR-ZWX8 prompt-level-checkpoint trust, auditable via the append-only
+  journal and aven history); a label-only mid-run add still refuses, now
+  with oneshot-shaped recovery text naming the re-run `/flow <ref>` (never
+  `/flow answer approve` — a oneshot has no plan file to bind). spec_approve
+  keeps the strict snapshot-only exemption. The approve answer is bound to
+  the plan revision: the
   `/flow answer` path journals the sha256 of the plan file content at the
   ticket's plan-path WITH the gate-answer event (`readPlanRevision`, content
   hash preferred over mtime), and both receipt gates compare it to the

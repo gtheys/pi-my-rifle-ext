@@ -42,6 +42,8 @@ import {
   type ReceiptJournal,
   type ReceiptQuery,
   readOneshotSnapshot,
+  readRouteConfirmedCurrent,
+  routeConfirmedFromEvents,
   specAnswerBindingFromEvents,
   specAnswerBindingRefusal,
   yoloRunCurrentFromEvents,
@@ -234,6 +236,23 @@ function specReceipt(at: string, ref: string): FlowRunEvent {
   }
 }
 
+// AIDEV-NOTE: PMR-AYMZ — the plan.prompt step-3 route-gate row as
+// flow_submit journals it; ok omitted = the key absent (the journal never
+// writes undefined), so a bare call is the ok-absent fixture.
+function routeConfirmed(at: string, ref: string, ok?: boolean): FlowRunEvent {
+  const event: Extract<FlowRunEvent, { kind: 'step-output' }> = {
+    kind: 'step-output',
+    at,
+    ref,
+    phase: 'plan',
+    step: 'plan.route-confirmed',
+  }
+  if (ok !== undefined) {
+    event.ok = ok
+  }
+  return event
+}
+
 function gateAnswer(
   at: string,
   ref: string,
@@ -370,6 +389,101 @@ test('isYoloRunCurrent (production reader): reads the journal under the agent di
     assert.equal(await isYoloRunCurrent('PMR-FCUR'), true)
     assert.equal(await isYoloRunCurrent('PMR-FDONE'), false)
     assert.equal(await isYoloRunCurrent('PMR-ABSENT'), false)
+  })
+})
+
+// AIDEV-NOTE: PMR-AYMZ — pure-unit suite for the route-confirmation scan,
+// mirroring the yolo currency pins above (epoch-bounded, order-based),
+// minus the terminality pins (deliberate divergence: a route confirmation
+// is a decision fact, not run liveness).
+test('routeConfirmedFromEvents: an in-epoch ok=true confirmation is current', () => {
+  const events = [runStart(T0, 'PMR-F'), routeConfirmed(T1, 'PMR-F', true)]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), true)
+})
+
+test('routeConfirmedFromEvents: a confirmation from before the latest run-start is stale', () => {
+  const events = [routeConfirmed(T0, 'PMR-F', true), runStart(T1, 'PMR-F')]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), false)
+})
+
+test('routeConfirmedFromEvents: a new run-start resets an earlier confirmation', () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    routeConfirmed(T1, 'PMR-F', true),
+    runStart(T2, 'PMR-F'),
+  ]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), false)
+})
+
+test('routeConfirmedFromEvents: ok=false or absent does not count (fail-closed)', () => {
+  assert.equal(
+    routeConfirmedFromEvents(
+      [runStart(T0, 'PMR-F'), routeConfirmed(T1, 'PMR-F', false)],
+      'PMR-F',
+    ),
+    false,
+  )
+  assert.equal(
+    routeConfirmedFromEvents(
+      [runStart(T0, 'PMR-F'), routeConfirmed(T1, 'PMR-F')],
+      'PMR-F',
+    ),
+    false,
+  )
+})
+
+test('routeConfirmedFromEvents: a wrong step name or phase does not count', () => {
+  const wrongStep: FlowRunEvent = {
+    kind: 'step-output',
+    at: T1,
+    ref: 'PMR-F',
+    phase: 'plan',
+    step: 'some.other-step',
+    ok: true,
+  }
+  const wrongPhase: FlowRunEvent = {
+    kind: 'step-output',
+    at: T1,
+    ref: 'PMR-F',
+    phase: 'implement',
+    step: 'plan.route-confirmed',
+    ok: true,
+  }
+  assert.equal(
+    routeConfirmedFromEvents([runStart(T0, 'PMR-F'), wrongStep], 'PMR-F'),
+    false,
+  )
+  assert.equal(
+    routeConfirmedFromEvents([runStart(T0, 'PMR-F'), wrongPhase], 'PMR-F'),
+    false,
+  )
+})
+
+test('routeConfirmedFromEvents: no run-start for the ref fails closed (standalone)', () => {
+  assert.equal(
+    routeConfirmedFromEvents([routeConfirmed(T1, 'PMR-F', true)], 'PMR-F'),
+    false,
+  )
+  assert.equal(routeConfirmedFromEvents([], 'PMR-F'), false)
+})
+
+test("routeConfirmedFromEvents: another ref's events do not leak in", () => {
+  const events = [
+    runStart(T0, 'PMR-F'),
+    runStart(T0, 'PMR-OTHER'),
+    routeConfirmed(T1, 'PMR-OTHER', true),
+  ]
+  assert.equal(routeConfirmedFromEvents(events, 'PMR-F'), false)
+})
+
+test('readRouteConfirmedCurrent (production reader): journal-backed currency, fail-soft false', async () => {
+  seedJournal('PMR-FRC', [
+    runStart(T0, 'PMR-FRC'),
+    routeConfirmed(T1, 'PMR-FRC', true),
+  ])
+  await withFreshEnv(async () => {
+    assert.equal(await readRouteConfirmedCurrent('PMR-FRC'), true)
+    assert.equal(await readRouteConfirmedCurrent('PMR-ABSENT'), false)
   })
 })
 
@@ -993,8 +1107,96 @@ test('flow_phase_complete plan: mid-run oneshot label cannot mint the exemption'
   await withFreshEnv(async () => {
     const result = await execute('p4', { ref: 'PMR-FPC4', phase: 'plan' })
     assert.equal(result.isError, true)
-    assert.match(result.content[0].text, /\/flow answer PMR-FPC4 approve/)
+    // PMR-AYMZ — the oneshot-shaped refusal: the recovery is the human
+    // re-running /flow <ref> (the fresh run-start snapshots the label),
+    // never the approve answer as a recommendation (a oneshot has no plan
+    // file for the receipt to bind — the text may only mention
+    // /flow answer to forbid it).
+    assert.match(result.content[0].text, /the human re-runs \/flow PMR-FPC4/)
+    assert.doesNotMatch(result.content[0].text, /human must run \/flow answer/)
+    assert.match(
+      result.content[0].text,
+      /Do NOT run \/flow answer PMR-FPC4 approve/,
+    )
     assert.equal(existsSync(LABEL_STATE), true)
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+  })
+})
+
+test('flow_phase_complete plan: mid-run confirmed route mints the exemption (PMR-AYMZ)', async () => {
+  resetFakeAven()
+  // The sanctioned PMR-25HC sequence: run-start WITHOUT the oneshot
+  // snapshot, then the step-3 route-gate row journaled in-epoch, then the
+  // step-4 live label — the gate must exempt receipt-free.
+  seedJournal('PMR-FPC7', [
+    runStart(T0, 'PMR-FPC7'),
+    routeConfirmed(T1, 'PMR-FPC7', true),
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const receipts = memReceiptJournal()
+  const execute = phaseCompleteExecute(receipts)
+  await withFreshEnv(async () => {
+    const result = await execute('p7', { ref: 'PMR-FPC7', phase: 'plan' })
+    assert.equal(result.isError, undefined)
+    assert.match(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+    assert.equal(receipts.entries.length, 1)
+  })
+})
+
+test('flow_phase_complete plan: a stale (pre-epoch) route confirmation does not mint', async () => {
+  resetFakeAven()
+  seedJournal('PMR-FPC8', [
+    routeConfirmed(T0, 'PMR-FPC8', true),
+    runStart(T1, 'PMR-FPC8'),
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const execute = phaseCompleteExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('p8', { ref: 'PMR-FPC8', phase: 'plan' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /the human re-runs \/flow PMR-FPC8/)
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+  })
+})
+
+test('flow_phase_complete plan: an ok=false route confirmation does not mint', async () => {
+  resetFakeAven()
+  seedJournal('PMR-FPC9', [
+    runStart(T0, 'PMR-FPC9'),
+    routeConfirmed(T1, 'PMR-FPC9', false),
+  ])
+  writeFileSync(LABEL_STATE, 'oneshot\n')
+  writeFileSync(ANSWER_FILE, '')
+  const execute = phaseCompleteExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('p9', { ref: 'PMR-FPC9', phase: 'plan' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /the human re-runs \/flow PMR-FPC9/)
+    assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+  })
+})
+
+test('flow_phase_complete plan: route confirmed but label not yet set keeps the standard approve refusal (transient out-of-order)', async () => {
+  resetFakeAven()
+  // Prompt step 3 journaled, step 4's label write not yet done: the
+  // label-absent leg must keep the EXISTING approve refusal text — a
+  // planned ticket journals route-confirmed too, so keying the oneshot
+  // dead-end text on route-confirmed would mislabel planned refusals.
+  seedJournal('PMR-FPC10', [
+    runStart(T0, 'PMR-FPC10'),
+    routeConfirmed(T1, 'PMR-FPC10', true),
+  ])
+  writeFileSync(LABEL_STATE, '')
+  writeFileSync(ANSWER_FILE, '')
+  const execute = phaseCompleteExecute()
+  await withFreshEnv(async () => {
+    const result = await execute('p10', { ref: 'PMR-FPC10', phase: 'plan' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /no human approval receipt for plan/)
+    assert.match(result.content[0].text, /\/flow answer PMR-FPC10 approve/)
+    assert.doesNotMatch(result.content[0].text, /oneshot route is not exempt/)
     assert.doesNotMatch(readFileSync(LABEL_STATE, 'utf8'), /planned/)
   })
 })

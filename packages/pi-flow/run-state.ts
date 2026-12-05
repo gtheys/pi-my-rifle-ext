@@ -1521,6 +1521,49 @@ export function oneshotSnapshotFromEvents(
 }
 
 /**
+ * AIDEV-NOTE: PMR-AYMZ — PURE scan for a confirmed oneshot route in the
+ * CURRENT run epoch: true only when an ok=true `plan.route-confirmed`
+ * step-output row (the plan prompt step 3 flow_submit journaling) exists
+ * AFTER the LATEST run-start for the ref. Epoch semantics mirror
+ * yoloRunCurrentFromEvents (each run-start resets the flag; journal lines
+ * are append-ordered, so ordering gives "after the latest run-start"; NO
+ * run-start for the ref → false — fail-closed for standalone calls, the
+ * PMR-N0D5 epoch contract). DELIBERATE divergence from yolo: no
+ * loop-terminality check — a route confirmation is the human's route
+ * decision in the current epoch, not run liveness; the already-complete
+ * fast path and the phase-order gate cover terminal states, and refusing
+ * after a halt would resurrect the re-run detour PMR-AYMZ removes.
+ * Currency alone exempts nothing: the plan-gate consumer ANDs this with
+ * the live `oneshot` label (the route gate journals route-confirmed for
+ * planned verdicts too — the label is the oneshot-ness signal).
+ */
+export function routeConfirmedFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): boolean {
+  let runStartSeen = false
+  let confirmed = false
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      runStartSeen = true
+      confirmed = false
+      continue
+    }
+    if (!runStartSeen) continue
+    if (
+      event.kind === 'step-output' &&
+      event.step === 'plan.route-confirmed' &&
+      event.phase === 'plan' &&
+      event.ok === true
+    ) {
+      confirmed = true
+    }
+  }
+  return confirmed
+}
+
+/**
  * AIDEV-NOTE: PMR-N0D5 — journal-backed oneshot snapshot read (see
  * oneshotSnapshotFromEvents for the contract). Fail-soft: an unreadable
  * journal is the same as no journal (null → live-label fallback),
@@ -1532,6 +1575,18 @@ export async function readOneshotSnapshot(
   const events = await readRunEvents(getAgentDir(), ref)
   if (events === null) return null
   return oneshotSnapshotFromEvents(events, ref)
+}
+
+/**
+ * AIDEV-NOTE: PMR-AYMZ — journal-backed route-confirmation read (see
+ * routeConfirmedFromEvents for the contract). Fail-soft: an unreadable
+ * journal is the same as no journal (false), mirroring
+ * readOneshotSnapshot's null and isYoloRunCurrent's false.
+ */
+export async function readRouteConfirmedCurrent(ref: string): Promise<boolean> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return false
+  return routeConfirmedFromEvents(events, ref)
 }
 
 /**

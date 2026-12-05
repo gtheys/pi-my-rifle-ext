@@ -20,7 +20,11 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   `/flow answer <ref> approve` receipt exists (fail-closed like
   `spec_approve`); the receipt is freshness-checked (PMR-N0D5): the answer
   must be bound to the current plan revision and the oneshot/yolo
-  exemptions are journal-first/epoch-currency (see the matrix doc); the
+  exemptions are journal-first/epoch-currency (PMR-AYMZ: the plan gate
+  ALSO honors a mid-run confirmed oneshot route — an epoch-current ok=true
+  `plan.route-confirmed` step-output AND the live `oneshot` label — while
+  a label-only mid-run add still refuses, naming the re-run `/flow <ref>`
+  recovery; see the matrix doc); the
   already-complete fast path stays receipt-free and
   implement/validate remain label-order-only. The **feedback** phase is
   close-out gated (PMR-VE27, `flow/lifecycle-policy.ts`): the `done` write
@@ -57,7 +61,12 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
    receipt-gated `spec_approve` goes through); personal: now also delegates to the `feature-plan-aven`
    skill (the old split-gate module was removed); a personal oneshot skips the
    spec-approval gate AND the receipt requirement — tickets carrying the `oneshot`
-   label are exempt at both check sites (commit d9cff0b), so `flow_phase_complete(plan)`
+   label are exempt when the run-start snapshotted them as oneshot (or for
+   standalone calls with no journal, via the live label), and since PMR-AYMZ
+   also mid-run when the current run journaled an ok=true `plan.route-confirmed`
+   step-output together with the live `oneshot` label — a label-only mid-run add
+   still refuses and the human re-runs `/flow <ref>` (never `/flow answer approve`:
+   a oneshot has no plan file to bind) — so `flow_phase_complete(plan)`
    applies `planned` receipt-free; the plan route (non-oneshot) still needs the human's
    `/flow answer <ref> approve` receipt before `flow_phase_complete(plan)` applies `planned`.
 2. **Implement** — gate: `planned` required; worktree isolation; routes
