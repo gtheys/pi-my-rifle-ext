@@ -87,6 +87,7 @@
     "flow/phase-emoji.ts",
     "flow/phase-prompts.ts",
     "flow/picker.ts",
+    "flow/prompt-variant.ts",
     "flow/ref-kind.ts",
     "flow/resume-picker.ts",
     "flow/resume.ts",

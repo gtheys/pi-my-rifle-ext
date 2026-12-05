@@ -2773,6 +2773,17 @@ export default function (
         })),
         yolo: parsed.yolo || config.yolo,
       }
+      // AIDEV-NOTE: PMR-CQ35 1.1 — A/B arm selection, stamped BEFORE
+      // mergeSeedInput (the same rule as yolo: the journaled seed must win
+      // over this fresh value on a resume). Env, not a CLI flag: FLOW_USAGE
+      // pins the arg surface, and the research harness spawns one pi process
+      // per replay, so PI_FLOW_PROMPT_VARIANT is the natural per-process
+      // injection (a session/CI override per the repo env-var policy).
+      // Empty/unset = arm A: prompts and journal lines stay byte-identical.
+      const envVariant = process.env.PI_FLOW_PROMPT_VARIANT
+      if (envVariant !== undefined && envVariant.length > 0) {
+        promptInput.variant = envVariant
+      }
       promptInput = mergeSeedInput(promptInput, seed)
       const yolo = promptInput.yolo === true
       promptInput = { ...promptInput, yolo }
@@ -2857,6 +2868,15 @@ export default function (
       // byte-identical to the pre-N0D5 shape.
       if (labels.includes('oneshot')) {
         runStartEvent.oneshot = true
+      }
+      // AIDEV-NOTE: PMR-CQ35 1.1 — stamp the epoch's A/B arm marker from the
+      // seed-merged promptInput, so a resume re-journals the FROZEN arm,
+      // never a fresh env value. Omitted when unset (the title/oneshot
+      // precedent): arm-A run-start lines stay byte-identical. This key is
+      // the report's attribution input (split epochs on run-start, read
+      // variant).
+      if (promptInput.variant !== undefined) {
+        runStartEvent.variant = promptInput.variant
       }
       await journal(runStartEvent)
       // AIDEV-NOTE: PMR-T9ZQ 1.2 — owner identity stamp. PROJECTED event (not
