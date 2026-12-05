@@ -258,6 +258,25 @@ test('composition equivalence: work ignores yolo (pre-migration parity)', () => 
   assert.equal(prompt, WORK_DEFAULT_EXPECTED)
 })
 
+// PMR-CPZK 4.1 — the autonomous sibling of the work-ignores-yolo pin: a
+// non-autonomous input (field absent, or explicitly false) must compose
+// byte-identically to the pre-change baseline, with or without the field.
+test('composition equivalence: work non-autonomous is byte-identical (autonomous sibling of the work-ignores-yolo pin)', () => {
+  const withoutField = buildPlanPrompt({
+    mode: 'work',
+    ref: 'DP-123',
+    features: WORK_FEATURES,
+  })
+  const withFalse = buildPlanPrompt({
+    mode: 'work',
+    ref: 'DP-123',
+    autonomous: false,
+    features: WORK_FEATURES,
+  })
+  assert.equal(withFalse, withoutField)
+  assert.equal(withoutField, WORK_DEFAULT_EXPECTED)
+})
+
 // --- header feature summary (the only pre-migration delta, pinned both ways)
 
 test('header: the feature summary line reflects jiraRefs on and off', () => {
@@ -444,4 +463,126 @@ test('yolo auto-verdict and self-serve approval compose only when oneshotRouting
   assert.match(on, /spec approval is self-serve/)
   assert.match(on, /in the SAME turn/)
   assert.match(on, /When the label lands: the \/flow loop advances PMR-F7YM/)
+})
+
+// --- PMR-CPZK 4.1: work+autonomous composes the autonomy sections
+
+// AIDEV-NOTE: PMR-CPZK 4.1 — autonomous composition twins. Work+autonomous
+// (default features: the unnumbered epic-on jira-spec shape the work loop
+// actually sends) must carry every autonomy marker: the decisions-log
+// sibling path (the decisionsLogPath derivation of the layout's artifact
+// path), the four-field DECISIONS_FORMAT quote, the ONE linking aven note,
+// the self-approved-at audit note with the exact sha256sum command (its
+// hash must equal the readPlanRevision token the exemption legs recompute),
+// the same-turn spec_approve + flow_phase_complete sequence, the
+// flow_decision_pause contract, and the code_review prohibition — and must
+// NOT carry the APPROVAL_SUFFIX wait-for-receipt prose.
+test('work+autonomous composes the autonomy markers (decisions log, self-approval, pause contract)', () => {
+  const prompt = buildPlanPrompt({
+    mode: 'work',
+    ref: 'DP-123',
+    autonomous: true,
+    features: WORK_FEATURES,
+  })
+  // autonomy header prefix (the yolo mirror; the variant intro is
+  // numbered-only, so it is asserted in the numbered-flavor twin)
+  assert.match(prompt, /AUTONOMOUS run: gates are skipped/)
+  // decisions-log path: the decisionsLogPath sibling of the jira-spec layout
+  assert.match(prompt, /notes\/specs\/<JIRA>__<slug>\.decisions\.md/)
+  // the four-field format quoted from DECISIONS_FORMAT
+  assert.match(prompt, /One entry per decision, four fields:/)
+  assert.match(prompt, /- decision: what was decided/)
+  assert.match(prompt, /- options considered: the alternatives weighed/)
+  assert.match(prompt, /- chosen default: the safest reasonable default picked/)
+  assert.match(
+    prompt,
+    /- assumption marker: whether the entry is a marked assumption/,
+  )
+  // ONE linking aven note
+  assert.match(prompt, /decisions log: <absolute path of the decisions log>/)
+  // the audit note with the exact hash command
+  assert.match(prompt, /self-approved-at: <sha256 of the plan\/spec file>/)
+  assert.match(prompt, /sha256sum <plan\/spec file>/)
+  assert.match(prompt, /FIRST\n?\s*column/)
+  // the autonomous approve + same-turn complete sequence
+  assert.match(prompt, /call the spec_approve tool YOURSELF/)
+  assert.match(prompt, /in the SAME turn/)
+  assert.match(
+    prompt,
+    /flow_phase_complete tool with ref=DP-123 and phase="plan"/,
+  )
+  // the flow_decision_pause contract + the code_review prohibition
+  assert.match(prompt, /flow_decision_pause tool/)
+  assert.match(prompt, /NEVER call the ad-hoc code_review tool/)
+  // the wait-for-receipt prose must NOT compose on the autonomous path
+  assert.ok(!prompt.includes('Approval is recorded by the HUMAN'))
+  assert.ok(!prompt.includes('Approval is receipt-gated in flow context'))
+})
+
+test('work+autonomous decisions log follows the feature-plan layout too', () => {
+  const prompt = buildPlanPrompt({
+    mode: 'work',
+    ref: 'DP-123',
+    autonomous: true,
+    features: { ...WORK_FEATURES, specPath: 'feature-plan' },
+  })
+  assert.match(prompt, /<date>-<slug>\/decisions\.md/)
+  assert.ok(!prompt.includes('<JIRA>__<slug>.decisions.md'))
+})
+
+test('work+autonomous numbered flavor composes the autonomous plan branch beside the yolo branch', () => {
+  const prompt = buildPlanPrompt({
+    mode: 'work',
+    ref: 'DP-123',
+    autonomous: true,
+    features: { ...WORK_FEATURES, oneshotRouting: true },
+  })
+  assert.match(prompt, /Work aven flow \(autonomous variant\)\. Steps:/)
+  // the plan branch keeps the numbered shape and names the skill's autonomy
+  // branches (self-answered interview, non-interactive planner, recorded
+  // tree review, self-approval resume ladder)
+  assert.match(prompt, /\d+\. If confirmed as plan:/)
+  assert.match(prompt, /follow its AUTONOMY\s+branches/)
+  assert.match(prompt, /the planner is spawned non-interactively/)
+  assert.match(prompt, /self-approval branch at\s+plan-state "review"/)
+  assert.match(prompt, /self-approved-at/)
+  assert.match(prompt, /When the label lands: the \/flow loop advances DP-123/)
+})
+
+test('work+autonomous epicCreation=off numbered flavor writes the artifact then the autonomous tail', () => {
+  const prompt = buildPlanPrompt({
+    mode: 'work',
+    ref: 'DP-123',
+    autonomous: true,
+    features: { ...WORK_FEATURES, oneshotRouting: true, epicCreation: false },
+  })
+  assert.match(prompt, /no aven epic or\s+phase\/subtask/)
+  assert.match(prompt, /resolve_spec_path/)
+  assert.match(prompt, /self-approved-at/)
+  assert.match(prompt, /NEVER call the ad-hoc code_review tool/)
+  assert.match(prompt, /flow_decision_pause tool/)
+})
+
+// The loop refuses personal autonomous runs at loop start (PMR-CPZK 1.5),
+// so this input is unreachable in the loop — pinned defensively: the builder
+// must compose the standard gated personal prompt with ZERO autonomy leaks.
+test('personal+autonomous composes no autonomy sections', () => {
+  const prompt = buildPlanPrompt({
+    mode: 'personal',
+    ref: 'PMR-F7YM',
+    autonomous: true,
+    features: PERSONAL_FEATURES,
+  })
+  assert.ok(!prompt.includes('AUTONOMOUS'), 'no autonomy header')
+  assert.ok(!prompt.includes('(autonomous variant)'), 'no variant intro')
+  assert.ok(!prompt.includes('decisions log'), 'no decisions-log instruction')
+  assert.ok(!prompt.includes('self-approved-at'), 'no audit-note instruction')
+  assert.ok(!prompt.includes('flow_decision_pause'), 'no pause contract')
+  assert.ok(!prompt.includes('code_review'), 'no code_review prohibition')
+  assert.ok(
+    !prompt.includes('follow its AUTONOMY branches'),
+    'no skill autonomy naming',
+  )
+  // byte-identical to the standard personal prompt
+  assert.equal(prompt, PERSONAL_DEFAULT_EXPECTED)
 })
