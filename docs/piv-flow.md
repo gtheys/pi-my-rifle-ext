@@ -54,7 +54,7 @@ Config: global JSON at `~/.pi/agent/pi-flow/config.json`
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is work mode. Alias for `modes.work.roots` |
-| `modes` | `object` (`work` / `personal` blocks) | built-in defaults | Per mode: `roots` (detection prefixes), `artifactRoot` (external root for this mode's flow documents — specs, plans, notes, brainstorm), `features` (per-phase flags: `plan` five, `implement` one, `validate` six, `feedback` two). Strict blocks: unknown mode/phase/feature keys are config errors. See [piv-flow-modes.md §2](piv-flow-modes.md) for the full flag table |
+| `modes` | `object` (`work` / `personal` blocks) | built-in defaults | Per mode: `roots` (detection prefixes), `artifactRoot` (external root for this mode's flow documents — specs, plans, notes, brainstorm), `autonomous` (PMR-CPZK always-on work autonomy — true makes every work run self-driving; `modes.personal.autonomous: true` is a config error, `readConfigFile`), `features` (per-phase flags: `plan` five, `implement` one, `validate` six, `feedback` two). Strict blocks: unknown mode/phase/feature keys are config errors. See [piv-flow-modes.md §2](piv-flow-modes.md) for the full flag table |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no configured roots match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 
@@ -293,6 +293,15 @@ phases, never the model.
   (`aven show`) and only advances when the phase's completion label has
   landed. Blocking gates (`ask_user_question`) keep the run in flight, so
   they are never raced.
+- **Flags are two-token and trailing** (`parseFlowArgs`, `flow/args.ts:53`):
+  `/flow <ref> --yolo` skips the receipt gates (personal mode only — work
+  refuses at loop start, `flow/loop.ts:251`); `/flow <ref> --autonomous`
+  (PMR-CPZK) starts a self-driving work-mode run, enabled per run by the flag
+  or always-on via the `modes.work.autonomous` config (`resolveAutonomy`,
+  `flow/args.ts:35`). The shapes are mutually exclusive by construction: a
+  bare `--yolo` is the reserved picker invocation, a bare `--autonomous` is a
+  reserved token returning help (autonomy needs a ref), and any flag-first or
+  two-flag shape returns help (`flow/args.ts:64-80`).
 - **Stop-on-fail as code**: label missing after settle, a blocked phase
   gate (e.g. implement without `planned`), or aven unreadable → the loop
   writes the aven note "flow halted at <phase>: <reason>", leaves labels
