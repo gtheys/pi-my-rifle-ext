@@ -95,6 +95,13 @@ const PAGE_REASONS = ['escalation', 'human_ask_pending', 'subagent_ask_pending']
 // the validate phase. Written unconditionally into the CLONE — never into the
 // main checkout.
 const CLONE_CONFIG = {
+	// AIDEV-NOTE: PMR-CQ35 4.2 — workRoots: [] is REQUIRED for bases that pin
+	// the pre-M4D5 schema (5563/M4D5/8YDK bases predate the mode-registry
+	// migration; their suites validate the checkout's own config and fail 134
+	// tests without it — surfaced by the 5563-B replay ask, answered "add
+	// workRoots: []"). Both schema generations accept the merged shape; the
+	// live extension reads defaultMode/modes for the seam + eval arming.
+	workRoots: [],
 	defaultMode: 'personal',
 	landTestCommand: ['bun', 'run', 'test'],
 	modes: { personal: { features: { validate: { flowEval: true } } } },
