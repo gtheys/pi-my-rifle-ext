@@ -363,6 +363,46 @@ test('featuresSnapshotForJournal: a validate-only custom set journals ONLY the v
   assert.deepEqual(snapshot, { validate: customValidate })
 })
 
+test('freeze per phase: a validate-only record leaves the PLAN reader at the built-in defaults (review fix round)', async () => {
+  await withIsolatedAgentDir(async () => {
+    // The PMR-DNSP writer omits DEFAULT phases: a run whose only override
+    // is non-plan (e.g. features.validate.flowEval) journals a record with
+    // NO plan member. The plan reader must answer the journaled mode's
+    // built-in plan defaults — never null (a null read wedges the oneshot
+    // exemption legs and skips the plan-prompt journaled override).
+    await journalRunStartPhaseFeatures('PMR-DNS06', {
+      validate: CUSTOM_VALIDATE,
+    })
+    assert.deepEqual(
+      await readRunValidateFeatures('PMR-DNS06'),
+      CUSTOM_VALIDATE,
+    )
+    assert.deepEqual(
+      await readRunFeatures('PMR-DNS06'),
+      BUILTIN_MODES.personal.features.plan,
+    )
+    assert.deepEqual(
+      await readRunImplementFeatures('PMR-DNS06'),
+      BUILTIN_MODES.personal.features.implement,
+    )
+    assert.deepEqual(
+      await readRunFeedbackFeatures('PMR-DNS06'),
+      BUILTIN_MODES.personal.features.feedback,
+    )
+  })
+})
+
+test('freeze per phase: a corrupt array-shaped features record fails closed for EVERY reader (review fix round)', async () => {
+  await withIsolatedAgentDir(async () => {
+    const corrupt = [] as unknown as RunPhaseFeatures
+    await journalRunStartPhaseFeatures('PMR-DNS07', corrupt)
+    assert.equal(await readRunFeatures('PMR-DNS07'), null)
+    assert.equal(await readRunImplementFeatures('PMR-DNS07'), null)
+    assert.equal(await readRunValidateFeatures('PMR-DNS07'), null)
+    assert.equal(await readRunFeedbackFeatures('PMR-DNS07'), null)
+  })
+})
+
 test('resumeSeedFromEvents: valid per-phase members carry, invalid members do not (PMR-DNSP)', () => {
   const events: FlowRunEvent[] = [
     {

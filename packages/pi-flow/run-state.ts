@@ -1574,6 +1574,16 @@ export function runFeaturesFromEvents(
     if (event.kind !== 'run-start') continue
     if (event.features === undefined) {
       features = builtinPlanFeatures(event.mode)
+    } else if (!isFeaturesRecord(event.features)) {
+      // a corrupt RECORD (non-object / array) fails closed — the same
+      // treatment every per-phase reader gives it (review fix round, P3)
+      features = null
+    } else if (event.features.plan === undefined) {
+      // absent plan member (plan-only-era journals keep the member; the
+      // PMR-DNSP writer omits DEFAULT phases, so a record carrying only
+      // other phases' members is well-formed) = the same absent-key
+      // fallback as a record-less run-start
+      features = builtinPlanFeatures(event.mode)
     } else if (isPlanFeatureSnapshot(event.features.plan)) {
       features = event.features.plan
     } else {
@@ -1581,6 +1591,20 @@ export function runFeaturesFromEvents(
     }
   }
   return features
+}
+
+/**
+ * Runtime shape guard for the journaled per-phase features record: a
+ * non-null, non-array object. A record that fails this (e.g. a hand-edited
+ * `"features": []`) is a CORRUPT event — every per-phase reader fails
+ * closed on it (never the built-in-defaults fallback, never a partial
+ * trust). Added in the PMR-DNSP review fix round; restores the pre-DNSP
+ * corrupt-shape contract across the widened readers.
+ */
+function isFeaturesRecord(value: unknown): value is RunPhaseFeatures {
+  if (typeof value !== 'object' || value === null) return false
+  if (Array.isArray(value)) return false
+  return true
 }
 
 /**
@@ -1597,6 +1621,8 @@ export function runImplementFeaturesFromEvents(
     if (event.kind !== 'run-start') continue
     if (event.features === undefined) {
       features = builtinImplementFeatures(event.mode)
+    } else if (!isFeaturesRecord(event.features)) {
+      features = null
     } else if (event.features.implement === undefined) {
       // absent phase member (plan-only or other-phase-only record) =
       // the same absent-key fallback as a record-less run-start
@@ -1624,6 +1650,8 @@ export function runValidateFeaturesFromEvents(
     if (event.kind !== 'run-start') continue
     if (event.features === undefined) {
       features = builtinValidateFeatures(event.mode)
+    } else if (!isFeaturesRecord(event.features)) {
+      features = null
     } else if (event.features.validate === undefined) {
       // absent phase member (plan-only or other-phase-only record) =
       // the same absent-key fallback as a record-less run-start
@@ -1651,6 +1679,8 @@ export function runFeedbackFeaturesFromEvents(
     if (event.kind !== 'run-start') continue
     if (event.features === undefined) {
       features = builtinFeedbackFeatures(event.mode)
+    } else if (!isFeaturesRecord(event.features)) {
+      features = null
     } else if (event.features.feedback === undefined) {
       // absent phase member (plan-only or other-phase-only record) =
       // the same absent-key fallback as a record-less run-start
