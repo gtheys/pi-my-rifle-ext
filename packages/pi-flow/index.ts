@@ -120,6 +120,7 @@ import {
   splitGateValue,
   TICKET_ROW_VALUE,
 } from './flow/picker.ts'
+import { PROMPT_VARIANT_ENV } from './flow/prompt-variant.ts'
 import { deleteGroup, fetchGroupBody } from './flow/push.ts'
 import {
   type ReconcileCommandDeps,
@@ -2780,7 +2781,7 @@ export default function (
       // per replay, so PI_FLOW_PROMPT_VARIANT is the natural per-process
       // injection (a session/CI override per the repo env-var policy).
       // Empty/unset = arm A: prompts and journal lines stay byte-identical.
-      const envVariant = process.env.PI_FLOW_PROMPT_VARIANT
+      const envVariant = process.env[PROMPT_VARIANT_ENV]
       if (envVariant !== undefined && envVariant.length > 0) {
         promptInput.variant = envVariant
       }
