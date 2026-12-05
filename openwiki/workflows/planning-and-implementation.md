@@ -56,10 +56,19 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
    which auto-resumes the paused run in the same session, then the
    receipt-gated `spec_approve` goes through); personal: now also delegates to the `feature-plan-aven`
    skill (the old split-gate module was removed); a personal oneshot skips the
-   spec-approval gate AND the receipt requirement — tickets carrying the `oneshot`
-   label are exempt at both check sites (commit d9cff0b), so `flow_phase_complete(plan)`
-   applies `planned` receipt-free; the plan route (non-oneshot) still needs the human's
-   `/flow answer <ref> approve` receipt before `flow_phase_complete(plan)` applies `planned`.
+   spec-approval gate AND the receipt requirement — the plan-gate exemption
+   fires from the run-start `oneshot` snapshot, or mid-run when the plan loop's
+   route gate journaled an epoch-current `ok=true` `plan.route-confirmed`
+   step-output AND the live `oneshot` label is set (PMR-AYMZ; the exemption
+   itself dates to commit d9cff0b, PMR-N0D5 made it journal-first), so
+   `flow_phase_complete(plan)` applies `planned` receipt-free; a mid-run label
+   alone still refuses, and its recovery is re-running `/flow <ref>` — never
+   `/flow answer <ref> approve` (a oneshot has no plan file, so the approve
+   receipt cannot bind). The confirmed-route leg is plan-gate ONLY:
+   `spec_approve` deliberately keeps the strict journal-first snapshot
+   exemption. The plan route (non-oneshot) still needs the human's
+   `/flow answer <ref> approve` receipt before `flow_phase_complete(plan)`
+   applies `planned`.
 2. **Implement** — gate: `planned` required; worktree isolation; routes
    bug / plan / oneshot; retry budget **3 total attempts** (the 3rd failure
    escalates and refuses further attempts) → blocked + escalate →

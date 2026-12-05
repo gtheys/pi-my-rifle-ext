@@ -18,6 +18,13 @@
 // design. A failed labels read on the fallback path is NOT a new failure
 // mode: it falls through to the legacy gate, mirroring approveSpec's own
 // oneshot check.
+// AIDEV-NOTE: PMR-AYMZ — the PLAN gate in tools/phase-complete.ts
+// additionally honors a mid-run confirmed oneshot route (epoch-current
+// ok=true plan.route-confirmed step-output AND the live oneshot label).
+// spec_approve deliberately does NOT: a true oneshot never enters spec
+// review (the oneshot route skips the plan file and approval entirely), so
+// the broader leg is unreachable here and this gate keeps the strict
+// journal-first snapshot exemption.
 // AIDEV-NOTE: PMR-CD46 — single-use dedup realized via receipt adoption:
 // a stored {ref, command:'spec_approve', target:'plan'} receipt (recorded
 // best-effort after a prior successful approval, PMR-4S6V machinery) is

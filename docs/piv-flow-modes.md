@@ -186,7 +186,7 @@ stateDiagram-v2
 
 | Phase | Completion label | Who writes it | Gate that must pass first |
 | --- | --- | --- | --- |
-| plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt (PMR-N0D5: bound to the current plan revision; stale answer refuses with a re-answer recovery) · personal oneshot: exempt (run-start snapshot when a journal exists, live label standalone) |
+| plan | `planned` | `flow_phase_complete(phase=plan)` | work: none extra · personal plan route: human approve receipt (PMR-N0D5: bound to the current plan revision; stale answer refuses with a re-answer recovery) · personal oneshot: exempt (run-start snapshot when a journal exists, live label standalone, OR — PMR-AYMZ — an epoch-current ok=true `plan.route-confirmed` step-output journaled in this run together with the live `oneshot` label; a mid-run label alone refuses with the re-run `/flow <ref>` recovery, never the approve answer) |
 | implement | `active` | `flow_phase_complete(phase=implement)` | all subtask work green and committed; retry budget 3 not exhausted |
 | validate | `review-passed` | `flow_phase_complete(phase=validate)` | mode gate chain (section 5 and 6) |
 | feedback | `done` | `flow_phase_complete(phase=feedback)` | every finding fixed or ticketed (work) · PR delivered + outcome summary exists (personal) |
@@ -345,7 +345,7 @@ sequenceDiagram
 | Phase | Gate | You or agent | Source |
 | --- | --- | --- | --- |
 | plan | size-check route confirm | **you** | `plan/prompt.ts:95-101` |
-| plan | oneshot exemption | automatic — no receipt, no `plan.md` | `plan/prompt.ts:102-110` |
+| plan | oneshot exemption | automatic — no receipt, no `plan.md`: the run-start snapshot, or mid-run an epoch-current ok=true `plan.route-confirmed` step-output journaled with `flow_submit` plus the live `oneshot` label (PMR-AYMZ); the label alone mid-run refuses — re-run `/flow <ref>`, never the approve answer | plan-gate block (`tools/phase-complete.ts:379-410`); prompt steps 3-4 (`plan/prompt.ts:152-170`) |
 | plan | spec approval | **you**: `/flow answer <ref> approve` | `plan/prompt.ts:119-127`, `tools/phase-complete.ts:142-197` |
 | implement | worktree, never the main checkout | agent | `implement/prompt.ts:21` |
 | implement | retry budget 3 | agent reports; **you** on escalation | `tools/run-attempt.ts` |
@@ -387,7 +387,7 @@ note and the loop routes back to implement.
 | Jira ID handling | local epic, `jira-ref` metadata, dep-linked to the synced ticket (`flow/jira-ref.ts`) | refused (`index.ts:1495-1497`) |
 | Plan artifact | `notes/specs/<JIRA>__<slug>.md` | `<repo>/<date>-<slug>/plan.md` |
 | Plan skill | `feature-plan-aven` unchanged | size check, then the same skill |
-| Oneshot escape | none | yes (`oneshot` label, no receipt) |
+| Oneshot escape | none | yes (`oneshot` label, no receipt — run-start snapshot or a journaled `plan.route-confirmed` step-output with the live label, PMR-AYMZ) |
 | Branch | `jira_create_branch` tool, parent `develop` | `feat/<REF>-<slug>` via the worktree tool |
 | Worktree | always | always |
 | Commit message | conventional, Jira link | `type(scope): [REF] subject` |
