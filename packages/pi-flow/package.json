@@ -159,6 +159,7 @@
     "spec-review/publish.ts",
     "tools/code-review-parse.ts",
     "tools/code-review.ts",
+    "tools/decision-pause.ts",
     "tools/deviation.ts",
     "tools/flow-eval.ts",
     "tools/flow-submit.ts",
