@@ -212,6 +212,12 @@ the out: "...or say 'use your judgment' and I'll pick
 sensible defaults." If the user defers, pick defaults and mark them as
 assumptions.
 
+**Autonomous run** (`PI_FLOW_AUTONOMOUS=1`): skip the interactive interview.
+Derive the answers from the ticket's contract note (Goal / Behavior / Done
+when / Constraints / Verification / Out of scope) and the scout findings;
+self-answer remaining questions with the safest reasonable default, mark
+each as an assumption, and record every answer in the decisions log.
+
 ### 5. Contract on the feature ticket
 
 Aven tickets already carry a title + description, so no task creation. Record
@@ -278,6 +284,11 @@ subagent({
 });
 ```
 
+**Autonomous run** (`PI_FLOW_AUTONOMOUS=1`): spawn the planner WITHOUT
+`interactive: true`, inline the interview answers in the task, and add to
+the task text: "Do not ask the user questions. Record marked assumptions
+and technical decisions in the decisions log."
+
 The planner runs its own methodology (requirements, approaches, premortem,
 plan) with the user — don't re-specify that. Your job is context. The planner
 designs the phase breakdown inside plan.md; the aven tree is materialized
@@ -340,6 +351,13 @@ gate, and `spec_approve` refuses fail-closed without the receipt — the
 agent never runs the raw `aven edit --metadata plan-state=approved` in
 flow context. **Standalone** usage of this skill (no pi-flow) keeps the
 explicit "approve <REF>" word as the gate, exactly as written here.
+
+Under autonomy (pi-flow context, `PI_FLOW_AUTONOMOUS=1`), the approval
+signal is the autonomous self-approval: write the audit aven note
+`self-approved-at: <plan revision>` (sha256 of the plan file), call
+`spec_approve` (the autonomous exemption leg accepts it), then proceed.
+`/flow answer <REF> approve` remains the human override.
+
 Check state first — if `plan-state` is `draft`/`review`, stop: the plan is
 not approved; offer to iterate instead (back to stage 1's planner with the
 existing plan.md). On approval:
@@ -377,6 +395,10 @@ Sort children by the `N.`/`N.M` title prefix client-side. Present the list to
 the user and ask them to review both `plan.md` and the tree. Fixups go
 through the contract commands.
 
+**Autonomous run** (`PI_FLOW_AUTONOMOUS=1`): do not present the list for
+review — record the tree summary in the decisions log and as an aven note,
+then finish.
+
 ### Fallback — no `subagent` tool
 
 Resolve the artifact path first (step 2 — the resolver tools do not need the
@@ -409,6 +431,8 @@ metadata from JSON output (upgrade to JSON when aven gains
   `plan-state=approved`, publish as in stage 2: run `/spec-publish <REF>`
   (pi-flow command; if the extension is not installed, publish manually per
   the stage 2 instructions). A publish failure never rolls back the approval.
+  - Autonomous run (`PI_FLOW_AUTONOMOUS=1`) → take the self-approval branch
+    (audit note + `spec_approve`); do not wait for a human answer.
 - `plan-state=approved` → tree missing → stage 2; tree exists → route to
   `implement-plan-aven`.
 
