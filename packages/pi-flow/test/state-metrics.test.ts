@@ -317,6 +317,30 @@ test('subagent_ask_pending is in the reason vocabulary and buckets as a human wa
   )
 })
 
+// PMR-CPZK — the autonomous decision pause passes the same FLOW_REASONS
+// vocabulary filter (an unregistered reason would be silently DROPPED there,
+// hiding the pause from the Waiting-on-me board exactly like the
+// subagent_ask_pending failure mode above). Pinned as a rendered line.
+test('autonomous_decision_pending is in the reason vocabulary and buckets as a human wait', () => {
+  const events = [
+    runStart(),
+    change('waiting_machine', 'subagent_in_flight', shift(0)),
+    change('waiting_human', 'autonomous_decision_pending', shift(60)),
+    change('running', '', shift(160)),
+  ]
+  assert.deepEqual(waitEntries(scanStateWindows(events).seconds), [
+    ['machine', 'subagent_in_flight', 60],
+    ['human', 'autonomous_decision_pending', 100],
+  ])
+  const lines = renderStateMetricLines(REF, events)
+  assert.ok(
+    lines.includes(
+      `pi_flow_wait_seconds{ref="${REF}",wait_kind="human",reason="autonomous_decision_pending"} 100`,
+    ),
+    lines.join('\n'),
+  )
+})
+
 test('wait_kind comes from the reason, not the state label', () => {
   // The plan derives wait_kind from the reason enum; a drifted writer that
   // pairs a human reason with waiting_machine still buckets as human.
