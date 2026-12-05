@@ -42,6 +42,7 @@ import {
   readJiraRef,
   readPlanRevision,
   readPlanState,
+  readSelfApprovedRevision,
   removeAvenLabel,
   setAvenSessionCwd,
   writeAvenNote,
@@ -195,6 +196,7 @@ import {
   createEffectJournal,
   type FlowRunEvent,
   featuresSnapshotForJournal,
+  isAutonomousRunCurrent,
   isYoloRun,
   isYoloRunCurrent,
   projectRunState,
@@ -1648,6 +1650,13 @@ export default function (
     // loop, else no exemption). The close-out dispatch above keeps isYoloRun
     // (terminal-run close-out semantics are pinned, ISC-A-4).
     isYoloRunCurrent,
+    // AIDEV-NOTE: PMR-CPZK — the FOURTH plan-gate exemption leg gets the
+    // epoch-aware autonomy reader + the fail-closed self-approval
+    // audit-note reader. The tool also carries these as production
+    // defaults, but they are passed here explicitly so this seam keeps
+    // naming every production reader the plan gate consults.
+    isAutonomousRunCurrent,
+    readSelfApprovedRevision,
   )
   // AIDEV-NOTE: the durable answer-side landing routes are both gone: the
   // head-unpinned route (PMR-R5VB readReviewAnswer) was removed earlier, and

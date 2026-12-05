@@ -27,6 +27,7 @@ import {
   recordRunEvent,
 } from '../run-state.ts'
 import { registerPhaseCompleteTool } from '../tools/phase-complete.ts'
+import { sha256Hex } from '../validate/gate-target.ts'
 import { mkTmpDir } from './tmpdir.ts'
 
 const BIN_DIR = mkTmpDir('pi-flow-pc-bin-')
@@ -45,6 +46,16 @@ const LABELS_READ_FAILS = path.join(BIN_DIR, 'labels-read-fails')
 // label — the aven-exit-0-on-error silent failure the writeAvenLabel
 // reread must catch (the exec alone is not proof of a gate transition).
 const EDIT_SILENT = path.join(BIN_DIR, 'edit-silent')
+// PMR-CPZK: the plan file whose content hash the REAL readPlanRevision
+// computes through the shim's plan-path metadata block; PLAN_PATH_FILE's
+// content is the served plan-path value (trailing newline so `cat` does
+// not run the value into the EOF delimiter, same note as
+// receipt-freshness.test.ts). Absent PLAN_PATH_FILE = no plan-path
+// metadata = unresolvable live plan revision (the fail-closed leg).
+const PLAN_FILE = path.join(BIN_DIR, 'plan.md')
+const PLAN_PATH_FILE = path.join(BIN_DIR, 'plan-path.txt')
+const PLAN_REV_CURRENT = '# autonomous plan — current\n'
+const PLAN_REV_STALE = '# autonomous plan — superseded\n'
 // `aven edit <ref> --label <label>` appends the label to LABEL_STATE (or
 // exits non-zero when EDIT_FAILS exists, to simulate a write failure);
 // `aven show <ref> --json` prints the ticket with the stored labels.
@@ -65,6 +76,12 @@ const SHIM = [
   '    echo "metadata field_id=f1 key=spec-answer"',
   '    echo "value<<EOF"',
   `    cat "${ANSWER_FILE}"`,
+  '    echo "EOF"',
+  '  fi',
+  `  if [ -f "${PLAN_PATH_FILE}" ]; then`,
+  '    echo "metadata field_id=f2 key=plan-path"',
+  '    echo "value<<EOF"',
+  `    cat "${PLAN_PATH_FILE}"`,
   '    echo "EOF"',
   '  fi',
   '  exit 0',
@@ -162,6 +179,11 @@ function phaseCompleteExecute(
   deps?: {
     readMode?: (ref: string) => Promise<'work' | 'personal' | null>
     prEffect?: (ref: string) => Promise<PrEffectProbe>
+    // PMR-CPZK — the 4th plan-gate exemption leg's injectables; absent
+    // members keep the tool's production defaults (the epoch-aware journal
+    // read + the fail-closed audit-note read).
+    isAutonomousRun?: (ref: string) => Promise<boolean>
+    selfApproved?: (ref: string) => Promise<string | null>
   },
 ): PhaseCompleteExecute {
   let execute: PhaseCompleteExecute | undefined
@@ -177,6 +199,9 @@ function phaseCompleteExecute(
     isYoloRunFn,
     deps?.readMode,
     deps?.prEffect,
+    undefined,
+    deps?.isAutonomousRun,
+    deps?.selfApproved,
   )
   if (!execute) throw new Error('flow_phase_complete tool not registered')
   return execute
@@ -589,6 +614,148 @@ test('plan fresh path: yolo read failure refuses (fail-closed via default reader
     const result = await execute('y3', { ref: 'PMR-TEST', phase: 'plan' })
     assert.equal(result.isError, true)
     assert.match(result.content[0].text, /\/flow answer PMR-TEST approve/)
+    assert.equal(receipts.entries.length, 0)
+    assert.equal(existsSync(LABEL_STATE), false)
+  })
+})
+
+// AIDEV-NOTE: PMR-CPZK — the FOURTH plan-gate exemption leg (autonomous run
+// + self-approval audit note). The injected isAutonomousRun is the journaled
+// autonomy bit's test stand-in (the agent cannot self-grant it — same
+// provenance shape as the yolo flag twins above); the injected selfApproved
+// is the audit-note reader's stand-in, while the LIVE plan revision comes
+// from the real readPlanRevision through the fake aven shim (plan-path
+// metadata → PLAN_FILE), so the pin must equal the served plan file's sha256
+// to exempt. Any null read (missing note, unresolvable plan revision)
+// refuses fail-closed toward the human override.
+test('plan fresh path: autonomous run with a valid self-approval pin completes receipt-free (PMR-CPZK)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  rmSync(ANSWER_FILE, { force: true })
+  rmSync(PLAN_PATH_FILE, { force: true })
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  writeFileSync(PLAN_PATH_FILE, `${PLAN_FILE}\n`)
+  const receipts = memReceipts({ requireLabelWritten: true })
+  const execute = phaseCompleteExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => sha256Hex(PLAN_REV_CURRENT),
+  })
+  await withFakeAven(async () => {
+    // ANSWER_FILE is absent: the only way this completes is the autonomous
+    // leg skipping the receipt read entirely (ISC-6).
+    const result = await execute('a1', { ref: 'PMR-TEST', phase: 'plan' })
+    assert.equal(result.isError, undefined)
+    assert.match(result.content[0].text, /planned/)
+    assert.match(readFileSync(LABEL_STATE, 'utf8'), /planned/)
+    assert.equal(receipts.entries.length, 1)
+    assert.deepEqual(receipts.entries[0], {
+      ref: 'PMR-TEST',
+      command: 'flow_phase_complete',
+      target: 'plan',
+    })
+  })
+})
+
+test('plan fresh path: autonomous run without a self-approval note refuses with the recovery (PMR-CPZK)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  rmSync(ANSWER_FILE, { force: true })
+  rmSync(PLAN_PATH_FILE, { force: true })
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  writeFileSync(PLAN_PATH_FILE, `${PLAN_FILE}\n`)
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => null,
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a2', { ref: 'PMR-TEST', phase: 'plan' })
+    assert.equal(result.isError, true)
+    // The recovery names the exact note format (ISC-13) ... and keeps the
+    // human override named.
+    assert.match(result.content[0].text, /self-approved-at: <plan-revision>/)
+    assert.match(result.content[0].text, /sha256 of the plan file/)
+    assert.match(result.content[0].text, /\/flow answer PMR-TEST approve/)
+    // Ordering proof: the self-approval recovery fires BEFORE the receipt
+    // read — the human-gate text must not be what the agent sees.
+    assert.doesNotMatch(
+      result.content[0].text,
+      /no human approval receipt for plan/,
+    )
+    assert.equal(receipts.entries.length, 0)
+    assert.equal(existsSync(LABEL_STATE), false)
+  })
+})
+
+test('plan fresh path: autonomous run with a stale self-approval pin refuses (PMR-CPZK)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  rmSync(ANSWER_FILE, { force: true })
+  rmSync(PLAN_PATH_FILE, { force: true })
+  // The plan file holds the CURRENT revision; the note pins the superseded
+  // one — the pin must be re-written after any plan edit.
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  writeFileSync(PLAN_PATH_FILE, `${PLAN_FILE}\n`)
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => sha256Hex(PLAN_REV_STALE),
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a3', { ref: 'PMR-TEST', phase: 'plan' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /self-approved-at: <plan-revision>/)
+    assert.match(
+      result.content[0].text,
+      /re-write the note after any plan edit/,
+    )
+    assert.match(result.content[0].text, /\/flow answer PMR-TEST approve/)
+    assert.equal(receipts.entries.length, 0)
+    assert.equal(existsSync(LABEL_STATE), false)
+  })
+})
+
+test('plan fresh path: non-autonomous ref keeps the byte-identical gate (PMR-CPZK)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  rmSync(ANSWER_FILE, { force: true })
+  rmSync(PLAN_PATH_FILE, { force: true })
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts, async () => false, {
+    isAutonomousRun: async () => false,
+    // Deliberately explosive: the leg's reads must short-circuit for
+    // non-autonomous runs — a consulted reader would turn this into a
+    // generic tool error instead of today's byte-identical refusal.
+    selfApproved: async () => {
+      throw new Error('selfApproved must not be read for non-autonomous runs')
+    },
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a4', { ref: 'PMR-TEST', phase: 'plan' })
+    assert.equal(result.isError, true)
+    assert.equal(
+      result.content[0].text,
+      'flow_phase_complete refused: no human approval receipt for plan on PMR-TEST — the human must run /flow answer PMR-TEST approve (human-only slash command; the receipt is the exact-ref-guarded aven spec-answer metadata). Found: none/unreadable. After the human answers, re-call flow_phase_complete.',
+    )
+    assert.equal(receipts.entries.length, 0)
+    assert.equal(existsSync(LABEL_STATE), false)
+  })
+})
+
+test('plan fresh path: unresolvable live plan revision fails the autonomous leg closed (PMR-CPZK)', async () => {
+  rmSync(LABEL_STATE, { force: true })
+  rmSync(ANSWER_FILE, { force: true })
+  // No PLAN_PATH_FILE: the shim serves no plan-path metadata, so the REAL
+  // readPlanRevision returns null even though the note reader carries a
+  // valid-looking pin — the leg must refuse, never pass on a partial read.
+  rmSync(PLAN_PATH_FILE, { force: true })
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  const receipts = memReceipts()
+  const execute = phaseCompleteExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => sha256Hex(PLAN_REV_CURRENT),
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a5', { ref: 'PMR-TEST', phase: 'plan' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /self-approved-at: <plan-revision>/)
+    assert.match(result.content[0].text, /failed plan-revision read/)
     assert.equal(receipts.entries.length, 0)
     assert.equal(existsSync(LABEL_STATE), false)
   })
