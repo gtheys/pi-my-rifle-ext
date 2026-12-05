@@ -167,6 +167,53 @@ test('start: work-mode yolo is refused loudly and never starts', async () => {
   assert.equal(h.notifications[0].level, 'warning')
 })
 
+test('start: work-mode autonomous passes the choke point and sends the prompt', async () => {
+  // PMR-CPZK 1.5 — work+autonomous is the blessed shape (ISC-1): it starts
+  // like any other run AND stamps PI_FLOW_AUTONOMOUS so worker subagents
+  // see the self-driving contract.
+  const h = makeHarness([])
+  const env: Record<string, string | undefined> = {}
+  h.deps.env = env
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ref: 'TP-1',
+    phase: 'plan',
+    promptInput: { ...PROMPT_INPUT, mode: 'work', autonomous: true },
+    autonomous: true,
+  })
+  assert.equal(loop.isActive(), true)
+  assert.equal(h.sent.length, 1, 'one phase prompt sent')
+  assert.equal(h.notifications.length, 0, 'no refusal warning')
+  assert.equal(env.PI_FLOW_REF, 'TP-1')
+  assert.equal(env.PI_FLOW_AUTONOMOUS, '1')
+})
+
+test('start: personal-mode autonomous is refused loudly and never starts', async () => {
+  // PMR-CPZK 1.5 Layer 2 — the choke point beside the PMR-ZRMQ yolo refusal:
+  // it reads the MERGED bit, so it covers the --autonomous flag, the
+  // modes.work.autonomous config, and journaled-seed resumes alike. The
+  // refusal names --yolo, personal mode's per-run alternative (same wording
+  // contract as resolveAutonomy in flow/args.ts).
+  const h = makeHarness([])
+  const env: Record<string, string | undefined> = {}
+  h.deps.env = env
+  const loop = createFlowLoop(h.deps)
+  await loop.start({
+    ref: 'TP-1',
+    phase: 'plan',
+    promptInput: { ...PROMPT_INPUT, autonomous: true },
+    autonomous: true,
+  })
+  assert.equal(loop.isActive(), false)
+  assert.equal(h.sent.length, 0, 'no phase prompt sent')
+  assert.equal(h.events.length, 0, 'nothing journaled')
+  assert.equal(h.notifications.length, 1)
+  assert.match(h.notifications[0].message, /--autonomous is work-mode only/)
+  assert.match(h.notifications[0].message, /--yolo/)
+  assert.equal(h.notifications[0].level, 'warning')
+  assert.equal(env.PI_FLOW_REF, undefined, 'env never stamped on refusal')
+})
+
 test('start: the plan prompt composes from the JOURNALED feature set (PMR-M4D5 2.2)', async () => {
   // The loop injects phase prompts for a live run: the plan prompt must read
   // the journaled run-start snapshot, NOT the input's freshly-resolved set —

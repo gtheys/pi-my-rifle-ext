@@ -30,6 +30,10 @@ export const FLOW_ENV_KEYS = [
   // AIDEV-NOTE (yolo plan 2.1): '1' when the run started with --yolo (no
   // gates). Worker subagents read it to skip gate behavior.
   'PI_FLOW_YOLO',
+  // AIDEV-NOTE: PMR-CPZK — '1' when the run started autonomous (work-mode
+  // self-driving: self-approval, decisions log). Worker subagents read it
+  // beside PI_FLOW_YOLO to skip human-gate behavior.
+  'PI_FLOW_AUTONOMOUS',
 ] as const
 
 export type FlowEnv = Record<string, string | undefined>
@@ -71,6 +75,8 @@ export interface StampExtras {
   mode?: 'work' | 'personal'
   /** --yolo run: stamp PI_FLOW_YOLO for worker visibility. */
   yolo?: boolean
+  /** Autonomous run (work mode only): stamp PI_FLOW_AUTONOMOUS for worker visibility. */
+  autonomous?: boolean
 }
 
 export function stampFlowStart(
@@ -91,10 +97,12 @@ export function stampFlowStart(
   }
   env.PI_FLOW_REF = ref
   env.PI_FLOW_PHASE = phase
-  // a stale tracking ref/mode/yolo from a superseded run must never survive
+  // a stale tracking ref/mode/yolo/autonomous from a superseded run must
+  // never survive
   delete env.PI_FLOW_TRACK_REF
   delete env.PI_FLOW_MODE
   delete env.PI_FLOW_YOLO
+  delete env.PI_FLOW_AUTONOMOUS
   if (extras?.trackRef !== undefined && FLOW_VALUE_RE.test(extras.trackRef)) {
     env.PI_FLOW_TRACK_REF = extras.trackRef
   }
@@ -103,6 +111,9 @@ export function stampFlowStart(
   }
   if (extras?.yolo === true) {
     env.PI_FLOW_YOLO = '1'
+  }
+  if (extras?.autonomous === true) {
+    env.PI_FLOW_AUTONOMOUS = '1'
   }
   let generated = newTraceparent(rng)
   if (!TRACEPARENT_RE.test(generated)) {

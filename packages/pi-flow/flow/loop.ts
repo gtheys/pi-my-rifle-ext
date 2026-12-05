@@ -255,6 +255,21 @@ class FlowLoopImpl implements FlowLoop {
       )
       return
     }
+    // AIDEV-NOTE: PMR-CPZK — autonomy is WORK-mode only. Layer-2 choke point
+    // beside the PMR-ZRMQ yolo refusal above: resolveAutonomy (flow/args.ts)
+    // already refuses the fresh flag+personal request at the entry gate, but
+    // the MERGED (seed-effective) bit can still be personal+autonomous on a
+    // journaled-seed resume whose mode drifted, so refuse here where the
+    // check covers the --autonomous flag, the modes.work.autonomous config,
+    // and journaled-seed resumes alike. The message names --yolo, personal
+    // mode's per-run alternative (same wording contract as resolveAutonomy).
+    if (input.autonomous === true && input.promptInput.mode === 'personal') {
+      this.deps.notify(
+        `/flow ${input.ref}: --autonomous is work-mode only — personal mode runs ungated with --yolo. Remove --autonomous (or the modes.work.autonomous config) to run here.`,
+        'warning',
+      )
+      return
+    }
     if (this.settle.state !== null) {
       this.deps.notify(
         `/flow: superseding active flow for ${this.settle.state.ref} with ${input.ref}`,
@@ -275,6 +290,7 @@ class FlowLoopImpl implements FlowLoop {
         trackRef: input.trackRef,
         mode: input.promptInput.mode,
         yolo: input.yolo,
+        autonomous: input.autonomous,
       },
     )
     this.deps.onFlowEnvChange?.()
