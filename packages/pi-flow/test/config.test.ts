@@ -672,6 +672,27 @@ test('readConfigFile: custom implement/validate/feedback feature sets accepted a
   })
 })
 
+// PMR-8W15 — the planEval boolean is strict like its siblings: true parses
+// and reads back; a non-boolean is a config error naming the key path (an
+// unknown plan-feature sibling key is already pinned by the jiraRefz test
+// above).
+test('readConfigFile: features.plan.planEval true parses; non-boolean throws naming the path (PMR-8W15)', async (t) => {
+  const ok = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { personal: { features: { plan: { planEval: true } } } },
+  })
+  const cfg = await readConfigFile(ok)
+  assert.deepEqual(cfg.modes?.personal?.features?.plan, { planEval: true })
+  const bad = await modesConfigWith(t, {
+    workRoots: [],
+    modes: { work: { features: { plan: { planEval: 'yes' } } } },
+  })
+  await assert.rejects(
+    readConfigFile(bad),
+    /modes\/work\/features\/plan\/planEval/,
+  )
+})
+
 // PMR-XAS2 — the flowEval boolean is strict like its siblings: true parses
 // and reads back; a non-boolean is a config error naming the key path.
 test('readConfigFile: features.validate.flowEval true parses; non-boolean throws naming the path (PMR-XAS2)', async (t) => {
@@ -765,6 +786,7 @@ test('loadConfigFile → resolveModeRegistry: defaults replicate the legacy dete
     avenDirectRead: false,
     epicCreation: true,
     oneshotRouting: false,
+    planEval: false,
     specPath: 'jira-spec',
   })
   assert.deepEqual(registry.modes.personal.features.plan, {
@@ -772,6 +794,7 @@ test('loadConfigFile → resolveModeRegistry: defaults replicate the legacy dete
     avenDirectRead: true,
     epicCreation: true,
     oneshotRouting: true,
+    planEval: false,
     specPath: 'feature-plan',
   })
   assert.equal(registry.defaultMode, 'personal')

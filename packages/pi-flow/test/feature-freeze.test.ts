@@ -73,6 +73,7 @@ const CUSTOM_FEATURES: PlanFeatureSet = {
   avenDirectRead: true,
   epicCreation: false,
   oneshotRouting: false,
+  planEval: false,
   specPath: 'jira-spec',
 }
 
@@ -104,6 +105,7 @@ const EDITED_FEATURES: PlanFeatureSet = {
   avenDirectRead: false,
   epicCreation: true,
   oneshotRouting: true,
+  planEval: false,
   specPath: 'feature-plan',
 }
 
@@ -292,6 +294,53 @@ test('freeze: flowEval round trip — journaled true reads back; default set jou
       kind: 'run-start',
       at: '2026-12-03T07:00:00.000Z',
       ref: 'PMR-FR06B',
+      mode: 'work',
+    })
+    const line = JSON.parse(readFileSync(journalPath, 'utf8').trim()) as Record<
+      string,
+      unknown
+    >
+    assert.equal('features' in line, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// AIDEV-NOTE: PMR-8W15 — the planEval key rides the established per-phase
+// freeze contract: a journaled plan snapshot carrying planEval: true reads
+// back true through the fail-closed validator (readRunPhaseFeatures), and
+// the built-in planEval: false stays inside omit-when-default — a
+// default-config run-start never gains a features key just because the
+// registry grew.
+test('freeze: planEval round trip — journaled true reads back; default set journals no features key', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStart('PMR-FR07', 'work', {
+      plan: { ...BUILTIN_MODES.work.features.plan, planEval: true },
+    })
+    const phases = await readRunPhaseFeatures('PMR-FR07')
+    assert.ok(phases !== null)
+    assert.equal(phases.plan?.planEval, true)
+    // The untouched phases fall back to the journaled mode's built-ins.
+    assert.deepEqual(phases.implement, {
+      ...BUILTIN_MODES.work.features.implement,
+    })
+    // Default-config write seam: planEval: false equals the built-in
+    // default → every phase omits → the run-start line carries no features
+    // key.
+    assert.equal(
+      featuresSnapshotForJournal('work', BUILTIN_MODES.work.features),
+      undefined,
+    )
+  })
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-flow-freeze-planeval-'))
+  try {
+    const statePath = runStatePath(dir, 'PMR-FR07B')
+    assert.ok(statePath !== null)
+    const journalPath = `${statePath.slice(0, -'.json'.length)}.journal.jsonl`
+    await recordRunEvent(dir, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-FR07B',
       mode: 'work',
     })
     const line = JSON.parse(readFileSync(journalPath, 'utf8').trim()) as Record<

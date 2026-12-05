@@ -9,6 +9,7 @@ import {
   type ImplementFeatureSet,
   isFeedbackFeatureSnapshot,
   isImplementFeatureSnapshot,
+  isPlanFeatureSnapshot,
   isValidateFeatureSnapshot,
   PLAN_FEATURE_KEYS,
   type PlanFeatureSet,
@@ -26,6 +27,7 @@ const WORK_PLAN_DEFAULTS: PlanFeatureSet = {
   avenDirectRead: false,
   epicCreation: true,
   oneshotRouting: false,
+  planEval: false,
   specPath: 'jira-spec',
 }
 const PERSONAL_PLAN_DEFAULTS: PlanFeatureSet = {
@@ -33,6 +35,7 @@ const PERSONAL_PLAN_DEFAULTS: PlanFeatureSet = {
   avenDirectRead: true,
   epicCreation: true,
   oneshotRouting: true,
+  planEval: false,
   specPath: 'feature-plan',
 }
 
@@ -41,7 +44,7 @@ test('BUILTIN_MODES plan feature defaults match the documented table (PMR-M4D5)'
   assert.deepEqual(BUILTIN_MODES.personal.features.plan, PERSONAL_PLAN_DEFAULTS)
 })
 
-test('PLAN_FEATURE_KEYS is the closed five-key registry, pinned', () => {
+test('PLAN_FEATURE_KEYS is the closed six-key registry, pinned', () => {
   assert.deepEqual(
     [...PLAN_FEATURE_KEYS],
     [
@@ -49,6 +52,7 @@ test('PLAN_FEATURE_KEYS is the closed five-key registry, pinned', () => {
       'avenDirectRead',
       'epicCreation',
       'oneshotRouting',
+      'planEval',
       'specPath',
     ],
   )
@@ -108,11 +112,39 @@ test('per-key feature merge: partial plan block overrides only the given keys', 
   assert.equal(registry.modes.work.features.plan.jiraRefs, true)
   assert.equal(registry.modes.work.features.plan.epicCreation, true)
   assert.equal(registry.modes.work.features.plan.oneshotRouting, false)
+  // PMR-8W15 — planEval rides the same per-key merge: untouched here, so
+  // the built-in default (false) passes through.
+  assert.equal(registry.modes.work.features.plan.planEval, false)
   // the sibling mode is untouched
   assert.deepEqual(
     registry.modes.personal.features.plan,
     PERSONAL_PLAN_DEFAULTS,
   )
+})
+
+// PMR-8W15 — isPlanFeatureSnapshot is fail-closed over the new key, the
+// same contract the PMR-E3HC validators pin for the later phases: the
+// accept case carries planEval, and a missing/non-boolean planEval or an
+// unknown extra key invalidates the snapshot. Tightening the validator
+// invalidates old journals carrying a custom plan snapshot without
+// planEval mid-run — accepted (Risk 2, same semantics as PMR-XAS2's
+// flowEval addition); recovery is rerunning `/flow <ref>`.
+test('isPlanFeatureSnapshot is fail-closed: planEval is a first-class member (PMR-8W15)', () => {
+  const full: PlanFeatureSet = { ...BUILTIN_MODES.work.features.plan }
+  assert.equal(isPlanFeatureSnapshot({ ...full, planEval: true }), true)
+  // missing planEval → not fully resolved → invalid.
+  const missing: Record<string, unknown> = { ...full, planEval: true }
+  delete missing.planEval
+  assert.equal(isPlanFeatureSnapshot(missing), false)
+  // non-boolean planEval → invalid.
+  assert.equal(isPlanFeatureSnapshot({ ...full, planEval: 'yes' }), false)
+  // unknown extra key → invalid.
+  assert.equal(
+    isPlanFeatureSnapshot({ ...full, planEval: true, bogus: 1 }),
+    false,
+  )
+  assert.equal(isPlanFeatureSnapshot(null), false)
+  assert.equal(isPlanFeatureSnapshot('planEval'), false)
 })
 
 test('artifactRoot and roots merge per mode', () => {

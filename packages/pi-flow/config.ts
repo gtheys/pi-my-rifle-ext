@@ -88,6 +88,12 @@ const ModeFeaturesSchema = Type.Object(
                 'Plan prompt routes through classifySize + oneshot decision (built-in: work false, personal true)',
             }),
           ),
+          planEval: Type.Optional(
+            Type.Boolean({
+              description:
+                'Plan-quality eval (PMR-8W15): plan_eval tool + the settle pause hook post decision-support findings while the spec sits at plan-state=review (built-in: false for both modes)',
+            }),
+          ),
           specPath: Type.Optional(
             Type.Union(
               [Type.Literal('jira-spec'), Type.Literal('feature-plan')],
