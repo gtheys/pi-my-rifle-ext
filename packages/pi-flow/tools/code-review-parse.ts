@@ -440,7 +440,17 @@ export async function openTuicrReview(
   // rebase. PMR-V31Z 7.2: the verdict recorded on this range is an ad-hoc
   // aven note; it carries no run-journal authority.
   const manual = `cd ${worktreePath} && tuicr tui`
+  // A null journaled read in-flow (corrupt/anomalous journal) refuses
+  // fail-closed — never a silent downgrade to live config (PMR-DNSP review
+  // fix round).
   const gateFeatures = await resolveGateValidateFeatures(mode, worktreePath)
+  if (gateFeatures === null) {
+    return {
+      ok: false,
+      reason: `the journaled validate feature set for the active flow is missing or corrupt (readRunValidateFeatures null) — the review pane cannot resolve its range fail-closed. Fix the run journal (re-run /flow) and retry.`,
+      command: manual,
+    }
+  }
   let resolved: FlowRangeResult
   if (gateFeatures.basePin === 'recorded-sha-integrity') {
     const stable = await resolveStableRange(deps.exec, worktreePath)

@@ -390,8 +390,16 @@ export async function resolveBranchRefForReview(
   }
   // AIDEV-NOTE: PMR-DNSP — the base policy is the validate feature set's
   // basePin data row (journaled during an active flow, live registry for
-  // standalone reviews), replacing the retired MODE_PROFILE row.
+  // standalone reviews), replacing the retired MODE_PROFILE row. A null
+  // journaled read in-flow (corrupt/anomalous journal) refuses fail-closed
+  // — never a silent downgrade to live config (review fix round).
   const gateFeatures = await resolveGateValidateFeatures(resolvedMode, cwd)
+  if (gateFeatures === null) {
+    return {
+      kind: 'refuse',
+      reason: `the journaled validate feature set for the active flow is missing or corrupt (readRunValidateFeatures null) — the gate cannot resolve its base pin fail-closed. STOP and ask the human: re-run /flow to re-journal, or fix the run journal.`,
+    }
+  }
   if (gateFeatures.basePin === 'recorded-sha-integrity') {
     // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
     // stable-range resolver; its typed refusal becomes the gate's

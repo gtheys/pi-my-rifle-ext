@@ -870,9 +870,27 @@ async function withIsolatedAgentDir(fn: () => Promise<void>): Promise<void> {
   }
 }
 
+import { recordRunEvent } from '../run-state.ts'
+
+// PMR-DNSP review fix round — every code_review execute self-heals the flow
+// binding, so the tool legitimately runs IN-FLOW and reads the journaled
+// validate feature set. A production flow always has a run-start journal;
+// seed one for the fixture ref or the gate refuses fail-closed (by design).
+let gateEnvSeeded = false
 async function withGateEnv(fn: () => Promise<void>): Promise<void> {
   await withFakeAvenPath(async () => {
-    await withIsolatedAgentDir(fn)
+    await withIsolatedAgentDir(async () => {
+      if (!gateEnvSeeded) {
+        await recordRunEvent(CR_AGENT_DIR, {
+          kind: 'run-start',
+          at: '2026-12-05T18:00:00.000Z',
+          ref: 'PMR-ABC1',
+          mode: 'personal',
+        })
+        gateEnvSeeded = true
+      }
+      await fn()
+    })
   })
 }
 

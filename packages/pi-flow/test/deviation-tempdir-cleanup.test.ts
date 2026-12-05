@@ -18,6 +18,7 @@ import type {
 } from '@earendil-works/pi-coding-agent'
 import { setActiveFlowRef, setFlowWorktree } from '../flow/worktree-context.ts'
 import type { FlowRunEvent } from '../run-state.ts'
+import { recordRunEvent } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
 import { recordFlowBase } from '../shared/flow-base.ts'
 import type {
@@ -106,6 +107,20 @@ test('oversized-diff path removes the deviation-diff- temp dir on the spawn-fail
   git(wt, 'add', '-A')
   git(wt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'big')
 
+  // PMR-DNSP review fix round — in-flow gate reads the journaled validate
+  // set; seed the run-start (in an ISOLATED agent dir) or the seam nulls
+  // and the gate refuses fail-closed (by design).
+  const agentDir = registerSandbox(
+    mkdtempSync(path.join(tmpdir(), 'dev-agent-')),
+  )
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  await recordRunEvent(agentDir, {
+    kind: 'run-start',
+    at: '2026-12-05T18:00:00.000Z',
+    ref: 'PMR-TMPDIR',
+    mode: 'work',
+  })
   setActiveFlowRef('PMR-TMPDIR')
   setFlowWorktree(wt, 'feat/x')
   const savedTmpdir = process.env.TMPDIR
@@ -159,6 +174,11 @@ test('oversized-diff path removes the deviation-diff- temp dir on the spawn-fail
       `deviation-diff- temp dir(s) leaked: ${leaked.join(', ')}`,
     )
   } finally {
+    if (savedAgentDir === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR
+    } else {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir
+    }
     if (savedTmpdir === undefined) {
       delete process.env.TMPDIR
     } else {

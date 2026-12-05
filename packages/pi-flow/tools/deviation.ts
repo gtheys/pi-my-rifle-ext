@@ -195,7 +195,15 @@ export async function resolveDeviationRange(
   // .baseResolution row): journaled during an active flow (a mid-flow config
   // edit can never flip an in-flight gate's base), the live registry value
   // for standalone use. The stable-range resolver stays single and shared.
+  // A null journaled read in-flow (corrupt/anomalous journal) refuses
+  // fail-closed — never a silent downgrade to live config (review fix round).
   const gateFeatures = await resolveGateValidateFeatures(mode, cwd)
+  if (gateFeatures === null) {
+    return {
+      ok: false,
+      reason: `the journaled validate feature set for the active flow is missing or corrupt (readRunValidateFeatures null) — the deviation gate cannot resolve its base pin fail-closed. Fix the run journal (re-run /flow) and retry.`,
+    }
+  }
   if (gateFeatures.basePin === 'recorded-sha-integrity') {
     // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
     // stable-range resolver; its typed refusal becomes the gate's

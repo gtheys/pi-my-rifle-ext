@@ -49,6 +49,8 @@ async function withFakeAvenPath(fn: () => Promise<void>): Promise<void> {
   }
 }
 
+import { recordRunEvent } from '../run-state.ts'
+
 const HEAL_AGENT_DIR = mkTmpDir('pi-flow-heal-agent-')
 
 function resetBinding(): void {
@@ -196,6 +198,16 @@ test('code_review: lost module binding is healed via herdr fixture and tool succ
     // branch the resolver now expects for a flow ref (feat/<REF>-<slug>).
     // (PMR-V31Z 7.2: no resolveHead seam anymore — a pass records only the
     // aven note.)
+    // PMR-DNSP review fix round — post-heal the tool runs IN-FLOW (the heal
+    // re-arms the module binding), so the journaled validate feature set is
+    // read for real. A production healed flow always has a run-start
+    // journal; seed it or the gate refuses fail-closed (by design).
+    await recordRunEvent(HEAL_AGENT_DIR, {
+      kind: 'run-start',
+      at: '2026-12-05T18:00:00.000Z',
+      ref: 'PMR-HEAL1',
+      mode: 'personal',
+    })
     const { execute } = codeReviewExecute(
       herdrFixtureExec('feat/PMR-HEAL1-heal-gate'),
     )

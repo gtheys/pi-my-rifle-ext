@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { after } from 'node:test'
 import { setActiveFlowRef, setFlowWorktree } from '../flow/worktree-context.ts'
+import { recordRunEvent } from '../run-state.ts'
 import { readFlowBase, recordFlowBase } from '../shared/flow-base.ts'
 import type { ReviewDeps } from '../tools/code-review-parse.ts'
 import {
@@ -64,6 +65,18 @@ test('real git: deviation resolves the range through the bound external worktree
   commit(wt, 'feature.txt', 'feature work')
   const wtHead = git(wt, 'rev-parse', 'HEAD')
 
+  // PMR-DNSP review fix round — in-flow gate reads the journaled validate
+  // set; seed the run-start (in an ISOLATED agent dir) or the seam nulls
+  // and the gate refuses fail-closed (by design).
+  const agentDir = mkdtempSync(path.join(tmpdir(), 'dev-wt-agent-'))
+  const savedAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  await recordRunEvent(agentDir, {
+    kind: 'run-start',
+    at: '2026-12-05T18:00:00.000Z',
+    ref: 'PMR-TEST',
+    mode: 'work',
+  })
   setActiveFlowRef('PMR-TEST')
   setFlowWorktree(wt, 'feat/x')
   try {
@@ -114,5 +127,10 @@ test('real git: deviation resolves the range through the bound external worktree
     assert.ok(base.ok && base.value.branch === 'main')
   } finally {
     setActiveFlowRef(null)
+    if (savedAgentDir === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR
+    } else {
+      process.env.PI_CODING_AGENT_DIR = savedAgentDir
+    }
   }
 })

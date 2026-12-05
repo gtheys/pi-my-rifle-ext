@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
-import type { FlowRunEvent } from '../run-state.ts'
+import { type FlowRunEvent, recordRunEvent } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
 import { registerCodeReviewTool } from '../tools/code-review.ts'
 import { mkTmpDir } from './tmpdir.ts'
@@ -37,6 +37,16 @@ async function withFakeAvenPath(fn: () => Promise<void>): Promise<void> {
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR
   process.env.PI_CODING_AGENT_DIR = CR_AGENT_DIR
   try {
+    // PMR-DNSP review fix round — the tool self-heals the flow binding and
+    // then runs IN-FLOW, reading the journaled validate feature set. A
+    // production flow always has a run-start journal; seed one for the
+    // fixture ref or the gate refuses fail-closed (by design).
+    await recordRunEvent(CR_AGENT_DIR, {
+      kind: 'run-start',
+      at: '2026-12-05T18:00:00.000Z',
+      ref: REF,
+      mode: 'personal',
+    })
     await fn()
   } finally {
     if (previousPath === '') delete process.env.PATH

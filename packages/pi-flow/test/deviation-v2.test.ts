@@ -22,7 +22,7 @@ import {
   setActiveFlowRef,
   setFlowWorktree,
 } from '../flow/worktree-context.ts'
-import type { FlowRunEvent } from '../run-state.ts'
+import { type FlowRunEvent, recordRunEvent } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
 import { registerDeviationReviewTool } from '../tools/deviation.ts'
 import { DEVIATION_VERDICT_HEADING } from '../validate/deviation-gate.ts'
@@ -171,6 +171,15 @@ function harness(opts: {
   const run = async () => {
     const previousAgentDir = process.env.PI_CODING_AGENT_DIR
     process.env.PI_CODING_AGENT_DIR = EMPTY_AGENT_DIR
+    // PMR-DNSP review fix round — in-flow gate reads the journaled validate
+    // set; seed the run-start or the seam nulls and the gate refuses
+    // fail-closed (by design). EMPTY_AGENT_DIR stays otherwise empty.
+    await recordRunEvent(EMPTY_AGENT_DIR, {
+      kind: 'run-start',
+      at: '2026-12-05T18:00:00.000Z',
+      ref: REF,
+      mode: 'personal',
+    })
     setActiveFlowRef(REF)
     setFlowWorktree(WT, 'feat/x')
     try {
