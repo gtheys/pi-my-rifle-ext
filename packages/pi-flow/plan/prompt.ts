@@ -204,11 +204,19 @@ function fetchStep(ref: string): string {
    "aven notes" subcommand; "aven note" only appends).`
 }
 
-// Part (4): routing steps (oneshotRouting). Non-yolo: classifySize +
-// ask_user_question + advisory route journaling; yolo: auto-verdict +
-// aven note, journaling folded into the size-check step.
-function sizeCheckStep(yolo: boolean, ref: string): string {
-  if (yolo) {
+// Part (4): routing steps (oneshotRouting). Non-yolo, non-autonomous:
+// classifySize + ask_user_question + advisory route journaling; the
+// auto-verdict fold (yolo AND autonomous — neither run has a human to
+// confirm the route) folds the journaling into the size-check step.
+// AIDEV-NOTE: PMR-CPZK 6.2 — the fold keys on "no human confirms the
+// route", not on yolo alone: an autonomous work run composes this prompt
+// with no human mid-run, so the route-confirm ask step and the
+// "If confirmed as oneshot" branch (which presupposes that ask) must never
+// compose there — the AUTONOMOUS header already promises "no human
+// confirmation steps". Folding on autonomous keeps every non-autonomous
+// composition byte-identical (yolo keeps its exact pre-existing shape).
+function sizeCheckStep(autoRoute: boolean, ref: string): string {
+  if (autoRoute) {
     return `Run the size check (classifySize heuristic) on the ticket title and
    description:
    - single-file / one-module change with one test surface → 'oneshot'
@@ -253,11 +261,11 @@ function routeConfirmStep(oneshotN: number): string {
 // plan-branch step number ("Skip step 5." in the default shape).
 function oneshotStep(
   ref: string,
-  yolo: boolean,
+  autoRoute: boolean,
   confirmN: number,
   nextN: number,
 ): string {
-  if (yolo) {
+  if (autoRoute) {
     return `If the verdict is oneshot:
    - set the type label "oneshot" on the ticket (no epic),
    - enrich the description with any useful aven-note context,
@@ -574,6 +582,10 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
   // pinned in test/plan-prompt.test.ts). Unlike yolo, the autonomous
   // sections never depend on oneshotRouting.
   const autonomous = input.autonomous === true && input.mode === 'work'
+  // PMR-CPZK 6.2 — the route-confirm fold covers autonomous runs beside
+  // yolo (sizeCheckStep/oneshotStep key on the autoRoute fold; see the
+  // note above sizeCheckStep). Non-autonomous compositions keep the ask.
+  const autoRoute = yolo || autonomous
   // Part (1): header — yolo wording only when the route gate it skips
   // exists, then the feature summary line. The AUTONOMOUS prefix (unlike
   // yolo) composes whenever the run is autonomous.
@@ -602,7 +614,7 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
   if (features.oneshotRouting) {
     sizeN = n
     n += 1
-    if (!yolo) {
+    if (!autoRoute) {
       confirmN = n
       n += 1
     }
@@ -621,11 +633,11 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
       if (step === fetchN) {
         content = fetchStep(input.ref)
       } else if (step === sizeN) {
-        content = sizeCheckStep(yolo, input.ref)
+        content = sizeCheckStep(autoRoute, input.ref)
       } else if (step === confirmN) {
         content = routeConfirmStep(oneshotN)
       } else if (step === oneshotN) {
-        content = oneshotStep(input.ref, yolo, confirmN, planN)
+        content = oneshotStep(input.ref, autoRoute, confirmN, planN)
       } else {
         if (features.epicCreation) {
           content = planStepNumbered(

@@ -175,6 +175,7 @@ checkout) instead of machine-wide.
 | `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5). Per mode: `roots`, `artifactRoot`, `features` (per-phase blocks `plan` / `implement` / `validate` / `feedback`, PMR-E3HC) — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad `specPath`/`humanGate`/`deviationGate`/`basePin`/`defaultMode` value is a config error naming the key path |
 | `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins |
 | `modes.<mode>.artifactRoot` | `string` | unset (repo-local fallback) | External root for this mode's flow documents (plans/specs/notes/brainstorm): `<artifactRoot>/<repo>/…`; absent = repo-local `<git-toplevel>/…` fallback. Read live by the resolver tools (they serve standalone use outside flows); `/flow` gates and prompts read the journaled feature snapshot instead, so a mid-flow edit can move only where the next file lands |
+| `modes.work.autonomous` | `boolean` (work mode only) | unset (= `false`) | Always-on work autonomy (PMR-CPZK): `true` makes every work run autonomous — no `--autonomous` flag needed (the flag is the per-run alternative; either alone enables, `resolveAutonomy` in `flow/args.ts`). `modes.personal.autonomous: true` is a config error (`readConfigFile`) — personal mode stays gated; ungated personal runs use `--yolo`. The resolved bit is journaled at run start and epoch-read by the gates (fail-closed), and a work config whose validate `humanGate` is `"human"` conflicts with autonomy — the run refuses at start |
 | `modes.<mode>.features.plan.jiraRefs` | `boolean` | work `true`, personal `false` | `/flow` accepts Jira IDs (with the local-epic pull-in) and brainstorm classifies Jira-shaped topics as tickets |
 | `modes.<mode>.features.plan.avenDirectRead` | `boolean` | work `false`, personal `true` | Plan prompt fetches ticket context inline (`aven show` / `aven context --full`) vs skill-driven fetch |
 | `modes.<mode>.features.plan.epicCreation` | `boolean` | `true` (both modes) | Plan prompt creates an aven epic + phase/subtask tree via the skill vs the agent writing the plan artifact itself (still receipt-gated) |
@@ -309,8 +310,9 @@ checkout) instead of machine-wide.
 
 The `modes` block above spells out the built-in defaults explicitly — omit
 the whole block (and `defaultMode`) and behavior is identical. Absent
-`modes.<mode>.artifactRoot` = repo-local fallback, so it has no value to
-show here; `workRoots` seeds `[]` when absent and fills
+`modes.<mode>.artifactRoot` = repo-local fallback and `modes.work.autonomous`
+is unset by default (gated runs), so neither has a value to show here;
+`workRoots` seeds `[]` when absent and fills
 `modes.work.roots` only when that block omits `roots`.
 
 ### Durable run server
