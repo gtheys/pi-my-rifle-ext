@@ -4,6 +4,8 @@
 // nothing here reaches a runtime closure. loop.ts re-exports both types
 // (`export type { ... } from './loop-deps.ts'`) so index.ts and every loop
 // test harness keep resolving them from flow/loop.ts unchanged.
+
+import type { PlanEvalRunOutcome } from '../plan-eval/trigger.ts'
 import type { EvalGateOutcome, FlowRunEvent } from '../run-state.ts'
 import type { FlowEnv } from './attribution.ts'
 import type { PrEffectProbe } from './lifecycle-policy.ts'
@@ -75,6 +77,17 @@ export interface FlowLoopDeps {
     ref: string,
     sinceIso: string,
   ): Promise<EvalGateOutcome | null>
+  /**
+   * AIDEV-NOTE: PMR-8W15 — the plan.spec-approval pause's best-effort
+   * plan-quality eval trigger (the `createPlanEvalTrigger` product from
+   * plan-eval/trigger.ts). Decision support for the human's approve/reject
+   * answer — it NEVER gates: the receipt path (pause → answer → resume) is
+   * untouched and the pause note always lands. Optional so existing
+   * harnesses need no changes; absent / 'off' / 'skipped' keep the pause
+   * byte-identical (ISC-3). The caller (loop-settle.ts) wraps a throwing
+   * dep — a throw degrades to the failed suffix line, never a halt.
+   */
+  runPlanEval?(ref: string): Promise<PlanEvalRunOutcome>
   /**
    * PMR-B033: remove a lifecycle label from the ref (the two-gate reset on
    * blocker route-back — PMR-5THZ widened it from the implement gate alone

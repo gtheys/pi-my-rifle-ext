@@ -10,6 +10,7 @@
 // implement/retry.ts and the prompt builders are session-side machinery.
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
 import { BUILTIN_MODES } from '../mode-registry.ts'
+import type { PlanEvalRunOutcome } from '../plan-eval/trigger.ts'
 import {
   type EvalGateOutcome,
   type LoopRunStatus,
@@ -236,7 +237,36 @@ export class FlowSettleEngine {
         const planState = await this.deps.readPlanState(this.runState.ref)
         if (planState === 'review') {
           const ref = this.runState.ref
-          const text = `flow paused at plan: awaiting spec approval (plan-state=review) — approve via /flow answer ${ref} approve (human-only; the run then resumes automatically — no rerun needed). If the auto-resume does not land, rerun /flow ${ref} manually (typing 'implement' as a plain message does NOT restart the flow — agent: tell the human to run /flow ${ref} before any implement/validate work)`
+          // AIDEV-NOTE: PMR-8W15 — best-effort plan-quality eval BEFORE the
+          // pause note (decision support for the human's approve/reject
+          // answer; NEVER gates — the receipt path is untouched and the
+          // journal/snapshot/notify/step-stop sequence below is unchanged;
+          // the suffix rides the SAME note + notify). off/skipped keep the
+          // pause byte-identical (ISC-3); a throwing dep degrades to the
+          // failed suffix line, never a halt.
+          let planEvalSuffix = ''
+          if (this.deps.runPlanEval !== undefined) {
+            let outcome: PlanEvalRunOutcome
+            try {
+              outcome = await this.deps.runPlanEval(ref)
+            } catch {
+              outcome = {
+                kind: 'failed',
+                reason: 'the plan eval trigger threw',
+              }
+            }
+            if (outcome.kind === 'scored') {
+              let line = `\nplan eval: ${outcome.score}/${outcome.threshold} — findings posted on the ticket (plan-evaluated-at:); read them before approving (decision support — never gates approval).`
+              if (!outcome.noteWritten) {
+                line = `\nplan eval: ${outcome.score}/${outcome.threshold} — aven note write FAILED; run plan_eval manually to see the findings.`
+              }
+              planEvalSuffix = line
+            } else if (outcome.kind === 'failed') {
+              planEvalSuffix = `\nplan eval could not run: ${outcome.reason} — findings unavailable; approve on your own judgment.`
+            }
+            // 'off' | 'skipped' → no suffix (byte-identical pause note)
+          }
+          const text = `flow paused at plan: awaiting spec approval (plan-state=review) — approve via /flow answer ${ref} approve (human-only; the run then resumes automatically — no rerun needed). If the auto-resume does not land, rerun /flow ${ref} manually (typing 'implement' as a plain message does NOT restart the flow — agent: tell the human to run /flow ${ref} before any implement/validate work)${planEvalSuffix}`
           await this.deps.avenNote(ref, text)
           this.deps.journal({ kind: 'note', at: now(), ref, text })
           this.deps.notify(`/flow ${ref}: ${text}`, 'info')
