@@ -1,7 +1,7 @@
 {
   "command": "update",
-  "model": "k3.1-pro",
-  "updatedAt": "2026-12-01T01:37:46.000Z",
-  "gitHead": "8ac4001a18ee632fec112988588b2687fe95af8d",
+  "model": "claude-sonnet-4-5",
+  "updatedAt": "2026-12-05T16:49:57.821Z",
+  "gitHead": "c06794ebeb7a2b5edbb2d1dc7d6def7f06277322",
   "snapshotHash": "b3Blbndpa2kvYXJj"
 }
