@@ -52,8 +52,24 @@
 // label lands. The advancement wording therefore covers BOTH delivery paths
 // inline (prompt-only: no delivery-path input — the session knows which
 // command started it and picks the matching branch).
+// PMR-CPZK 4.1 — `autonomous: true` (work mode only: the loop refuses
+// personal autonomous runs at start, and the builder guards
+// mode === 'work' defensively) composes autonomy sections beside the yolo
+// branches: the AUTONOMOUS header prefix, the "(autonomous variant)" intro,
+// the plan branch's autonomous tail (skill autonomy branches named; the
+// decisions log at the decisionsLogPath sibling of the layout's artifact
+// path quoting DECISIONS_FORMAT; ONE linking aven note; the
+// self-approved-at audit note with the exact sha256sum command; self-serve
+// spec_approve via the audit-note leg; same-turn flow_phase_complete), and
+// an autonomous closing carrying the autonomy contract (never the ad-hoc
+// code_review tool; undecidable business questions → flow_decision_pause
+// then end the turn). Unlike yolo, the autonomous sections NEVER depend on
+// oneshotRouting (they compose in the unnumbered flavor too — the work
+// default). APPROVAL_SUFFIX (wait-for-receipt) composes only on the
+// non-autonomous path, byte-identical to the pre-PMR-CPZK prompt.
 
 import type { PlanFeatureSet } from '../mode-registry.ts'
+import { DECISIONS_FORMAT, decisionsLogPath } from '../plan-tools/decisions.ts'
 import type { WorkMode } from '../work-mode.ts'
 
 export interface PlanPromptInput {
@@ -64,6 +80,14 @@ export interface PlanPromptInput {
    *  they skip must exist); yolo + oneshotRouting=off renders the standard
    *  receipt-gated prose (documented edge case). */
   yolo?: boolean
+  /** AIDEV-NOTE: PMR-CPZK 4.1 — work-mode autonomous run (the --autonomous
+   *  flag or the always-on modes.work.autonomous config). true composes the
+   *  autonomy sections. The loop refuses a personal autonomous run at loop
+   *  start, and the builder additionally guards mode === 'work', so
+   *  personal+autonomous renders the standard gated prompt (pinned in
+   *  test/plan-prompt.test.ts). Unlike yolo, the autonomy sections do NOT
+   *  depend on oneshotRouting. */
+  autonomous?: boolean
   /** The mode's resolved plan feature set. Flow-driven prompts pass the
    *  JOURNALED plan slice (the loop reads readRunPhaseFeatures and overrides
    *  every phase); standalone /plan passes the LIVE registry resolution
@@ -314,11 +338,95 @@ function planApprovalProse(ref: string, epicCreation: boolean): string {
   return text
 }
 
+// AIDEV-NOTE: PMR-CPZK 4.1 — the shared autonomous plan tail, embedded by
+// every autonomous plan-branch flavor (numbered/unnumbered x epic on/off).
+// The decisions-log sibling path is composed by APPLYING
+// plan-tools/decisions.ts decisionsLogPath to the layout's placeholder
+// artifact path, so the prompt's derivation rule can never drift from the
+// helper (feature-plan layout → decisions.md beside plan.md; jira-spec
+// layout → <JIRA>__<slug>.decisions.md beside the spec file — the same
+// spec-sibling split as the helper's AIDEV note). DECISIONS_FORMAT is
+// quoted verbatim: it is the ONE format description (see the
+// plan-tools/decisions.ts AIDEV note) — never restate the four fields here.
+// The approve+complete lines mirror the yolo self-serve approval wording,
+// except the audit-note line: the autonomous spec_approve leg (tools/
+// spec-approve.ts) and the plan-complete leg (tools/phase-complete.ts)
+// recompute the sha256 of the plan file content — the same token
+// readPlanRevision (aven/client.ts) computes — and require the
+// self-approved-at aven note to match it, so the prompt names the exact
+// sha256sum command and that equality.
+function autonomousPlanTail(
+  ref: string,
+  specPath: PlanFeatureSet['specPath'],
+): string {
+  let logPath: string
+  if (specPath === 'feature-plan') {
+    logPath = decisionsLogPath('<artifactRoot>/<repo>/<date>-<slug>/plan.md')
+  } else {
+    logPath = decisionsLogPath(
+      '<artifactRoot>/<repo>/notes/specs/<JIRA>__<slug>.md',
+    )
+  }
+  return `   - write every self-made decision to the decisions log at
+     ${logPath} — the sibling path the decisionsLogPath helper derives
+     from the resolved plan/spec artifact path. Format: ${DECISIONS_FORMAT}
+   - append ONE aven note to ${ref} linking the log:
+     "decisions log: <absolute path of the decisions log>".
+   - write the audit aven note
+     "self-approved-at: <sha256 of the plan/spec file>" — compute it with
+     "sha256sum <plan/spec file>" and use the FIRST column; it must equal
+     the sha256 of the plan file content that the flow's readPlanRevision
+     computes (the file at the ticket's plan-path metadata).
+   - call the spec_approve tool YOURSELF — the autonomous leg accepts the
+     self-approved-at audit note in place of a human receipt. Do NOT wait
+     for the human to approve.
+   - then, in the SAME turn, set the ticket status to "todo" and call the
+     flow_phase_complete tool with ref=${ref} and phase="plan" — its
+     result confirms the "planned" label landed. Completing all of this
+     in one turn means the flow never pauses at plan-state "review".`
+}
+
+// AIDEV-NOTE: PMR-CPZK 4.1 — the autonomy contract carried by the
+// autonomous closing (part 8): the ad-hoc code_review tool blocks on a
+// human verdict an autonomous run must never wait on, and genuinely
+// undecidable BUSINESS questions route to the flow_decision_pause tool
+// (the run parks on the human's waiting-on-me board) instead of an
+// invented answer or an ask_user_question.
+function autonomyContract(ref: string): string {
+  return `Autonomy contract: NEVER call the ad-hoc code_review tool — it blocks on a
+human verdict and this run has no human in the loop. When a genuinely
+undecidable BUSINESS question blocks you, call the flow_decision_pause tool
+with ref=${ref}, the question, and the context, then END THE TURN — the run
+pauses for the human and surfaces on their waiting-on-me board; never
+invent an answer.`
+}
+
+// Part (8) autonomous closing — the autonomous counterpart of
+// APPROVAL_SUFFIX / yoloClosing (PMR-CPZK 4.1): the wait-for-receipt prose
+// must NOT compose on autonomous runs (the agent self-approves via the
+// audit-note leg), so the closing carries the autonomy contract plus the
+// same loop-advance + standalone-/plan handoff paragraph as yoloClosing.
+function autonomousClosing(ref: string): string {
+  return `${autonomyContract(ref)}
+When the label lands: the /flow loop advances ${ref} into the implement
+phase automatically (advancement is code, not model) — it injects the
+implement prompt into this session, and your closing message must say the
+implement phase starts automatically and that no action is needed. If this
+phase was started by the standalone /plan command, no loop is armed — tell
+the human to run /flow ${ref} to start the implement phase.
+Direct aven label edits on lifecycle labels are blocked.`
+}
+
 // Part (6): the plan branch, numbered flavor (route steps precede it).
+// AIDEV-NOTE: PMR-CPZK 4.1 — the autonomous branch sits beside the yolo
+// branch: it names the feature-plan-aven skill's autonomy branches
+// (self-answered interview, non-interactive planner, recorded tree review,
+// self-approval resume ladder) and appends the shared autonomous tail.
 function planStepNumbered(
   ref: string,
   mode: WorkMode,
   yolo: boolean,
+  autonomous: boolean,
   features: PlanFeatureSet,
 ): string {
   if (yolo) {
@@ -335,6 +443,18 @@ function planStepNumbered(
      flow_phase_complete tool with ref=${ref} and phase="plan" — its
      result confirms the "planned" label landed. Completing all of this in
      one turn means the flow never pauses at plan-state "review".`
+  }
+  if (autonomous) {
+    return `If confirmed as plan:
+   - invoke the user's existing feature-plan-aven skill
+     (engineering:feature-plan-aven) for ${ref} and follow its AUTONOMY
+     branches — this is an autonomous run: the interview is self-answered
+     from the ticket's contract note and scout findings (every answer is
+     a marked assumption), the planner is spawned non-interactively (it
+     asks no questions), the tree review is recorded (never presented for
+     human review), the resume ladder takes the self-approval branch at
+     plan-state "review", and plan review is self-serve.
+${autonomousPlanTail(ref, features.specPath)}`
   }
   let ticketPhrase: string
   if (mode === 'work') {
@@ -356,9 +476,12 @@ function planStepNumbered(
 // Part (6) epicCreation=off numbered flavor: write the artifact per the
 // specPath section, no aven tree, receipt-gated approval (or the yolo
 // self-serve wording when oneshotRouting composes yolo mode).
+// AIDEV-NOTE: PMR-CPZK 4.1 — the autonomous branch (beside the yolo one)
+// swaps the receipt-gated approval prose for the shared autonomous tail.
 function planStepNumberedEpicOff(
   ref: string,
   yolo: boolean,
+  autonomous: boolean,
   features: PlanFeatureSet,
 ): string {
   const layout = specPathSection(ref, features.specPath)
@@ -374,6 +497,12 @@ function planStepNumberedEpicOff(
      result confirms the "planned" label landed. Completing all of this in
      one turn means the flow never pauses at plan-state "review".`
   }
+  if (autonomous) {
+    return `If confirmed as plan:
+   - ${writePlanLead()}
+   - ${layout}
+${autonomousPlanTail(ref, features.specPath)}`
+  }
   return `If confirmed as plan:
    ${writePlanLead()}
    ${layout}
@@ -381,10 +510,14 @@ function planStepNumberedEpicOff(
 }
 
 // Part (6)+(7) unnumbered flavor: straight to the plan branch (no route
-// steps — today's work-prompt shape).
+// steps — today's work-prompt shape). AIDEV-NOTE: PMR-CPZK 4.1 — the
+// autonomous branches compose here too: the autonomy sections never depend
+// on oneshotRouting, and this unnumbered shape is the one the work loop
+// actually sends (work defaults have oneshotRouting=off).
 function planBranchUnnumbered(
   ref: string,
   mode: WorkMode,
+  autonomous: boolean,
   features: PlanFeatureSet,
 ): string {
   if (features.epicCreation) {
@@ -394,9 +527,25 @@ function planBranchUnnumbered(
     } else {
       phrase = `the personal aven ticket ${ref}`
     }
+    if (autonomous) {
+      return `Invoke the user's existing feature-plan-aven skill (engineering:feature-plan-aven)
+for ${phrase}. This is an AUTONOMOUS run — follow the skill's AUTONOMY
+branches: the interview is self-answered from the ticket's contract note and
+scout findings (every answer is a marked assumption), the planner is spawned
+non-interactively (it asks no questions), the tree review is recorded (never
+presented for human review), the resume ladder takes the self-approval branch
+at plan-state "review", and plan review is self-serve. When the plan/spec
+file is written, complete the autonomous tail:
+${autonomousPlanTail(ref, features.specPath)}`
+    }
     return `Invoke the user's existing feature-plan-aven skill (engineering:feature-plan-aven)
 for ${phrase}. Follow its workflow exactly — pickup,
 interview, scout, planner, plan.md, aven phase/subtask hierarchy — unchanged.`
+  }
+  if (autonomous) {
+    return `${writePlanLead()}
+   ${specPathSection(ref, features.specPath)}
+${autonomousPlanTail(ref, features.specPath)}`
   }
   return `${writePlanLead()}
    ${specPathSection(ref, features.specPath)}`
@@ -419,10 +568,20 @@ Direct aven label edits on lifecycle labels are blocked.`
 export function buildPlanPrompt(input: PlanPromptInput): string {
   const features = input.features
   const yolo = input.yolo === true && features.oneshotRouting
+  // AIDEV-NOTE: PMR-CPZK 4.1 — the autonomy sections compose for work mode
+  // only (defensive guard: the loop refuses personal autonomous runs at
+  // start, so personal+autonomous renders the standard gated prompt —
+  // pinned in test/plan-prompt.test.ts). Unlike yolo, the autonomous
+  // sections never depend on oneshotRouting.
+  const autonomous = input.autonomous === true && input.mode === 'work'
   // Part (1): header — yolo wording only when the route gate it skips
-  // exists, then the feature summary line.
+  // exists, then the feature summary line. The AUTONOMOUS prefix (unlike
+  // yolo) composes whenever the run is autonomous.
   let header = `Plan phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
-  if (input.yolo === true && features.oneshotRouting) {
+  if (autonomous) {
+    header +=
+      ' AUTONOMOUS run: gates are skipped — act autonomously, no human confirmation steps.'
+  } else if (input.yolo === true && features.oneshotRouting) {
     header +=
       ' YOLO run: gates are skipped — act autonomously, no human confirmation steps.'
   }
@@ -469,16 +628,29 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
         content = oneshotStep(input.ref, yolo, confirmN, planN)
       } else {
         if (features.epicCreation) {
-          content = planStepNumbered(input.ref, input.mode, yolo, features)
+          content = planStepNumbered(
+            input.ref,
+            input.mode,
+            yolo,
+            autonomous,
+            features,
+          )
         } else {
-          content = planStepNumberedEpicOff(input.ref, yolo, features)
+          content = planStepNumberedEpicOff(
+            input.ref,
+            yolo,
+            autonomous,
+            features,
+          )
         }
       }
       numbered.push(`${step}. ${content}`)
       step += 1
     }
     let intro = `${input.mode.charAt(0).toUpperCase()}${input.mode.slice(1)} aven flow`
-    if (yolo) {
+    if (autonomous) {
+      intro += ' (autonomous variant)'
+    } else if (yolo) {
       intro += ' (yolo variant)'
     }
     intro += '. Steps:'
@@ -490,14 +662,20 @@ ${numbered.join('\n')}`
   } else {
     body = `${header}
 ${AVEN_CWD_RULE}
-${planBranchUnnumbered(input.ref, input.mode, features)}`
+${planBranchUnnumbered(input.ref, input.mode, autonomous, features)}`
   }
   // Part (8): approval. Yolo (+oneshotRouting) → the same-turn closing;
+  // autonomous → the autonomy contract + same-turn closing (the
+  // wait-for-receipt prose must NOT compose on autonomous runs, PMR-CPZK);
   // everything else (incl. yolo + oneshotRouting=false, the documented
   // edge case) → the receipt-gated APPROVAL_SUFFIX.
   if (yolo) {
     return `${body}
 ${yoloClosing(input.ref)}`
+  }
+  if (autonomous) {
+    return `${body}
+${autonomousClosing(input.ref)}`
   }
   return `${body}
 ${APPROVAL_SUFFIX}`
