@@ -2906,6 +2906,21 @@ export default function (
       // for the journaled mode, keeping default-config run-start lines
       // byte-identical to the pre-M4D5 shape.
       const runFeatures = mergeSeedFeatures(freshFeatures, seed)
+      // AIDEV-NOTE: PMR-CPZK — autonomy conflicts with the human test gate.
+      // An autonomous run answers no human validate ladder, so a config with
+      // modes.work.features.validate.humanGate: 'human' can never drive one.
+      // Read from the MERGED snapshot (journaled seed wins per phase, same
+      // freeze contract as the prompt composition) and refuse BEFORE the
+      // run-start journal: a conflicted request journals nothing. Placed
+      // after mergeSeedFeatures because only the merged snapshot knows the
+      // effective gate.
+      if (autonomous && runFeatures.validate.humanGate === 'human') {
+        ctx.ui.notify(
+          `/flow ${ref}: --autonomous conflicts with modes.work.features.validate.humanGate: 'human' — an autonomous run answers no human test gate. Set modes.work.features.validate.humanGate to 'cluster' (or drop --autonomous / the modes.work.autonomous config) to run here.`,
+          'warning',
+        )
+        return
+      }
       const journalFeatures = featuresSnapshotForJournal(mode, runFeatures)
       if (journalFeatures !== undefined) {
         runStartEvent.features = journalFeatures

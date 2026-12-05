@@ -124,3 +124,29 @@ test('stampFlowStart: no yolo -> PI_FLOW_YOLO cleared (no stale stamp)', () => {
   stampFlowStart(env, 'PMR-1', 'plan', fixedRng)
   assert.equal(env.PI_FLOW_YOLO, undefined)
 })
+
+test('stampFlowStart: autonomous stamps PI_FLOW_AUTONOMOUS and clearFlowEnv clears it', () => {
+  // PMR-CPZK 1.5 — the autonomous twin of the yolo stamp pin.
+  const env: Record<string, string | undefined> = {}
+  assert.deepEqual(
+    stampFlowStart(env, 'PMR-1', 'plan', fixedRng, { autonomous: true }),
+    {
+      ok: true,
+    },
+  )
+  assert.equal(env.PI_FLOW_AUTONOMOUS, '1')
+  env.PI_FLOW_SUBTASK = 'child'
+  clearFlowEnv(env)
+  assert.equal(env.PI_FLOW_AUTONOMOUS, undefined)
+  assert.equal(env.PI_FLOW_SUBTASK, undefined)
+})
+
+test('stampFlowStart: no autonomous -> PI_FLOW_AUTONOMOUS cleared (no stale stamp)', () => {
+  // PMR-CPZK 1.5 — a superseded AUTONOMOUS run's stamp must never survive a
+  // re-stamp of a plain gated run (delete-on-restamp mirror of PI_FLOW_YOLO).
+  const env: Record<string, string | undefined> = {
+    PI_FLOW_AUTONOMOUS: '1',
+  }
+  stampFlowStart(env, 'PMR-1', 'plan', fixedRng)
+  assert.equal(env.PI_FLOW_AUTONOMOUS, undefined)
+})
