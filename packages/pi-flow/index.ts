@@ -241,6 +241,7 @@ import {
   registerLandTool,
 } from './tools/land.ts'
 import { registerPhaseCompleteTool } from './tools/phase-complete.ts'
+import { registerPlanEvalTool } from './tools/plan-eval.ts'
 import { productionReviewDeps } from './tools/review-deps.ts'
 import {
   createAttemptLedger,
@@ -1706,6 +1707,16 @@ export default function (
       },
     }),
   )
+  // AIDEV-NOTE: PMR-8W15 — the plan_eval tool journals plan-eval-record via
+  // the SAME mode-aware writer (the createEvalLedger record-seam mirror):
+  // the kind is journal-only while the daemon owns the projection, so the
+  // daemon-safe path is the only write; the projection never models it and
+  // the tool emits no v2 state-changes (decision support never routes).
+  registerPlanEvalTool(pi, {
+    record: async (event) => {
+      await writer.record(event)
+    },
+  })
   // AIDEV-NOTE: PMR-CD46 — mode-aware writer so spec_approve receipt
   // writes route journal-only while the daemon owns the projection
   // (mirrors registerPhaseCompleteTool above).
