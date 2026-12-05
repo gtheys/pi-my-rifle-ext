@@ -12,6 +12,15 @@
 import type { Phase } from './orchestrate.ts'
 
 /**
+ * AIDEV-NOTE: PMR-CQ35 pilot prep — the env-var name as a single exported
+ * constant. The harness preflight (scripts/flow-optimize.mjs `run`) greps
+ * THIS file for the literal to verify the seam is live in the checkout the
+ * extension actually loads from, so the env name must exist here and
+ * index.ts must consume the constant instead of a second hard-coded string.
+ */
+export const PROMPT_VARIANT_ENV = 'PI_FLOW_PROMPT_VARIANT'
+
+/**
  * One surgical prompt swap. `replacement` substitutes the exact `anchor`
  * substring inside the `phase` prompt (first occurrence — an entry swaps
  * exactly one sentence). `note` is research provenance: why this sentence is
