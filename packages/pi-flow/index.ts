@@ -141,6 +141,7 @@ import {
   planResumePickerOutcome,
   type ResumeSelection,
 } from './flow/resume-picker.ts'
+import { hasActiveFlowRun } from './flow/run-liveness.ts'
 import {
   type DashboardToggleOutcome,
   initFlowWidget,
@@ -199,13 +200,17 @@ import {
 import { resolveRunTitle } from './run-title.ts'
 import { type ResumeConsumerDeps, resumeParkedRun } from './server/consumer.ts'
 import { pendingDirPath } from './server/daemon.ts'
-import { ensureDaemon } from './server/lifecycle.ts'
+import {
+  ensureDaemon,
+  realPidAlive,
+  restartDaemon,
+} from './server/lifecycle.ts'
 import {
   checkDaemonStaleness,
+  handleDaemonStaleness,
   resolveHeadSha,
   resolveMainCheckout,
   sessionStalenessDeps,
-  warnDaemonStaleness,
 } from './server/staleness.ts'
 import {
   createDaemonAliveProbe,
@@ -1284,7 +1289,7 @@ export default function (
     void ensureLabels(notifyUser)
     // AIDEV-NOTE: PMR-7B8M rev 1 — best-effort daemon staleness probe at
     // session start: the daemon records the spawner checkout's SHA in the
-    // pidfile; warn when it differs from the MAIN-checkout HEAD (resolved from
+    // pidfile; act when it differs from the MAIN-checkout HEAD (resolved from
     // this session's worktree) or the pidfile predates tracking. A worktree's
     // own commits never move main HEAD, so they never trigger this.
     // Fire-and-forget + never-throws, like the telemetry probe above.
@@ -1297,6 +1302,12 @@ export default function (
     // or an earlier build still warned "restart the daemon" every session in a
     // repo that never touches it. A config read failure keeps the enabled
     // default (same posture as the resume-consumer sync below).
+    // AIDEV-NOTE: PMR-5563 — handleDaemonStaleness replaces the warn-only
+    // probe: an IDLE daemon (no local loop, no live-owner running run in the
+    // global runs dir) on an actionable verdict is SIGTERMed and re-ensured
+    // from the CURRENT checkout (info note); a BUSY daemon keeps the
+    // manual-kill warning. Provenance (gitSha/gitRoot) resolves lazily inside
+    // the restart closure — zero extra git calls on the common fresh path.
     void (async () => {
       let enabled = true
       try {
@@ -1308,13 +1319,36 @@ export default function (
       if (!enabled) {
         return
       }
-      await warnDaemonStaleness(
-        sessionStalenessDeps(
-          (command: string, args: string[], options?: { cwd?: string }) =>
-            pi.exec(command, args, options),
-          getAgentDir(),
-          ctx.cwd,
-        ),
+      const execSessionGit = (
+        command: string,
+        args: string[],
+        options?: { cwd?: string },
+      ) => pi.exec(command, args, options)
+      await handleDaemonStaleness(
+        {
+          ...sessionStalenessDeps(execSessionGit, getAgentDir(), ctx.cwd),
+          isIdle: async () => {
+            if (loop.isActive()) return false
+            return !(await hasActiveFlowRun(getAgentDir(), realPidAlive))
+          },
+          restart: async (pid: number) => {
+            // Provenance resolved lazily — only when a restart actually fires
+            // (PMR-5563): the common fresh path pays no extra git calls.
+            const headSha = await resolveHeadSha(execSessionGit, ctx.cwd)
+            const mainCheckout = await resolveMainCheckout(
+              execSessionGit,
+              ctx.cwd,
+            )
+            let gitRoot: string | null = null
+            if (mainCheckout !== null) {
+              gitRoot = mainCheckout.path
+            }
+            return restartDaemon(getAgentDir(), pid, {
+              gitSha: headSha,
+              gitRoot,
+            })
+          },
+        },
         (message, level) => ctx.ui.notify(message, level),
       )
     })()
@@ -2522,11 +2556,27 @@ export default function (
         // AIDEV-NOTE: PMR-7B8M — only an already-running daemon can be stale;
         // 'spawned' is fresh by construction and spawn-timeout/spawn-failed keep
         // their existing warnings above. Awaited (never-throws, bounded) so the
-        // notification lands before the run continues; a stale pidfile only
-        // warns, it never blocks the flow.
+        // notification lands before the run continues; a stale pidfile never
+        // blocks the flow.
+        // AIDEV-NOTE: PMR-5563 — handleDaemonStaleness replaces the warn-only
+        // probe on this branch too: an idle stale daemon is SIGTERMed and
+        // re-ensured from the current checkout (headSha/gitRoot are already in
+        // scope from the spawn decision above), an info note replaces the
+        // warning; busy daemon or restart failure keeps today's warning text.
         if (ensured.status === 'already-running') {
-          await warnDaemonStaleness(
-            sessionStalenessDeps(execStaleness, getAgentDir(), ctx.cwd),
+          await handleDaemonStaleness(
+            {
+              ...sessionStalenessDeps(execStaleness, getAgentDir(), ctx.cwd),
+              isIdle: async () => {
+                if (loop.isActive()) return false
+                return !(await hasActiveFlowRun(getAgentDir(), realPidAlive))
+              },
+              restart: (pid: number) =>
+                restartDaemon(getAgentDir(), pid, {
+                  gitSha: headSha,
+                  gitRoot,
+                }),
+            },
             (message, level) => ctx.ui.notify(message, level),
           )
         }

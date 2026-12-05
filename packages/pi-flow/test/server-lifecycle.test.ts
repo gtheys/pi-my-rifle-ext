@@ -9,13 +9,18 @@ import {
   type LifecycleIo,
   type ProbeResult,
   probeDaemon,
+  realPidAlive,
+  restartDaemon,
   spawnLockPath,
 } from '../server/lifecycle.ts'
 
 const AGENT_DIR = '/tmp/fake-agent'
 const LOG_PATH = `${AGENT_DIR}/pi-flow/server.log`
 
-/** Fresh fake io: empty filesystem, everything alive, instant sleeps. */
+/** Fresh fake io: empty filesystem, everything alive, instant sleeps.
+ *  PMR-5563: `deadPids` is the injectable alive-pids set — the kill seam
+ *  records signals; tests that model death add the pid there so the
+ *  restartDaemon death-wait is testable without real signals. */
 function makeIo(pidfile: string | null): LifecycleIo & {
   pidfile: string | null
   killed: number[]
@@ -31,6 +36,8 @@ function makeIo(pidfile: string | null): LifecycleIo & {
   files: Map<string, string>
   renames: Array<{ from: string; to: string }>
   unlinks: string[]
+  /** PMR-5563: pids the fake process table reports as dead. */
+  deadPids: Set<number>
 } {
   const files = new Map<string, string>()
   const renames: Array<{ from: string; to: string }> = []
@@ -46,6 +53,7 @@ function makeIo(pidfile: string | null): LifecycleIo & {
     }>,
     spawnThrows: null as string | null,
     logFdsOpened: [] as string[],
+    deadPids: new Set<number>(),
   }
   const io = {
     pidfile: state.pidfile,
@@ -56,6 +64,7 @@ function makeIo(pidfile: string | null): LifecycleIo & {
     files,
     renames,
     unlinks,
+    deadPids: state.deadPids,
     readFile: async (p: string) => {
       // PMR-HRGJ: the pidfile is served from io.pidfile; anything else
       // (spawn-lock / temp claim) comes from the fake files map.
@@ -67,7 +76,7 @@ function makeIo(pidfile: string | null): LifecycleIo & {
         return contents
       }
     },
-    isProcessAlive: (_pid: number) => true,
+    isProcessAlive: (pid: number) => !state.deadPids.has(pid),
     kill: (pid: number) => {
       state.killed.push(pid)
     },
@@ -148,6 +157,7 @@ function makeIo(pidfile: string | null): LifecycleIo & {
     files: Map<string, string>
     renames: Array<{ from: string; to: string }>
     unlinks: string[]
+    deadPids: Set<number>
   }
 }
 
@@ -870,4 +880,131 @@ test('ensure: resolved gitRoot wins over a polluted parent env value', async () 
   } finally {
     delete process.env.PI_FLOW_DAEMON_GIT_ROOT
   }
+})
+
+// --- PMR-5563: restartDaemon (verdict-level stale-daemon restart) ---
+
+/** Mark the fake signal as lethal: the pid "dies" when SIGTERMed. */
+function dieOnKill(io: ReturnType<typeof makeIo>): void {
+  const baseKill = io.kill
+  io.kill = (pid: number) => {
+    baseKill(pid, 'SIGTERM')
+    io.deadPids.add(pid)
+  }
+}
+
+// AIDEV-NOTE: realPidAlive is the single liveness implementation shared with
+// flow/run-liveness.ts — this pin keeps the export honest without sending a
+// real signal to anyone else.
+test('realPidAlive: this process is alive, an implausible pid is not', () => {
+  assert.equal(realPidAlive(process.pid), true)
+  assert.equal(realPidAlive(999_999_999), false)
+})
+
+test('restart: clean death → SIGTERM recorded, fresh daemon spawned → restarted', async () => {
+  const io = makeIo(DEAD_PIDFILE)
+  dieOnKill(io)
+  const res = await restartDaemon(AGENT_DIR, 999, { gitSha: SHA40 }, io)
+  // Two deterministic kills: the restart signal, then ensureDaemon's
+  // best-effort dead-pid SIGTERM inside the re-ensure (both ESRCH-safe).
+  assert.deepEqual(io.killed, [999, 999])
+  assert.deepEqual(res, { status: 'restarted', pid: 4242 })
+  assert.equal(io.spawns.length, 1)
+  assert.equal(io.spawns[0].env.PI_FLOW_DAEMON_GIT_SHA, SHA40)
+})
+
+test('restart: daemon already dead between verdict and kill → ESRCH swallowed, restarted', async () => {
+  // The daemon is ALREADY dead when the restart fires: io.kill's real impl
+  // swallows ESRCH, the death-wait sees it dead instantly, ensure proceeds.
+  const io = makeIo(DEAD_PIDFILE)
+  io.isProcessAlive = deadUntil(999)
+  const res = await restartDaemon(AGENT_DIR, 999, {}, io)
+  assert.deepEqual(io.killed, [999, 999])
+  assert.deepEqual(res, { status: 'restarted', pid: 4242 })
+})
+
+test('restart: old daemon survives SIGTERM → restart-failed, bounded wait, no spawn', async () => {
+  const io = makeIo(DEAD_PIDFILE)
+  // Nothing dies in this fake process table: the daemon ignores the signal.
+  makeFakeClock(io, 1_000_000)
+  let polls = 0
+  const baseSleep = io.sleep
+  io.sleep = async (ms: number) => {
+    polls += 1
+    await baseSleep(ms)
+  }
+  const res = await restartDaemon(AGENT_DIR, 999, {}, io)
+  assert.equal(res.status, 'restart-failed')
+  if (res.status === 'restart-failed') {
+    assert.equal(res.reason, 'old daemon survived SIGTERM')
+  }
+  // Exactly one kill: the restart signal. ensureDaemon never runs.
+  assert.deepEqual(io.killed, [999])
+  // Bounded: RESTART_DEATH_WAIT_MS (1500) / POLL_INTERVAL_MS (50) = 30 polls.
+  assert.ok(polls > 0)
+  assert.ok(polls <= 30)
+  assert.equal(io.spawns.length, 0, 'no re-ensure while the old daemon lives')
+})
+
+test('restart: a concurrent session takes over with a fresh daemon mid-wait → already-running counts as restarted', async () => {
+  // The loser of a restart race: our SIGTERM lands, a rival ensureDaemon
+  // spawns a fresh daemon that takes over the pidfile while we wait — any
+  // live daemon is fine (plan D5), so the outcome is restarted with ITS pid.
+  const io = makeIo('{"pid":123,"version":"1"}')
+  let ticks = 0
+  io.isProcessAlive = (pid: number) => {
+    if (pid === 777) return true
+    return pid !== 123 || ticks === 0
+  }
+  io.sleep = async () => {
+    ticks += 1
+    if (ticks === 1) {
+      io.pidfile = `${JSON.stringify({ pid: 777, version: '1', startedAt: 'now', agentDir: AGENT_DIR })}\n`
+    }
+  }
+  const res = await restartDaemon(AGENT_DIR, 123, {}, io)
+  assert.deepEqual(io.killed, [123])
+  assert.deepEqual(res, { status: 'restarted', pid: 777 })
+  assert.equal(io.spawns.length, 0, 'the rival spawn must not be duplicated')
+})
+
+test('restart: spawn-timeout → restart-failed with the spawn-timeout reason', async () => {
+  const io = makeIo(DEAD_PIDFILE)
+  dieOnKill(io)
+  // A spawn that never writes its pidfile → ensureDaemon times out.
+  io.spawn = () => ({ pid: 4242, unref: () => undefined })
+  makeFakeClock(io, 2_000_000)
+  const res = await restartDaemon(AGENT_DIR, 999, {}, io)
+  assert.equal(res.status, 'restart-failed')
+  if (res.status === 'restart-failed') {
+    assert.equal(res.reason, 'spawn timeout')
+  }
+  // restart kill + ensure's best-effort dead-pid kill.
+  assert.deepEqual(io.killed, [999, 999])
+})
+
+test('restart: spawn-failed → restart-failed carrying the spawn reason', async () => {
+  const io = makeIo(DEAD_PIDFILE)
+  dieOnKill(io)
+  io.spawn = () => {
+    throw new Error('ENOENT')
+  }
+  const res = await restartDaemon(AGENT_DIR, 999, {}, io)
+  assert.equal(res.status, 'restart-failed')
+  if (res.status === 'restart-failed') {
+    assert.ok(res.reason.includes('ENOENT'))
+  }
+})
+
+test('restart: spawn-in-progress (live rival claim) → restart-failed', async () => {
+  const io = makeIo(DEAD_PIDFILE)
+  io.isProcessAlive = deadUntil(999)
+  makeFakeClock(io, 1_000_000)
+  lockClaim(io, 777, 999_500) // live + fresh claim held by another session
+  const res = await restartDaemon(AGENT_DIR, 999, {}, io)
+  assert.equal(res.status, 'restart-failed')
+  if (res.status === 'restart-failed') {
+    assert.equal(res.reason, 'spawn in progress')
+  }
+  assert.equal(io.spawns.length, 0)
 })

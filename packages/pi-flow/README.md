@@ -240,17 +240,22 @@ Since PMR-XTQQ, a small detached daemon (plain node, own event loop) makes
 session does not spawn it — only the pending-record consumer runs then; a
 dead daemon is respawned by the next `/flow`.
 
-**Stale-code warning**: since PMR-7B8M the daemon records the git SHA of the
+**Stale-code handling**: since PMR-7B8M the daemon records the git SHA of the
 checkout it was spawned from in `server.pid`. Sessions compare that SHA against
 the **main checkout's** HEAD — resolved from any worktree via `git worktree list
---porcelain` — and warn when the two differ (main moved on, or the daemon came
+--porcelain` — and act when the two differ (main moved on, or the daemon came
 from an unmerged branch) or when the pidfile carries no SHA at all (an older
-daemon): `kill <pid>`, the daemon is re-ensured at the next `/flow` start. A
-worktree's own commits never move main HEAD, so they never trigger this.
+daemon). Since PMR-5563 an idle stale daemon restarts itself: at session start
+and at `/flow` start the session SIGTERMs the stale process and re-ensures a
+fresh one from the current checkout, showing an info note (`No active flow
+runs — restarted automatically (pid N)`) instead of a warning. A busy daemon —
+any live flow run still needs it — and a failed restart keep the manual
+`kill <pid>` warning; the daemon is re-ensured at the next `/flow` start.
+A worktree's own commits never move main HEAD, so they never trigger this.
 The check is silent when the daemon was spawned from a different repository —
 the daemon is global and serves every repo's runs, so its recorded SHA says
-nothing about yours. Staleness only ever warns: a protocol-version mismatch
-remains the only condition that kills + respawns.
+nothing about yours. The protocol-version mismatch stays the other condition
+that kills + respawns (two-sided pin).
 
 What it does: the daemon is the ONLY projection writer while alive — journal
 writers route journal-only through `server/writer.ts` (per-write liveness
