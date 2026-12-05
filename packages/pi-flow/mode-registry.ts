@@ -28,6 +28,20 @@ export interface PlanFeatureSet {
   epicCreation: boolean
   /** Plan prompt routes through classifySize + oneshot decision (true) vs straight to the skill (false). */
   oneshotRouting: boolean
+  /**
+   * Plan-quality eval decision support at the spec-approval pause + the
+   * plan_eval tool; PMR-8W15, default-off rollout, journaled-snapshot
+   * contract — the flowEval precedent.
+   * AIDEV-NOTE: PMR-8W15 — default-off rollout (built-in: false for both
+   * modes). The plan_eval tool reads the JOURNALED plan snapshot
+   * (readRunPhaseFeatures in run-state.ts), never live config — the freeze
+   * contract is the run-start event's plan slice, fail-closed via
+   * isPlanFeatureSnapshot. Tightening that validator invalidates old
+   * journals that carry a custom plan snapshot WITHOUT planEval mid-run
+   * (accepted Risk 2, same semantics as PMR-XAS2's flowEval addition);
+   * recovery is rerunning `/flow <ref>`.
+   */
+  planEval: boolean
   /** Which artifact layout/resolver the plan phase directs the agent to. */
   specPath: SpecPath
 }
@@ -38,6 +52,7 @@ export const PLAN_FEATURE_KEYS = [
   'avenDirectRead',
   'epicCreation',
   'oneshotRouting',
+  'planEval',
   'specPath',
 ] as const
 
@@ -166,6 +181,7 @@ export function isPlanFeatureSnapshot(
   if (typeof v.avenDirectRead !== 'boolean') return false
   if (typeof v.epicCreation !== 'boolean') return false
   if (typeof v.oneshotRouting !== 'boolean') return false
+  if (typeof v.planEval !== 'boolean') return false
   if (!SPEC_PATHS.includes(v.specPath as SpecPath)) return false
   for (const key of Object.keys(v)) {
     if (!(PLAN_FEATURE_KEYS as readonly string[]).includes(key)) return false
@@ -298,6 +314,7 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         avenDirectRead: false,
         epicCreation: true,
         oneshotRouting: false,
+        planEval: false,
         specPath: 'jira-spec',
       },
       implement: {
@@ -327,6 +344,7 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         avenDirectRead: true,
         epicCreation: true,
         oneshotRouting: true,
+        planEval: false,
         specPath: 'feature-plan',
       },
       implement: {
@@ -479,6 +497,7 @@ export function resolveModeRegistry(config: ModeRegistryConfig): ModeRegistry {
       if (planBlock.oneshotRouting !== undefined) {
         plan.oneshotRouting = planBlock.oneshotRouting
       }
+      if (planBlock.planEval !== undefined) plan.planEval = planBlock.planEval
       if (planBlock.specPath !== undefined) plan.specPath = planBlock.specPath
     }
     const implementBlock = featureBlocks?.implement

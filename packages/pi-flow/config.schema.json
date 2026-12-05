@@ -52,6 +52,10 @@
                       "type": "boolean",
                       "description": "Plan prompt routes through classifySize + oneshot decision (built-in: work false, personal true)"
                     },
+                    "planEval": {
+                      "type": "boolean",
+                      "description": "Plan-quality eval (PMR-8W15): plan_eval tool + the settle pause hook post decision-support findings while the spec sits at plan-state=review (built-in: false for both modes)"
+                    },
                     "specPath": {
                       "anyOf": [
                         {
@@ -202,6 +206,10 @@
                     "oneshotRouting": {
                       "type": "boolean",
                       "description": "Plan prompt routes through classifySize + oneshot decision (built-in: work false, personal true)"
+                    },
+                    "planEval": {
+                      "type": "boolean",
+                      "description": "Plan-quality eval (PMR-8W15): plan_eval tool + the settle pause hook post decision-support findings while the spec sits at plan-state=review (built-in: false for both modes)"
                     },
                     "specPath": {
                       "anyOf": [

@@ -236,6 +236,7 @@ test('phase-prompts: features.jiraRefs drives the ticket classification', async 
         avenDirectRead: true,
         epicCreation: true,
         oneshotRouting: true,
+        planEval: false,
         specPath: 'feature-plan',
       },
     },

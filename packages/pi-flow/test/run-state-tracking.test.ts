@@ -315,6 +315,7 @@ const CUSTOM_FEATURES: PlanFeatureSet = {
   avenDirectRead: true,
   epicCreation: false,
   oneshotRouting: true,
+  planEval: false,
   specPath: 'feature-plan',
 }
 
@@ -529,11 +530,13 @@ test('featuresSnapshotForJournal: any differing key produces the snapshot (per p
     )
   }
   // The plan-phase pin (pre-E3HC shape) keeps its original assertion target.
+  // PMR-8W15 — planEval rides the same per-key flip pin.
   for (const key of [
     'jiraRefs',
     'avenDirectRead',
     'epicCreation',
     'oneshotRouting',
+    'planEval',
     'specPath',
   ] as const) {
     const defaults = BUILTIN_MODES.work.features.plan
