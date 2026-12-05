@@ -89,6 +89,11 @@ const ModeFeaturesSchema = Type.Object(
             }),
           ),
           planEval: Type.Optional(
+            // AIDEV-NOTE: PMR-8W15 — the plan-quality eval feature key, the
+            // TypeBox mirror of PlanFeatures.planEval in mode-registry.ts
+            // (same sparse-optional/per-key merge contract). Config owns only
+            // the RUN-START snapshot: the plan_eval tool and the auto pause
+            // trigger read the journaled plan slice, never live config.
             Type.Boolean({
               description:
                 'Plan-quality eval (PMR-8W15): plan_eval tool + the settle pause hook post decision-support findings while the spec sits at plan-state=review (built-in: false for both modes)',
