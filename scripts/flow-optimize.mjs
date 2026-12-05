@@ -577,7 +577,7 @@ function preflightSeam(mainCheckout) {
 	);
 }
 
-function cmdRun({ caseId, arm, dryRun, mainCheckout, timeoutMin }) {
+function cmdRun({ caseId, arm, dryRun, mainCheckout, timeoutMin, attachPane }) {
 	const step = 'run';
 	const armOk = arm === 'A' || arm === 'B';
 	const cases = parseCaseSet(readFileSync(CASE_SET_PATH, 'utf8'));
@@ -607,7 +607,7 @@ function cmdRun({ caseId, arm, dryRun, mainCheckout, timeoutMin }) {
 		);
 		return;
 	}
-	superviseReplay(ledger, entry, { arm, timeoutMin });
+	superviseReplay(ledger, entry, { arm, timeoutMin, attachPane });
 }
 
 // AIDEV-NOTE: PMR-CQ35 4.1 — pi --print cannot drive the flow loop: the
@@ -708,12 +708,17 @@ function recordOutcome(ledger, entry, { timedOut, startedAt }) {
 	return outcome;
 }
 
-function superviseReplay(ledger, entry, { arm, timeoutMin }) {
+function superviseReplay(ledger, entry, { arm, timeoutMin, attachPane }) {
 	const step = 'run';
 	// Arm A leaves PI_FLOW_PROMPT_VARIANT fully unset — an empty string would
 	// not count as "unset" for the seam's env check; arm B's env rides the
 	// herdr tab (--env), so no child env is composed here at all.
-	const pane = launchReplayPane(entry, arm, step);
+	let pane = attachPane ?? null;
+	if (pane !== null) {
+		console.log(`flow-optimize: ${step}: attaching to existing pane ${pane} for ${entry.ref} — arm ${arm}, timeout ${timeoutMin}min`);
+	} else {
+		pane = launchReplayPane(entry, arm, step);
+	}
 	if (pane === null) return;
 
 	let timedOut = false;
@@ -731,6 +736,10 @@ function superviseReplay(ledger, entry, { arm, timeoutMin }) {
 	// Ctrl-C on the supervised console records the journal verdict and leaves
 	// the pane running — the human decides its fate (rerun /flow there, or
 	// close the tab).
+	process.on('SIGINT', () => {
+		console.log(`flow-optimize: ${step}: driver interrupted — recording journal verdict; pane ${pane} left running`);
+		finish();
+	});
 
 	const startedAt = Date.now();
 	let lastKey = '';
@@ -741,8 +750,6 @@ function superviseReplay(ledger, entry, { arm, timeoutMin }) {
 		const outcome = recordOutcome(ledger, entry, { timedOut, startedAt });
 		process.exit(outcome === 'done' && violations.length === 0 ? 0 : 1);
 	};
-
-	child.on('exit', () => finish());
 
 	const poll = () => {
 		const { state, reason } = journalState(readJournal(entry.ref));
@@ -1476,7 +1483,7 @@ function usage() {
 	console.error('      clone the repo at the case base SHA into /home/geert/Code/personal/flow-replays/<case-id>-<arm>,');
 	console.error('      rewrite the clone origin to the real GitHub URL, arm flowEval in the clone\'s .pi/pi-flow/config.json,');
 	console.error('      create a fresh aven replay ticket (planned label ONLY + plan-path metadata), record it in replays.json');
-	console.error('  run <case-id> --arm A|B [--timeout <minutes>] [--main-checkout <path>]');
+	console.error('  run <case-id> --arm A|B [--timeout <minutes>] [--main-checkout <path>] [--attach <pane-id>]');
 	console.error('      preflight the PI_FLOW_PROMPT_VARIANT seam in the main checkout, then create a');
 	console.error('      supervised herdr tab in the clone and type `pi "/flow <ref> --yolo"` into it');
 	console.error('      (arm B sets PI_FLOW_PROMPT_VARIANT=implement-commit-b via the tab env);');
@@ -1555,6 +1562,7 @@ function parseArgs(argv, dryRunFromPrefix) {
 				violation('args', `--timeout needs a positive number of minutes, got "${argv[i]}"`);
 			} else args.timeoutMin = n;
 		} else if (a === '--main-checkout') args.mainCheckout = String(argv[++i] ?? '');
+		else if (a === '--attach') args.attachPane = String(argv[++i] ?? '');
 		else if (a.startsWith('--')) violation('args', `unknown flag "${a}"`);
 		else pos.push(a);
 	}
