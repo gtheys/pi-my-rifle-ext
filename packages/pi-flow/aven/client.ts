@@ -837,6 +837,49 @@ export async function readFreshBlockers(
   }
 }
 
+// AIDEV-NOTE: PMR-CPZK — pure parser for the autonomous-run self-approval
+// audit note. Agents running autonomously pin the plan revision they
+// approved by writing a `self-approved-at: <sha256>` aven note (sha256 of
+// the plan file's CONTENT — the same token readPlanRevision computes, so
+// the two are string-comparable). Same anchored heredoc note shape as
+// hasBlockersNoteSince: a pasted "note id=" line inside a body cannot
+// start a note. The LATEST note whose body carries the pin wins (max
+// created stamp, document order as tiebreak), so a re-approval after a
+// plan edit supersedes the stale pin.
+export function selfApprovedRevisionFromNotes(
+  showFullOutput: string,
+): string | null {
+  // Anchored heredoc shape (same as hasBlockersNoteSince): a pasted
+  // "note id=" line inside a body cannot start a new note.
+  const re = /^note id=\S+ created=(\S+).*$\n^body<<EOF$\n([\s\S]*?)\n^EOF$/gm
+  let latest: string | null = null
+  let latestCreated = Number.NEGATIVE_INFINITY
+  for (const match of showFullOutput.matchAll(re)) {
+    const created = Date.parse(match[1] ?? '')
+    if (Number.isNaN(created) || created < latestCreated) continue
+    const pin = /^self-approved-at: (\S+)$/m.exec(match[2] ?? '')
+    if (pin === null) continue
+    latest = pin[1] ?? null
+    latestCreated = created
+  }
+  return latest
+}
+
+// AIDEV-NOTE: PMR-CPZK — guarded audit-note read through showFullGuarded
+// (the readGateAnswer/readPlanRevision family, so the pin and the live
+// readPlanRevision token always resolve the SAME ticket): stderr-only
+// failure detection and the exact-ref guard both live there. Fail-closed:
+// any aven failure, wrong-ref resolution, or absent pin -> null (the
+// receipt gates must never read an exemption from a failed read).
+export async function readSelfApprovedRevision(
+  ref: string,
+  workspace?: string,
+): Promise<string | null> {
+  const guarded = await showFullGuarded(ref, workspace)
+  if (!guarded.ok) return null
+  return selfApprovedRevisionFromNotes(guarded.stdout)
+}
+
 export async function writeAvenLabel(
   ref: string,
   label: string,

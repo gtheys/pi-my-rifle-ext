@@ -1093,6 +1093,90 @@ test('hasBlockersNoteSince: error text and pasted note ids in bodies do not brea
   assert.equal(hasBlockersNoteSince(out, '2025-12-31T00:00:00Z'), true)
 })
 
+// --- PMR-CPZK: selfApprovedRevisionFromNotes — the autonomous-run
+// self-approval audit-note parser. Same anchored heredoc note shape as
+// hasBlockersNoteSince; the latest note whose body pins
+// `self-approved-at: <plan-revision>` wins. ---
+
+test('selfApprovedRevisionFromNotes: returns the pinned revision token', async () => {
+  const { selfApprovedRevisionFromNotes } = await import('../aven/client.ts')
+  const pin = '3f79bb7b435d05fb9d886b4b4a92d49d0d1f9f4bdc0e2b3d0b6aeac39e5b8f90'
+  const out = [
+    'note id=A created=2026-01-01T00:00:00Z',
+    'body<<EOF',
+    `self-approved-at: ${pin}`,
+    'EOF',
+  ].join('\n')
+  assert.equal(selfApprovedRevisionFromNotes(out), pin)
+  assert.equal(selfApprovedRevisionFromNotes(''), null)
+})
+
+test('selfApprovedRevisionFromNotes: null when no note carries the pin', async () => {
+  const { selfApprovedRevisionFromNotes } = await import('../aven/client.ts')
+  const out = [
+    'note id=A created=2026-01-01T00:00:00Z',
+    'body<<EOF',
+    'plain note, no pin here',
+    'EOF',
+    'note id=B created=2026-01-02T00:00:00Z',
+    'body<<EOF',
+    'reviewed-at: abc',
+    'EOF',
+  ].join('\n')
+  assert.equal(selfApprovedRevisionFromNotes(out), null)
+})
+
+test('selfApprovedRevisionFromNotes: latest matching note wins', async () => {
+  const { selfApprovedRevisionFromNotes } = await import('../aven/client.ts')
+  const out = [
+    'note id=A created=2026-01-01T00:00:00Z',
+    'body<<EOF',
+    'self-approved-at: oldpin',
+    'EOF',
+    'note id=B created=2026-01-02T00:00:00Z',
+    'body<<EOF',
+    'self-approved-at: newpin',
+    'EOF',
+  ].join('\n')
+  assert.equal(selfApprovedRevisionFromNotes(out), 'newpin')
+  // A newer note WITHOUT the pin must not erase the last real pin.
+  const outWithoutNewerPin = [
+    'note id=A created=2026-01-01T00:00:00Z',
+    'body<<EOF',
+    'self-approved-at: oldpin',
+    'EOF',
+    'note id=B created=2026-01-02T00:00:00Z',
+    'body<<EOF',
+    'plain note',
+    'EOF',
+  ].join('\n')
+  assert.equal(selfApprovedRevisionFromNotes(outWithoutNewerPin), 'oldpin')
+})
+
+test('selfApprovedRevisionFromNotes: pasted note id lines inside bodies cannot start notes', async () => {
+  const { selfApprovedRevisionFromNotes } = await import('../aven/client.ts')
+  // A complete fake note (with a later created stamp and its own pin)
+  // pasted INSIDE note A's body must not start a note of its own —
+  // otherwise the fake's 2030 stamp would win the latest-wins race over
+  // the real pin in note B.
+  const out = [
+    'note id=A created=2026-01-01T00:00:00Z',
+    'body<<EOF',
+    'pasted example:',
+    'note id=FAKE created=2030-01-01T00:00:00Z',
+    'body<<EOF',
+    'self-approved-at: fakepin',
+    'EOF',
+    'self-approved-at: oldpin',
+    'EOF',
+    'note id=B created=2026-01-02T00:00:00Z',
+    'body<<EOF',
+    'self-approved-at: realpin',
+    'EOF',
+  ].join('\n')
+  assert.equal(selfApprovedRevisionFromNotes(out), 'realpin')
+})
+
 // --- PMR-B033: gate-reset matrix. ISC-3 (genuine re-completion advances),
 // ISC-4/ISC-5 (a failed reset halts fail-closed and consumes no retry),
 // ISC-8 (the fix-round suffix tells the agent to re-call the gate tool). ---
