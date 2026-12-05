@@ -724,6 +724,100 @@ test('yolo: the prompt input carries the yolo bit (PMR yolo plan 2.1)', async ()
   assert.match(result.prompt, /plan\.md/)
 })
 
+// --- PMR-CPZK 4.4: autonomous bit threading through buildPhasePrompt ---
+
+// AIDEV-NOTE: PMR-CPZK 4.4 — mirror of the yolo threading pin above for the
+// autonomous bit: the bit rides beside every yolo pass-through in
+// flow/phase-prompts.ts into the plan/validate/feedback builder inputs
+// (implement is deliberately NOT threaded — implement workers are already
+// autonomous). Work mode only: the loop refuses personal autonomous runs
+// (subtask 1.5) and every builder guards the autonomy composition to
+// mode === 'work'.
+
+test('autonomous: the bit threads into the plan prompt (PMR-CPZK 4.4)', async () => {
+  const result = await buildPhasePrompt('plan', {
+    ...BASE,
+    mode: 'work',
+    autonomous: true,
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /AUTONOMOUS run: gates are skipped/)
+})
+
+test('autonomous: the bit threads into the validate prompt (PMR-CPZK 4.4)', async () => {
+  const result = await buildPhasePrompt('validate', {
+    ...BASE,
+    mode: 'work',
+    workRoots: ['/home/x/work'],
+    autonomous: true,
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /AUTONOMOUS run: act without human confirmation/)
+})
+
+test('autonomous: the bit threads into the feedback prompt (PMR-CPZK 4.4)', async () => {
+  const result = await buildPhasePrompt('feedback', {
+    ...BASE,
+    mode: 'work',
+    autonomous: true,
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  // AIDEV-NOTE: the prGate prefix wraps after "gates" (feedback/prompt.ts
+  // 4.3 wording), so \s+ tolerates the line break while still pinning the
+  // marker reached through the phase-prompts threading.
+  assert.match(result.prompt, /AUTONOMOUS run: gates\s+are skipped/)
+})
+
+test('autonomous: absent bit keeps every phase prompt marker-free (PMR-CPZK 4.4 no-leak)', async () => {
+  const phases: Array<['plan' | 'validate' | 'feedback', PhasePromptInput]> = [
+    ['plan', { ...BASE, mode: 'work' }],
+    ['validate', { ...BASE, mode: 'work', workRoots: ['/home/x/work'] }],
+    ['feedback', { ...BASE, mode: 'work' }],
+  ]
+  for (const [phase, input] of phases) {
+    const result = await buildPhasePrompt(phase, input)
+    assert.equal(result.kind, 'send')
+    if (result.kind !== 'send') continue
+    assert.doesNotMatch(result.prompt, /AUTONOMOUS run/)
+  }
+})
+
+// AIDEV-NOTE: PMR-CPZK 4.4 — implement workers are already autonomous, so
+// the threading deliberately skips the buildImplementPrompt call. This pin
+// locks that: with/without `autonomous: true` must stay byte-identical in
+// every route for both modes; a diff here means the bit leaked into
+// implement composition. The absolute bytes are pinned by the PMR-E3HC
+// golden literals above; this pin pins the bit-independence itself.
+test('implement: the autonomous bit never alters the prompt bytes (PMR-CPZK 4.4)', async () => {
+  const routes: readonly string[][] = [
+    ['planned', 'plan'],
+    ['planned', 'bug'],
+    ['planned'],
+  ]
+  for (const mode of ['work', 'personal'] as const) {
+    for (const labels of routes) {
+      const without = await buildPhasePrompt('implement', {
+        ...BASE,
+        mode,
+        labels,
+      })
+      const withAutonomous = await buildPhasePrompt('implement', {
+        ...BASE,
+        mode,
+        labels,
+        autonomous: true,
+      })
+      assert.equal(without.kind, 'send')
+      assert.equal(withAutonomous.kind, 'send')
+      if (without.kind !== 'send' || withAutonomous.kind !== 'send') continue
+      assert.equal(withAutonomous.prompt, without.prompt)
+    }
+  }
+})
+
 // AIDEV-NOTE: yolo plan 4.1 — byte-pin the non-yolo personal plan prompt so
 // the yolo branch can never leak into it. The golden text is POST-DMHH: it
 // carries the plan.route-confirmed prose added by PMR-GXFR and the
