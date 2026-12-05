@@ -1857,6 +1857,48 @@ test('legacy journal: replay drops retired effect declarations so the rebuilt pr
   )
 })
 
+// AIDEV-NOTE: PMR-8W15 — 'plan-eval-record' joins the journal-only family
+// (PMR-Z2K7 discipline, decision D2): a line with extra unknown fields must
+// PARSE leniently (readRunEvents' JSON.parse cast) and stay INVISIBLE to
+// replay — applyEvent has no case for the kind, the projection never models
+// plan-eval evidence (the only consumer is latestPlanEvalSinceRunStart).
+test('legacy journal parse pin: a plan-eval-record line with extra unknown fields parses and replay ignores it (PMR-8W15)', async () => {
+  const planEvalLine = JSON.stringify({
+    kind: 'plan-eval-record',
+    at: '2026-11-01T00:03:00Z',
+    ref: 'PMR-1',
+    trigger: 'auto',
+    score: 82,
+    threshold: 70,
+    passed: true,
+    planSha256: 'e'.repeat(64),
+    planPath: '/notes/pi-my-rifle-ext/plan.md',
+    rubricPath: '/rubrics/flow-eval-rubric.json',
+    // A field a newer writer may carry that this build does not know.
+    futureField: 'some-new-contract',
+  })
+  const files: MemFiles = new Map()
+  files.set('/agent/pi-flow/runs/PMR-1.journal.jsonl', `${planEvalLine}\n`)
+  const events = await readRunEvents('/agent', 'PMR-1', fakeIo(files))
+  assert.ok(events)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].kind, 'plan-eval-record')
+  // The unknown field rode along harmlessly in the raw evidence record.
+  assert.equal('futureField' in events[0], true)
+  // applyEvent has no case for the kind: replay keeps the projection valid
+  // and models only the run-start.
+  const state = projectRunState([
+    {
+      kind: 'run-start',
+      at: '2026-11-01T00:00:00Z',
+      ref: 'PMR-1',
+      mode: 'personal',
+    },
+    events[0],
+  ])
+  assert.ok(isFlowRunState(state))
+})
+
 test('legacy journal: isFlowRunState rejects a projection carrying a retired declaration', () => {
   // The guard side of the PMR-V31Z 6.1 tolerance line: the shrunk vocabulary
   // stays STRICT in isFlowRunState — replay is what keeps retired records out

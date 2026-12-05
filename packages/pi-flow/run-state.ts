@@ -498,6 +498,34 @@ export type FlowRunEvent =
     }
   | {
       /**
+       * AIDEV-NOTE: PMR-8W15 — plan-quality eval evidence. JOURNAL-ONLY
+       * (isJournalOnlyEvent membership): decision support for the human approving a spec at
+       * plan-state=review — it NEVER gates, routes, or consumes a budget (the
+       * anti-mirror of eval-record: no outcome, no attempts, no diff shas).
+       * planSha256 pins the exact plan.md bytes scored (sha256Hex from
+       * validate/gate-target.ts) so the auto-hook dedupe and any later audit can
+       * compare records. trigger names the half that wrote it: the explicit
+       * plan_eval tool ('tool') or the settle's spec-approval pause hook ('auto').
+       * Old readers ignore the unknown kind (PMR-Z2K7 discipline); the projection
+       * never models it; the only consumer is latestPlanEvalSinceRunStart.
+       * Decision D2: a NEW journal-only kind, not a discriminator on
+       * eval-record — eval-record is validate-budget-shaped (outcome/attempts/
+       * baseSha/headSha/diffSha256), so sharing the kind would force every
+       * fold to discriminate on tool and force nullable shas.
+       */
+      kind: 'plan-eval-record'
+      at: string
+      ref: string
+      trigger: 'tool' | 'auto'
+      score: number
+      threshold: number
+      passed: boolean
+      planSha256: string
+      planPath: string
+      rubricPath: string
+    }
+  | {
+      /**
        * AIDEV-NOTE: PMR-VDVJ — effect declaration: journaled BEFORE a
        * side-effecting action may run (push / pr create / worktree create /
        * remove / workspace close). Carries the recovery recipe so undo
@@ -533,7 +561,9 @@ export type FlowRunEvent =
  * modeled. Pinned by the legacy-journal parse test in test/run-state.test.ts.
  * PMR-XAS2: 'eval-record' joins for the same reason — the flow_eval budget
  * ledger is scanned from the raw journal by pure folds; the projection never
- * models it.
+ * models it. PMR-8W15: 'plan-eval-record' joins for the same reason —
+ * plan-quality eval evidence is decision support scanned by the
+ * latestPlanEvalSinceRunStart fold; the projection never models it.
  */
 type JournalOnlyKind =
   | 'main-session'
@@ -542,6 +572,7 @@ type JournalOnlyKind =
   | 'step-start'
   | 'step-stop'
   | 'eval-record'
+  | 'plan-eval-record'
 
 export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
   const kinds: JournalOnlyKind[] = [
@@ -551,6 +582,7 @@ export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
     'step-start',
     'step-stop',
     'eval-record',
+    'plan-eval-record',
   ]
   return kinds.some((k) => k === event.kind)
 }
@@ -2072,6 +2104,62 @@ export async function readLatestEvalRecord(
   const events = await readRunEvents(agentDir, ref)
   if (events === null) return null
   return latestEvalSince(events, ref, sinceIso)
+}
+
+/** The FlowRunEvent member carrying a plan-eval-record (narrowed via Extract). */
+export type PlanEvalRecordEvent = Extract<
+  FlowRunEvent,
+  { kind: 'plan-eval-record' }
+>
+
+// AIDEV-NOTE: PMR-8W15 — plan-eval-record folds over the raw journal beside
+// the eval-record folds (the kind is journal-only, so consumers scan
+// readRunEvents output directly; the projection never models it). The loop
+// shape mirrors evalAttemptsSinceRunStart: events for other refs are ignored,
+// records compare by timestamp with `>=` so an equal-`at` tie breaks by file
+// order (last write wins, PMR-5HTN discipline), and the epoch resets on the
+// latest run-start — records before it (or with no journaled run-start at
+// all) are invisible, so each run epoch re-evaluates fresh plan bytes.
+/** Latest plan-eval-record for the ref since the latest run-start
+ *  (true-latest by at, PMR-5HTN '>=' discipline); null = none. */
+export function latestPlanEvalSinceRunStart(
+  events: readonly FlowRunEvent[],
+  ref: string,
+): PlanEvalRecordEvent | null {
+  let runStartAt: string | null = null
+  let latest: PlanEvalRecordEvent | null = null
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      runStartAt = event.at
+      latest = null
+      continue
+    }
+    if (event.kind !== 'plan-eval-record') continue
+    if (runStartAt === null) continue
+    if (!atOrAfter(event.at, runStartAt)) continue
+    if (latest === null || atOrAfter(event.at, latest.at)) latest = event
+  }
+  return latest
+}
+
+/** Async wrapper for the plan-eval dedupe dep (the auto-hook / tool wiring).
+ *  Fail-soft like the other journal readers: a null journal or any read
+ *  failure is no record — best-effort, never throws. */
+export async function readLatestPlanEvalRecord(
+  agentDir: string,
+  ref: string,
+  opts: {
+    readFile?: (p: string) => Promise<string>
+  } = {},
+): Promise<PlanEvalRecordEvent | null> {
+  let readFile: (p: string) => Promise<string> = (p) => fs.readFile(p, 'utf8')
+  if (opts.readFile !== undefined) {
+    readFile = opts.readFile
+  }
+  const events = await readRunEvents(agentDir, ref, { readFile })
+  if (events === null) return null
+  return latestPlanEvalSinceRunStart(events, ref)
 }
 
 /**
