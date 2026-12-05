@@ -110,6 +110,7 @@
     "index.ts",
     "mode-profile.ts",
     "phase-state.ts",
+    "plan-tools/decisions.ts",
     "plan-tools/helpers.ts",
     "plan-tools/jira-branch-tool.ts",
     "plan-tools/jira-branch.ts",
