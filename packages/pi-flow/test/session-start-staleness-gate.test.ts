@@ -398,6 +398,7 @@ describe('session_start stale-daemon gate (PMR-2FJ1) + restart (PMR-5563)', () =
     // A fresh daemon took over the pidfile: pid changed and alive.
     const pidfile = JSON.parse(readFileSync(pidFilePath(agentDir), 'utf8')) as {
       pid?: unknown
+      gitSha?: unknown
     }
     let freshPid: number | undefined
     if (typeof pidfile.pid === 'number') {
@@ -409,6 +410,62 @@ describe('session_start stale-daemon gate (PMR-2FJ1) + restart (PMR-5563)', () =
       true,
       'the fresh daemon must be alive right after the restart',
     )
+    // PMR-5563 fix round — convergence assertions (review P1) BEFORE the
+    // cleanup kill (the daemon unlinks its pidfile on SIGTERM): the restart
+    // recorded the verdict's comparison target (the stubbed MAIN-checkout
+    // HEAD, NEW_MAIN_SHA) as the new daemon's pidfile provenance, so a
+    // SECOND session_start against that pidfile must be SILENT (verdict
+    // fresh) and restart nothing — the loop is closed.
+    assert.equal(
+      pidfile.gitSha,
+      NEW_MAIN_SHA,
+      'the restart must record the verdict target (main-checkout HEAD) as the pidfile provenance',
+    )
+    const convergeWs = mkdtempSync(join(root, 'ws-'))
+    mkdirSync(join(convergeWs, '.pi', 'pi-flow'), { recursive: true })
+    writeFileSync(
+      join(convergeWs, '.pi', 'pi-flow', 'config.json'),
+      JSON.stringify({ workRoots: [] }),
+    )
+    const convergeMessages: string[] = []
+    const fireConverge = captureSessionStart(execStub)
+    fireConverge({
+      cwd: convergeWs,
+      hasUI: true,
+      ui: {
+        notify: (message: string) => {
+          convergeMessages.push(message)
+        },
+        select: async () => undefined,
+      },
+      sessionManager: {
+        getSessionFile: () => null,
+        getBranch: () => [],
+      },
+    })
+    // Drain generously: any staleness note or restart would land within the
+    // first seconds; silence past this window means the verdict went fresh.
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    const staleOrRestart = convergeMessages.filter((message) => {
+      return (
+        STALENESS_MESSAGES.some((needle) => message.includes(needle)) ||
+        message.includes(RESTART_NOTE_NEEDLE)
+      )
+    })
+    assert.deepEqual(
+      staleOrRestart,
+      [],
+      `a converged daemon must be silent at the next session start, got: ${JSON.stringify(staleOrRestart)}`,
+    )
+    const after = JSON.parse(readFileSync(pidFilePath(agentDir), 'utf8')) as {
+      pid?: unknown
+    }
+    assert.equal(
+      after.pid,
+      freshPid,
+      'no restart may fire — the daemon pid must be untouched',
+    )
+    rmSync(convergeWs, { recursive: true, force: true })
     // Cleanup: kill the fresh daemon (after() would too, but do not leave it
     // running for the remaining assertions/other suites).
     if (typeof freshPid === 'number' && freshPid !== process.pid) {

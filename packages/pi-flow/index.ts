@@ -1308,8 +1308,16 @@ export default function (
     // anywhere on disk, or this session's own active loop) and failed
     // restarts keep the manual-kill warning. The isIdle/restart seams are
     // injected so the orchestrator stays unit-stubbable; restart resolves the
-    // spawn provenance (HEAD + main worktree) LAZILY — only when a restart
-    // actually fires — so the common fresh path pays zero extra git calls.
+    // provenance LAZILY — only when a restart actually fires — so the common
+    // fresh path pays zero extra git calls.
+    // AIDEV-NOTE: PMR-5563 fix round — the restart records the MAIN-checkout
+    // HEAD, the verdict's own comparison target (staleness.ts), NOT the
+    // session's HEAD: a worktree session's HEAD never equals main HEAD while
+    // the branch is unmerged, so recording it made the verdict stale again at
+    // the next session and SIGTERM'd+respawned the daemon forever. Recording
+    // the main HEAD converges by construction — the next verdict compares
+    // exactly the recorded value and goes fresh. One git call yields both
+    // halves (resolveMainCheckout: main worktree path + HEAD).
     void (async () => {
       let enabled = true
       try {
@@ -1334,14 +1342,15 @@ export default function (
             return !(await hasActiveFlowRun(getAgentDir(), realPidAlive))
           },
           restart: async (pid: number) => {
-            const headSha = await resolveHeadSha(sessionExec, ctx.cwd)
             const mainCheckout = await resolveMainCheckout(sessionExec, ctx.cwd)
+            let gitSha: string | null = null
             let gitRoot: string | null = null
             if (mainCheckout !== null) {
+              gitSha = mainCheckout.headSha
               gitRoot = mainCheckout.path
             }
             return restartDaemon(getAgentDir(), pid, {
-              gitSha: headSha,
+              gitSha,
               gitRoot,
             })
           },
@@ -2551,17 +2560,24 @@ export default function (
           )
         }
         // AIDEV-NOTE: PMR-7B8M — only an already-running daemon can be stale;
-        // 'spawned' is fresh by construction and spawn-timeout/spawn-failed keep
-        // their existing warnings above. Awaited (never-throws, bounded) so the
-        // notification lands before the run continues; a stale pidfile only
-        // warns, it never blocks the flow.
+        // 'spawned' is fresh by construction (it is this session's own spawn;
+        // its pidfile carries the session HEAD as loaded-code provenance —
+        // in a worktree that converges via ONE idle restart at the next
+        // session, see the PMR-5563 fix-round note below) and
+        // spawn-timeout/spawn-failed keep their existing warnings above.
+        // Awaited (never-throws, bounded) so the notification lands before
+        // the run continues: the bounded restart (kill + death-wait + ≤2s
+        // readiness poll) delays the run at most ONCE per stale daemon — it
+        // converges, never loops (fix round).
         // AIDEV-NOTE: PMR-5563 — the already-running staleness check now
         // RESTARTS an idle stale daemon (SIGTERM + re-ensure from THIS
-        // checkout; headSha/gitRoot are already resolved above and in scope)
-        // and reports an info note; busy daemons and failed restarts keep the
-        // manual-kill warning. `loop` is the extension-scoped FlowLoop: an
-        // about-to-start run in THIS session makes the daemon busy by
-        // definition, so isActive() short-circuits the disk scan.
+        // checkout) and reports an info note; busy daemons and failed
+        // restarts keep the manual-kill warning.
+        // AIDEV-NOTE: PMR-5563 fix round — `loop` is the extension-scoped
+        // FlowLoop. At the FIRST /flow start of a session it has NOT started
+        // yet, so isActive() is simply false and the disk scan decides; it
+        // guards the re-entrant case (a run already active in this session,
+        // e.g. a nested /flow) — that daemon is busy by definition.
         if (ensured.status === 'already-running') {
           await handleDaemonStaleness(
             {
@@ -2570,11 +2586,23 @@ export default function (
                 if (loop.isActive()) return false
                 return !(await hasActiveFlowRun(getAgentDir(), realPidAlive))
               },
-              restart: (pid: number) =>
-                restartDaemon(getAgentDir(), pid, {
-                  gitSha: headSha,
+              restart: (pid: number) => {
+                // PMR-5563 fix round — record the verdict's comparison target
+                // (MAIN-checkout HEAD), not the session's headSha: the
+                // session HEAD never converges in a worktree (see the
+                // session_start fix-round anchor). mainCheckout is resolved
+                // above for the ensureDaemon call; null degrades to a
+                // no-gitSha daemon (a fresh spawn would then be judged
+                // no-gitsha → warn, never a restart loop).
+                let restartGitSha: string | null = null
+                if (mainCheckout !== null) {
+                  restartGitSha = mainCheckout.headSha
+                }
+                return restartDaemon(getAgentDir(), pid, {
+                  gitSha: restartGitSha,
                   gitRoot,
-                }),
+                })
+              },
             },
             (message, level) => ctx.ui.notify(message, level),
           )

@@ -18,6 +18,13 @@
 // silent. The protocol-version pin (EXPECTED_SERVER_PROTOCOL_VERSION) is
 // untouched — it remains the ONLY kill+respawn trigger inside ensureDaemon
 // itself.
+// AIDEV-NOTE: PMR-5563 fix round — the restart records the MAIN-checkout HEAD
+// as the new daemon's pidfile provenance (the verdict's comparison target),
+// so a worktree session's restart converges: the next verdict compares the
+// recorded main HEAD against the (possibly moved) main HEAD and goes fresh
+// until main moves again. A FRESH spawn still records the spawning session's
+// own HEAD (loaded-code provenance, PMR-7B8M contract); in a worktree that
+// converges via ONE idle restart at the next session.
 //
 // AIDEV-NOTE: PMR-7B8M rev 2 — the daemon is ONE GLOBAL process (a single
 // ~/.pi/agent/pi-flow/server.pid serves every repo: the live runs dir holds

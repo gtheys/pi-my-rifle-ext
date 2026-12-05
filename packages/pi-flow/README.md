@@ -246,20 +246,23 @@ the **main checkout's** HEAD — resolved from any worktree via `git worktree li
 --porcelain` — when the two differ (main moved on, or the daemon came from an
 unmerged branch) or the pidfile carries no SHA at all (an older daemon).
 Since PMR-5563 an **idle** stale daemon restarts itself: session start and
-`/flow` start SIGTERM it, re-ensure a fresh one from the current checkout, and
-report one info note (`… No active flow runs — restarted automatically (pid
-N).`) — no manual `kill <pid>` needed after a `git pull`. A **busy** daemon —
-any flow run on disk still in `running` state with a live owner pid (parked
-runs included), or an active run in your own session — and a **failed**
-restart (the old daemon survived the SIGTERM, or the fresh spawn timed out or
-died) keep the manual guidance: `kill <pid>`, the daemon is re-ensured at the
-next `/flow` start. A worktree's own commits never move main HEAD, so they
-never trigger this. The check is silent when the daemon was spawned from a
-different repository — the daemon is global and serves every repo's runs, so
-its recorded SHA says nothing about yours (and a cross-repo daemon is never
-restarted). A protocol-version mismatch remains the only kill + respawn
-trigger inside `ensureDaemon` itself; the staleness restart rides on top of
-it, never instead of it.
+`/flow` start SIGTERM it, re-ensure a fresh one, and report one info note
+(`… No active flow runs — restarted automatically (pid N).`) — no manual
+`kill <pid>` needed after a `git pull`. The restart records the **main
+checkout's** HEAD as the new daemon's pidfile provenance — the exact value the
+verdict compares — so the restart **converges**: worktree sessions (whose own
+HEAD never equals main while the branch is unmerged) restart the daemon at
+most once, never in a loop. A busy daemon — any flow run on disk still in
+`running` state with a live owner pid (parked runs included), or an active run
+in your own session — and a **failed** restart (the old daemon survived the
+SIGTERM, or the fresh spawn timed out or died) keep the manual guidance:
+`kill <pid>`, the daemon is re-ensured at the next `/flow` start. A worktree's
+own commits never move main HEAD, so they never trigger this. The check is
+silent when the daemon was spawned from a different repository — the daemon is
+global and serves every repo's runs, so its recorded SHA says nothing about
+yours (and a cross-repo daemon is never restarted). A protocol-version
+mismatch remains the only kill + respawn trigger inside `ensureDaemon` itself;
+the staleness restart rides on top of it, never instead of it.
 
 What it does: the daemon is the ONLY projection writer while alive — journal
 writers route journal-only through `server/writer.ts` (per-write liveness

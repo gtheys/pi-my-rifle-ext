@@ -894,11 +894,17 @@ test('ensure: resolved gitRoot wins over a polluted parent env value', async () 
 test('restart: SIGTERMs the stale pid, then re-ensures → restarted with the fresh pid', async () => {
   const io = makeIo('{"pid":777,"version":"1"}')
   makeFakeClock(io)
-  const res = await restartDaemon(AGENT_DIR, 777, {}, io)
+  const mainSha = 'c'.repeat(40)
+  const res = await restartDaemon(AGENT_DIR, 777, { gitSha: mainSha }, io)
   // The fake spawn writes the pidfile with pid 4242, exactly like the real
   // daemon writes its own pidfile after startup.
   assert.deepEqual(res, { status: 'restarted', pid: 4242 })
   assert.ok(io.killed.includes(777), 'the stale pid was SIGTERMed')
+  // PMR-5563 fix round: opts flow into the spawn env verbatim — the fresh
+  // daemon's pidfile provenance is whatever the caller resolved (the verdict's
+  // main-HEAD target at the index.ts seams). This forwarding is what makes
+  // the restart converge.
+  assert.equal(io.spawns[0].env.PI_FLOW_DAEMON_GIT_SHA, mainSha)
 })
 
 test('restart: old daemon survives SIGTERM past the death budget → restart-failed, no spawn', async () => {
