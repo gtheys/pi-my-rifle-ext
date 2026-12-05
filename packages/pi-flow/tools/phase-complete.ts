@@ -37,6 +37,7 @@ import {
   readAvenLabels,
   readGateAnswer,
   readPlanRevision,
+  readSelfApprovedRevision,
   writeAvenLabel,
 } from '../aven/client.ts'
 import { checkPhaseCompletion } from '../flow/label-gate.ts'
@@ -48,6 +49,7 @@ import {
 import { PHASE_LABEL, type Phase } from '../flow/orchestrate.ts'
 import {
   createReceiptJournal,
+  isAutonomousRunCurrent,
   isYoloRun,
   type ReceiptJournal,
   readOneshotSnapshot,
@@ -174,6 +176,23 @@ export function registerPhaseCompleteTool(
   // read below stays on isYoloRunFn — a terminal run's close-out dispatch
   // is pinned behavior, not an exemption.
   planYoloFn?: (ref: string) => Promise<boolean>,
+  // AIDEV-NOTE: PMR-CPZK — the FOURTH plan-gate exemption leg's readers,
+  // injectable for tests with production defaults (the readModeFn default
+  // shape — unlike planYoloFn there is no pre-CPZK reader to fall back to,
+  // so an absent injection keeps full production behavior). isAutonomousRunFn
+  // defaults to the epoch-aware journal read (isAutonomousRunCurrent: bit
+  // after the latest run-start, non-terminal loop, else not autonomous —
+  // journaled, so the agent cannot self-grant it, the same human-invocation
+  // provenance shape as the yolo CLI flag). selfApprovedFn defaults to the
+  // fail-closed audit-note read (readSelfApprovedRevision: the latest
+  // `self-approved-at: <plan-revision>` aven note's pin, null on any
+  // failure). The leg reads isAutonomousRunFn FIRST and only spends the two
+  // revision reads when the run is autonomous, so non-autonomous refs keep
+  // byte-identical gate behavior.
+  isAutonomousRunFn: (ref: string) => Promise<boolean> = isAutonomousRunCurrent,
+  selfApprovedFn: (
+    ref: string,
+  ) => Promise<string | null> = readSelfApprovedRevision,
 ): void {
   let effectiveReceipts = receipts
   if (writer !== undefined) {
@@ -187,13 +206,13 @@ export function registerPhaseCompleteTool(
     name: 'flow_phase_complete',
     label: 'flow phase complete',
     description:
-      'Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for oneshot tickets, which complete plan receipt-free when the run-start journaled the oneshot snapshot OR the run carries a current plan.route-confirmed step-output together with the live oneshot label (PMR-AYMZ), both requiring the journaled plan feature set to have oneshotRouting on (PMR-M4D5); a mid-run oneshot label alone refuses, and its recovery is re-running /flow <ref>, never the approve answer. The feedback phase additionally requires close-out evidence before done — every run needs a gh-pr-create effect journaled by flow_land (personal delivers via PR, PMR-V31Z) — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.',
+      'Record completion of a PIV flow phase by applying its lifecycle label (plan=planned, implement=active, validate=review-passed, feedback=done). The gate re-checks phase order and refuses out-of-order completion with the reason; the plan phase additionally refuses until the human ran /flow answer <ref> approve — except for oneshot tickets, which complete plan receipt-free when the run-start journaled the oneshot snapshot OR the run carries a current plan.route-confirmed step-output together with the live oneshot label (PMR-AYMZ), both requiring the journaled plan feature set to have oneshotRouting on (PMR-M4D5); a mid-run oneshot label alone refuses, and its recovery is re-running /flow <ref>, never the approve answer. Autonomous runs (PMR-CPZK) complete plan receipt-free as well: the journaled autonomy bit together with an aven note on the ticket pinning the live plan revision (`self-approved-at: <plan-revision>`, the sha256 of the current plan file, re-written after any plan edit) forms the fourth exemption leg; an autonomous run whose pin is missing, stale, or unreadable refuses with the self-approval recovery, and /flow answer <ref> approve remains the human override. The feedback phase additionally requires close-out evidence before done — every run needs a gh-pr-create effect journaled by flow_land (personal delivers via PR, PMR-V31Z) — and re-verifies that evidence even when done is already recorded. This is the ONLY way to write lifecycle labels — direct aven label edits on the ticket are blocked.',
     promptSnippet:
       'Gated lifecycle-label completion for PIV flow phases (plan/implement/validate/feedback).',
     promptGuidelines: [
       'Call flow_phase_complete to close a flow phase — never run `aven edit <ref> --label <lifecycle>` yourself; that mutation is blocked.',
       'A refusal carries the gate reason (missing prior phase); run the missing phase, do not retry the call.',
-      'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. The receipt is also FRESHNESS-checked (PMR-N0D5): a refusal naming a stale plan-revision binding or a missing binding means the plan changed after the approval was recorded — the human re-runs `/flow answer <ref> approve` once the plan is final, then the gate re-checks. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt): the exemption fires from the run-start oneshot snapshot, or mid-run when a current `plan.route-confirmed` step-output is journaled AND the live `oneshot` label is present (PMR-AYMZ) — both legs additionally require the journaled plan feature set to have oneshotRouting on (PMR-M4D5). A refusal naming the oneshot route as not exempt means neither leg holds — the recovery is the human re-running `/flow <ref>` (the fresh run-start snapshots the label), NEVER `/flow answer <ref> approve`: a oneshot has no plan file, so the approve receipt cannot bind.',
+      'The plan phase additionally requires a human approval receipt: flow_phase_complete(plan) refuses until the human ran `/flow answer <ref> approve`. On that refusal, tell the human to run `/flow answer <ref> approve`, then re-call flow_phase_complete once the receipt exists — never fake or bypass it with raw aven commands. The receipt is also FRESHNESS-checked (PMR-N0D5): a refusal naming a stale plan-revision binding or a missing binding means the plan changed after the approval was recorded — the human re-runs `/flow answer <ref> approve` once the plan is final, then the gate re-checks. Tickets carrying the `oneshot` label skip this receipt gate entirely (the oneshot route never produces a receipt): the exemption fires from the run-start oneshot snapshot, or mid-run when a current `plan.route-confirmed` step-output is journaled AND the live `oneshot` label is present (PMR-AYMZ) — both legs additionally require the journaled plan feature set to have oneshotRouting on (PMR-M4D5). A refusal naming the oneshot route as not exempt means neither leg holds — the recovery is the human re-running `/flow <ref>` (the fresh run-start snapshots the label), NEVER `/flow answer <ref> approve`: a oneshot has no plan file, so the approve receipt cannot bind. Autonomous runs carry a FOURTH exemption (PMR-CPZK): when the journaled autonomy bit is set AND an aven note on the ticket pins the live plan revision (`self-approved-at: <plan-revision>` — the sha256 of the current plan file content; re-write the note after any plan edit), flow_phase_complete(plan) completes receipt-free. A refusal naming the self-approval audit note means the pin is missing, stale, or the plan revision is unreadable: write `aven note <ref> "self-approved-at: <plan-revision>"` with the current plan revision and re-call. `/flow answer <ref> approve` remains the human override for every leg.',
       'flow_phase_complete(feedback) is close-out gated: every mode needs the gh-pr-create effect declared via `flow_land <ref>` first (personal delivers via PR, PMR-V31Z), then re-call. The gate re-verifies even when done is already recorded — never bypass it with raw aven commands.',
     ],
     parameters: Type.Object({
@@ -307,7 +326,9 @@ export function registerPhaseCompleteTool(
       // journal exists (the live `oneshot` label only for truly standalone
       // calls), (2) the confirmed-route leg — an epoch-current
       // plan.route-confirmed step-output journaled together with the live
-      // `oneshot` label — or (3) journaled yolo. The oneshot route
+      // `oneshot` label — (3) journaled yolo, or (4) a current autonomous run
+      // whose self-approval audit note pins the live plan revision
+      // (PMR-CPZK). The oneshot route
       // (PMR-3HMZ) never produces a receipt by design, so an exempted write
       // proceeds right after the human size/route confirmation. A live
       // label ALONE mid-run cannot mint an exemption: that refusal carries
@@ -446,11 +467,40 @@ export function registerPhaseCompleteTool(
       } else {
         planYolo = await isYoloRunFn(params.ref)
       }
+      // AIDEV-NOTE: PMR-CPZK — the FOURTH exemption leg beside the oneshot
+      // snapshot (PMR-J6TW), the confirmed route (PMR-AYMZ), and the yolo
+      // bit (yolo plan 3.1): a CURRENT autonomous run (isAutonomousRunFn —
+      // the journaled autonomy bit, human-invocation provenance like the
+      // yolo flag) may complete the plan write without the human receipt
+      // WHEN an aven audit note on the ticket pins the live plan revision
+      // (`self-approved-at: <plan-revision>`, the sha256 of the plan file's
+      // content — the same token readPlanRevision computes). The autonomy
+      // read comes FIRST and gates the two revision reads, so non-autonomous
+      // refs never spend them and keep byte-identical gate behavior. Both
+      // revision reads are fail-closed: ANY null (aven failure, absent
+      // plan-path metadata, unreadable plan file, missing/stale note) leaves
+      // the leg false, and an autonomous run then hits the self-approval
+      // recovery refusal below (BEFORE the receipt read) with /flow answer
+      // <ref> approve named as the human override — never a silent pass.
+      const autonomousRun = await isAutonomousRunFn(params.ref)
+      let selfApproved = false
+      if (autonomousRun) {
+        const liveRevision = await readPlanRevision(params.ref)
+        const pinnedRevision = await selfApprovedFn(params.ref)
+        if (
+          liveRevision !== null &&
+          pinnedRevision !== null &&
+          liveRevision === pinnedRevision
+        ) {
+          selfApproved = true
+        }
+      }
       if (
         params.phase === 'plan' &&
         !planOneshot &&
         !routeExempt &&
-        !planYolo
+        !planYolo &&
+        !selfApproved
       ) {
         // AIDEV-NOTE: PMR-AYMZ — oneshot-shaped refusal, keyed on the LIVE
         // label only and placed BEFORE readGateAnswer: when the label is
@@ -463,6 +513,23 @@ export function registerPhaseCompleteTool(
         if (labels.includes('oneshot')) {
           return planGateRefusalResult(
             `flow_phase_complete refused: the oneshot route is not exempt on ${params.ref} — the run-start oneshot snapshot is absent/false and no current plan.route-confirmed step-output is journaled for this run. The live oneshot label alone cannot mint the exemption mid-run (PMR-N0D5 journal-first provenance; PMR-AYMZ adds the confirmed-route leg). A plan.route-confirmed row journaled without ok=true (or stale, before the latest run-start) does not count: the in-run recovery (PMR-4ANM) is re-journaling it via flow_submit with step="plan.route-confirmed", output.phase="plan", ok=true in this run; otherwise Recovery: the human re-runs /flow ${params.ref} — the fresh run-start snapshots the now-present oneshot label and the exemption fires in the new epoch. Do NOT run /flow answer ${params.ref} approve: an oneshot has no plan file, so the approve receipt cannot bind. PMR-M4D5: both legs additionally require the journaled plan feature set's oneshotRouting=on — when it is off (or the journal has no readable run-start feature snapshot) neither leg fires regardless of the label or the route journal.`,
+          )
+        }
+        // AIDEV-NOTE: PMR-CPZK — the autonomous-but-no-valid-note refusal,
+        // placed BEFORE the receipt read (the oneshot-shaped refusal pattern
+        // above): when the run IS autonomous but the leg failed (missing or
+        // stale pin, or a failed plan-revision read), the plain human-gate
+        // text would hide the self-service recovery the agent can perform
+        // itself, so the recovery leads. It names the exact note format
+        // (`self-approved-at: <plan-revision>`, the sha256 of the plan
+        // file's content, re-written after any plan edit because the gate
+        // re-reads the live revision) and keeps /flow answer <ref> approve
+        // named as the human override. A oneshot-labeled ref keeps its
+        // refusal above (a oneshot has no plan file, so a self-approval pin
+        // can never match).
+        if (autonomousRun) {
+          return planGateRefusalResult(
+            `flow_phase_complete refused: the autonomous run has no valid self-approval audit note for plan on ${params.ref} — write an aven note on ${params.ref} carrying the line "self-approved-at: <plan-revision>" (aven note ${params.ref} "self-approved-at: <plan-revision>"), where <plan-revision> is the sha256 of the plan file's CURRENT content — the same token this gate re-reads live, so re-write the note after any plan edit; a stale pin, a missing note, or a failed plan-revision read refuses fail-closed. Then re-call flow_phase_complete. The human override stays available: the human can run /flow answer ${params.ref} approve to mint the approval receipt instead.`,
           )
         }
         const answer = await readGateAnswer(params.ref, 'spec')
