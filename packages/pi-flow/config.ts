@@ -242,6 +242,19 @@ const ModeConfigSchema = Type.Object(
           'External artifact root for this mode (plans/specs/notes); absent = repo-local fallback',
       }),
     ),
+    // AIDEV-NOTE: PMR-CPZK 1.2 — always-on work autonomy. true makes every
+    // work-mode run autonomous: no --autonomous flag needed, the flag is the
+    // per-run alternative (flag OR config OR-resolution in resolveAutonomy,
+    // flow/args.ts). PERSONAL MODE MUST NOT SET THIS — enforced at the
+    // readConfigFile boundary below (same posture as the OTLP coupling: not
+    // in the schema, so the error message can name the key and the --yolo
+    // alternative). Absent = false (gated run, unchanged default).
+    autonomous: Type.Optional(
+      Type.Boolean({
+        description:
+          'Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Personal mode must not set this (config error); personal ungated runs use --yolo',
+      }),
+    ),
     features: Type.Optional(ModeFeaturesSchema),
   },
   {
@@ -662,6 +675,17 @@ export async function readConfigFile(
   ) {
     throw new Error(
       `pi-flow config ${file} is invalid: telemetry.otlpEndpoint is required when telemetry.enabled is true`,
+    )
+  }
+  // AIDEV-NOTE: PMR-CPZK 1.2 — personal-mode autonomy prohibition, enforced
+  // at the same strict boundary as the OTLP coupling above (a schema rule
+  // could not name the --yolo alternative without wrecking the error
+  // message and the checked-in JSON mirror): modes.personal.autonomous true
+  // is a load error naming both the key and the personal alternative. Work
+  // mode keeps the always-on scalar (modes.work.autonomous).
+  if (parsed.modes?.personal?.autonomous === true) {
+    throw new Error(
+      `pi-flow config ${file} is invalid: modes.personal.autonomous is not allowed (personal mode stays gated; use the --yolo flag for ungated personal runs)`,
     )
   }
   return parsed

@@ -30,6 +30,10 @@
               "type": "string",
               "description": "External artifact root for this mode (plans/specs/notes); absent = repo-local fallback"
             },
+            "autonomous": {
+              "type": "boolean",
+              "description": "Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Personal mode must not set this (config error); personal ungated runs use --yolo"
+            },
             "features": {
               "type": "object",
               "properties": {
@@ -184,6 +188,10 @@
             "artifactRoot": {
               "type": "string",
               "description": "External artifact root for this mode (plans/specs/notes); absent = repo-local fallback"
+            },
+            "autonomous": {
+              "type": "boolean",
+              "description": "Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Personal mode must not set this (config error); personal ungated runs use --yolo"
             },
             "features": {
               "type": "object",
