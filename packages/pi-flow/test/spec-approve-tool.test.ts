@@ -23,6 +23,7 @@ import {
   recordRunEvent,
 } from '../run-state.ts'
 import { registerSpecApproveTool } from '../tools/spec-approve.ts'
+import { sha256Hex } from '../validate/gate-target.ts'
 
 const BIN_DIR = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-approve-bin-'))
 const ARGS_FILE = path.join(BIN_DIR, 'last-args.txt')
@@ -31,6 +32,16 @@ const ANSWER_FILE = path.join(BIN_DIR, 'answer.txt')
 // PMR-J6TW: labels served from a file so tests can carry the `oneshot`
 // label (the default stays empty, preserving every existing case).
 const LABELS_FILE = path.join(BIN_DIR, 'labels.json')
+// PMR-CPZK: the plan file whose content hash the REAL readPlanRevision
+// computes through the shim's plan-path metadata block; PLAN_PATH_FILE's
+// content is the served plan-path value (trailing newline so `cat` does
+// not run the value into the EOF delimiter, same note as
+// phase-complete-receipt.test.ts). Absent PLAN_PATH_FILE = no plan-path
+// metadata = unresolvable live plan revision (the fail-closed leg).
+const PLAN_FILE = path.join(BIN_DIR, 'plan.md')
+const PLAN_PATH_FILE = path.join(BIN_DIR, 'plan-path.txt')
+const PLAN_REV_CURRENT = '# autonomous plan — current\n'
+const PLAN_REV_STALE = '# autonomous plan — superseded\n'
 writeFileSync(MODE_FILE, 'ok')
 writeFileSync(ANSWER_FILE, '')
 writeFileSync(LABELS_FILE, '[]')
@@ -55,6 +66,12 @@ if [ "$1" = "show" ]; then
         echo "metadata field_id=f1 key=spec-answer"
         echo "value<<EOF"
         cat ${ANSWER_FILE}
+        echo "EOF"
+      fi
+      if [ -f "${PLAN_PATH_FILE}" ]; then
+        echo "metadata field_id=f2 key=plan-path"
+        echo "value<<EOF"
+        cat "${PLAN_PATH_FILE}"
         echo "EOF"
       fi
       exit 0
@@ -207,6 +224,13 @@ type SpecApproveExecute = (
 function specApproveExecute(
   receipts?: ReceiptJournal,
   isYoloRunFn: (ref: string) => Promise<boolean> = async () => false,
+  // AIDEV-NOTE: PMR-CPZK — the 4th exemption leg's injectables; absent
+  // members keep the tool's production defaults (the epoch-aware journal
+  // read + the fail-closed audit-note read, the phase-complete deps shape).
+  deps?: {
+    isAutonomousRun?: (ref: string) => Promise<boolean>
+    selfApproved?: (ref: string, workspace?: string) => Promise<string | null>
+  },
 ): SpecApproveExecute {
   let execute: SpecApproveExecute | undefined
   const mockPi = {
@@ -234,6 +258,8 @@ function specApproveExecute(
     effectiveReceipts,
     undefined,
     isYoloRunFn,
+    deps?.isAutonomousRun,
+    deps?.selfApproved,
   )
   if (!execute) throw new Error('spec_approve tool not registered')
   return execute
@@ -557,6 +583,139 @@ test('spec_approve tool: yolo read failure refuses (fail-closed via default read
     const result = await execute('y3', { ref: 'PMR-YOLO3' })
     assert.equal(result.isError, true)
     assert.match(result.content[0].text, /\/flow answer PMR-YOLO3 approve/)
+    assert.equal(receipts.entries.length, 0)
+    assert.ok(!lastArgs().includes('edit'))
+  })
+})
+
+// AIDEV-NOTE: PMR-CPZK — the FOURTH spec-gate exemption leg (autonomous run
+// + self-approval audit note), mirroring the phase-complete twins. The
+// injected isAutonomousRun is the journaled autonomy bit's test stand-in
+// (the agent cannot self-grant it — same provenance shape as the yolo flag
+// twins); the injected selfApproved is the audit-note reader's stand-in,
+// while the LIVE plan revision comes from the real readPlanRevision through
+// the fake aven shim (plan-path metadata → PLAN_FILE), so the pin must
+// equal the served plan file's sha256 to exempt. Any null read (missing
+// note, unresolvable plan revision) refuses fail-closed toward the human
+// override.
+test('spec_approve tool: autonomous run with a valid self-approval pin approves receipt-free (PMR-CPZK)', async () => {
+  rmSync(ANSWER_FILE, { force: true })
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  writeFileSync(PLAN_PATH_FILE, `${PLAN_FILE}\n`)
+  const receipts = memReceipts()
+  const execute = specApproveExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => sha256Hex(PLAN_REV_CURRENT),
+  })
+  await withFakeAven(async () => {
+    // ANSWER_FILE is absent: the only way this approves is the autonomous
+    // leg skipping the receipt read entirely (ISC-6).
+    const result = await execute('a1', { ref: 'PMR-AUTO1' })
+    assert.equal(result.isError, undefined)
+    assert.equal(result.details.ok, true)
+    assert.ok(lastArgs().includes('edit'))
+    // The spec-answer human receipt is never minted; the journaled
+    // spec_approve approval receipt still records (PMR-CD46 dedup).
+    assert.deepEqual(receipts.entries[0], {
+      ref: 'PMR-AUTO1',
+      command: 'spec_approve',
+      target: 'plan',
+    })
+  })
+})
+
+test('spec_approve tool: autonomous run without a self-approval note refuses with the recovery (PMR-CPZK)', async () => {
+  rmSync(ANSWER_FILE, { force: true })
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  writeFileSync(PLAN_PATH_FILE, `${PLAN_FILE}\n`)
+  const receipts = memReceipts()
+  const execute = specApproveExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => null,
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a2', { ref: 'PMR-AUTO2' })
+    assert.equal(result.isError, true)
+    // The recovery names the exact note format ... and keeps the human
+    // override named.
+    assert.match(result.content[0].text, /self-approved-at: <plan-revision>/)
+    assert.match(result.content[0].text, /sha256 of the plan file/)
+    assert.match(result.content[0].text, /\/flow answer PMR-AUTO2 approve/)
+    // Ordering proof: the self-approval recovery fires BEFORE the receipt
+    // read — the human-gate text must not be what the agent sees.
+    assert.doesNotMatch(result.content[0].text, /no human approval receipt for/)
+    assert.equal(receipts.entries.length, 0)
+    assert.ok(!lastArgs().includes('edit'))
+  })
+})
+
+test('spec_approve tool: autonomous run with a stale self-approval pin refuses (PMR-CPZK)', async () => {
+  rmSync(ANSWER_FILE, { force: true })
+  // The plan file holds the CURRENT revision; the note pins the superseded
+  // one — the pin must be re-written after any plan edit.
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  writeFileSync(PLAN_PATH_FILE, `${PLAN_FILE}\n`)
+  const receipts = memReceipts()
+  const execute = specApproveExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => sha256Hex(PLAN_REV_STALE),
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a3', { ref: 'PMR-AUTO3' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /self-approved-at: <plan-revision>/)
+    assert.match(
+      result.content[0].text,
+      /re-write the note after any plan edit/,
+    )
+    assert.match(result.content[0].text, /\/flow answer PMR-AUTO3 approve/)
+    assert.equal(receipts.entries.length, 0)
+    assert.ok(!lastArgs().includes('edit'))
+  })
+})
+
+test('spec_approve tool: non-autonomous ref keeps the byte-identical gate (PMR-CPZK)', async () => {
+  rmSync(ANSWER_FILE, { force: true })
+  rmSync(PLAN_PATH_FILE, { force: true })
+  const receipts = memReceipts()
+  const execute = specApproveExecute(receipts, async () => false, {
+    isAutonomousRun: async () => false,
+    // Deliberately explosive: the leg's reads must short-circuit for
+    // non-autonomous runs — a consulted reader would turn this into a
+    // generic tool error instead of today's byte-identical refusal.
+    selfApproved: async () => {
+      throw new Error('selfApproved must not be read for non-autonomous runs')
+    },
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a4', { ref: 'PMR-AUTO4' })
+    assert.equal(result.isError, true)
+    assert.equal(
+      result.content[0].text,
+      'spec_approve refused: no human approval receipt for PMR-AUTO4 — the human must run /flow answer PMR-AUTO4 approve (human-only slash command; the receipt is the exact-ref-guarded aven spec-answer metadata). Found: none/unreadable. After the human answers, re-call spec_approve.',
+    )
+    assert.equal(receipts.entries.length, 0)
+    assert.ok(!lastArgs().includes('edit'))
+  })
+})
+
+test('spec_approve tool: unresolvable live plan revision fails the autonomous leg closed (PMR-CPZK)', async () => {
+  rmSync(ANSWER_FILE, { force: true })
+  // No PLAN_PATH_FILE: the shim serves no plan-path metadata, so the REAL
+  // readPlanRevision returns null even though the note reader carries a
+  // valid-looking pin — the leg must refuse, never pass on a partial read.
+  rmSync(PLAN_PATH_FILE, { force: true })
+  writeFileSync(PLAN_FILE, PLAN_REV_CURRENT)
+  const receipts = memReceipts()
+  const execute = specApproveExecute(receipts, async () => false, {
+    isAutonomousRun: async () => true,
+    selfApproved: async () => sha256Hex(PLAN_REV_CURRENT),
+  })
+  await withFakeAven(async () => {
+    const result = await execute('a5', { ref: 'PMR-AUTO5' })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /self-approved-at: <plan-revision>/)
+    assert.match(result.content[0].text, /failed plan-revision read/)
     assert.equal(receipts.entries.length, 0)
     assert.ok(!lastArgs().includes('edit'))
   })
