@@ -238,6 +238,15 @@ intercepted and blocked.
 | validate | `review-passed` | `flow_phase_complete(phase="validate")` |
 | feedback | `done` | `flow_phase_complete(phase="feedback")` |
 
+Autonomous work runs (PMR-CPZK) add one exception to the plan row — the ledger
+itself is unchanged: a **current autonomous run** also completes plan receipt-free
+when an aven note on the ticket pins the live plan revision, `self-approved-at:
+<plan-revision>` (the sha256 of the plan file's CURRENT content —
+`readSelfApprovedRevision`, `aven/client.ts:874`; the 4th exemption leg in
+`tools/phase-complete.ts` and `tools/spec-approve.ts`). A missing, stale, or
+unreadable pin refuses with the self-approval recovery; `/flow answer <ref>
+approve` stays the human override. No other row changes under autonomy.
+
 ```mermaid
 stateDiagram-v2
     [*] --> Plan
@@ -424,6 +433,29 @@ a silent 0 would auto-land broken code.
 
 **Exit:** `review-passed` label + PR exists → AUTO to feedback.
 
+**Autonomous runs keep this ladder and change the wording, not the steps
+(PMR-CPZK).** Three pieces compose over the cluster body when the run is
+autonomous (`buildValidatePrompt` `autonomous` flag — work mode only,
+`validate/prompt.ts:656-661`):
+
+- The **AUTONOMOUS header prefix** — "act without human confirmation steps —
+  there is no human test gate and no human pass/fail question"
+  (`validate/prompt.ts:766-776`). It governs the whole body: the run answers
+  the step-5 manual checks itself instead of collecting pass/fail from you.
+- The **decision-pause contract** — a genuinely undecidable BUSINESS question
+  routes to `flow_decision_pause` with ref/question/context, then END THE
+  TURN; never an invented answer, never an in-session ask
+  (`validate/prompt.ts:777-783`).
+- The **D5 deviation route** flips to the never-ask contract
+  (`buildDeviationGateSection` autonomous branch, `validate/prompt.ts:348-368`):
+  more than 0 deviations → record the report as an aven note with
+  `reviewed-at: <git rev-parse HEAD>` and STOP — deviations ALWAYS route back
+  to implement via the blocker-retry loop; never auto-accept, never present
+  the report to a human and WAIT. The 0-deviation route is untouched.
+
+A work config with `features.validate.humanGate: 'human'` cannot drive an
+autonomous run — the combination refuses at run start (`index.ts:2921`).
+
 ### 5.5 Feedback — triage the PR, nothing silent
 
 1. Run `/sonarqube` on the PR (pi-flow, by name) and read the report.
@@ -465,6 +497,7 @@ ends.
 | 12 | Landing (`flow_land` ok) | AUTO | Agent pushes, creates the PR, links it in Jira |
 | 13 | Feedback triage decisions | AUTO | fix-now vs new-task by the classify rules; counts reported |
 | 14 | All labels present | AUTO | Flow complete; `/flow` re-run says "nothing to run" |
+| 15 | Autonomous run hits an undecidable business decision | PAUSE | `flow_decision_pause` writes the `autonomy-pause:` note and journals the wait; the loop pauses the run onto the Waiting-on-me board — resolve the decision, rerun `/flow <ref>` (PMR-CPZK) |
 
 ---
 
@@ -487,6 +520,7 @@ ends.
 | Direct lifecycle label edit via bash | Blocked: "extension-governed" | Use `flow_phase_complete` |
 | New `/flow` while one is active | Info note "superseding active flow for X with Y" | Intentional — the new ref takes over |
 | Session killed mid-flow | Nothing lost — labels are durable; journal has the projection | Just re-run `/flow <ref>` |
+| Autonomous run parks on a business decision (`flow_decision_pause`, PMR-CPZK) | PAUSE — `autonomy-pause:` note on the ticket; `state-change{waiting_human, autonomous_decision_pending}` journaled (`tools/decision-pause.ts:123`); the settle branch converts it to the paused snapshot (`flow/loop-settle.ts:253`) | Resolve the decision recorded on the note, re-run `/flow <ref>` — the fresh run-start re-seeds the autonomy bit |
 
 ---
 

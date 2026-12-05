@@ -12,7 +12,10 @@ rebase sweep — close-out/landing rows re-verified against
 flow/lifecycle-policy.ts as-built (prEffect-only checkCloseout, terminal|abort
 reconcileTerminalEntry); machinery PMR-V31Z deleted (ancestry legs, route
 dispatch, receipt fallback, landing-continuation recovery) survives only in
-clearly-marked supersede annotations. -->
+clearly-marked supersede annotations. PMR-CPZK (2026-12-05): the plan-receipt
+gates gained a FOURTH exemption leg (autonomous run + the self-approval audit
+note); the plan-gate and spec_approve rows, the sink map, and the as-built
+notes below were re-verified against the feature branch at the cited sinks. -->
 
 # PIV flow lifecycle: the transition/entrypoint matrix
 
@@ -52,14 +55,16 @@ cannot skip) · **A** agent-attested (claim accepted; order/labels checked,
 no external evidence) · **U** unprotected (documented escape hatch or
 uninterceptable) · **n/a** intentionally not applicable. Mode variants fold
 into the close-out table below; `oneshot` (label) only exempts the plan
-receipt, `yolo` only personal mode (work-yolo refused at start, existing).
-"NEW" rows from the as-designed draft are now unmarked — they shipped.
+receipt, `yolo` only personal mode (work-yolo refused at start, existing),
+and the autonomous run only via the journaled bit + audit-note pin
+(PMR-CPZK, plan receipt only). "NEW" rows from the as-designed draft are
+now unmarked — they shipped.
 
 ### plan → `planned`
 
 | Entrypoint | Classification | Guard |
 | --- | --- | --- |
-| `flow_phase_complete` fresh | M | order + human `spec-answer=approve` receipt (PMR-N0D5 freshness: the answer must be bound to the CURRENT plan revision and resolvable; mismatch/unbound/unresolvable refuse with a re-answer recovery); oneshot exemption is journal-first (run-start `oneshot` snapshot; live label only when no journaled run-start) OR rides the confirmed route (PMR-AYMZ: an epoch-current ok=true `plan.route-confirmed` step-output journaled in this run AND the live `oneshot` label together; the label alone mid-run refuses with the re-run `/flow <ref>` recovery, never the approve answer — a oneshot has no plan file to bind), journaled-yolo exemption is epoch-currency (`isYoloRunCurrent`: bit after the latest run-start, non-terminal loop) |
+| `flow_phase_complete` fresh | M | order + human `spec-answer=approve` receipt (PMR-N0D5 freshness: the answer must be bound to the CURRENT plan revision and resolvable; mismatch/unbound/unresolvable refuse with a re-answer recovery); oneshot exemption is journal-first (run-start `oneshot` snapshot; live label only when no journaled run-start) OR rides the confirmed route (PMR-AYMZ: an epoch-current ok=true `plan.route-confirmed` step-output journaled in this run AND the live `oneshot` label together; the label alone mid-run refuses with the re-run `/flow <ref>` recovery, never the approve answer — a oneshot has no plan file to bind), journaled-yolo exemption is epoch-currency (`isYoloRunCurrent`: bit after the latest run-start, non-terminal loop); the FOURTH leg (PMR-CPZK) is the autonomous self-approval: a current autonomous run (`isAutonomousRunFn`, same epoch-currency shape — journaled bit, fail-closed on stale/terminal) AND an aven audit note on the ticket whose `self-approved-at: <plan-revision>` pin equals the live plan revision — the sha256 of the plan file's CURRENT content, the exact token `readPlanRevision` computes (`readSelfApprovedRevision`, `aven/client.ts`). The autonomy read comes FIRST and gates the two revision reads; ANY null (aven failure, absent plan-path metadata, unreadable plan file, missing/stale note) leaves the leg false and hits the self-approval recovery refusal BEFORE the receipt read — it names the exact note line `self-approved-at: <plan-revision>` (re-write after any plan edit; the gate re-reads the live revision) with `/flow answer <ref> approve` as the human override, never a silent pass |
 | `flow_phase_complete` already | A | idempotent fast path, receipt-free (PMR-4S6V, unchanged) |
 | live settle (plan) | M | label presence, plan-state=review pause, fail-closed reads (existing) |
 | loop start / `/flow` resume at plan | M | label-derived mapping + fail-closed snapshot reads (existing) |
@@ -129,7 +134,7 @@ export lingers in `flow/lifecycle-policy.ts` pending PMR-V31Z 4.1 deletion.
 | Entrypoint | Classification |
 | --- | --- |
 | `/flow answer` (human-only slash) | M — receipt-first (existing) |
-| `spec_approve` | M — receipt (current-run binding: only receipts minted at/after the latest run-start dedupe; same-run idempotent adoption preserved; no journaled run-start → never adopt, PMR-FA3D standalone degradation kept) + oneshot/yolo exemptions (oneshot: journal-first snapshot ONLY — the PMR-AYMZ confirmed-route leg is plan-gate-only, `spec_approve` deliberately keeps the strict snapshot exemption because a true oneshot never enters spec review; yolo: epoch-currency) + plan-revision binding on the approve answer (stale/unbound/unresolvable refuse with re-answer recovery) |
+| `spec_approve` | M — receipt (current-run binding: only receipts minted at/after the latest run-start dedupe; same-run idempotent adoption preserved; no journaled run-start → never adopt, PMR-FA3D standalone degradation kept) + oneshot/yolo exemptions (oneshot: journal-first snapshot ONLY — the PMR-AYMZ confirmed-route leg is plan-gate-only, `spec_approve` deliberately keeps the strict snapshot exemption because a true oneshot never enters spec review; yolo: epoch-currency) + the FOURTH leg (PMR-CPZK): a current autonomous run (`isAutonomousRunFn`, epoch-currency) whose aven audit note pins the live plan revision — `self-approved-at: <plan-revision>`, the sha256 of the plan file's CURRENT content, compared to what `readPlanRevision` resolves for the SAME ticket (both reads thread `params.workspace`); the autonomy read comes FIRST and gates the two revision reads; a missing/stale/unreadable pin refuses with the self-approval recovery before the receipt read, `/flow answer <ref> approve` stays the human override, and the autonomous path NEVER mints a spec-answer receipt (no `writeGateAnswer` — it only skips the gate) + plan-revision binding on the approve answer (stale/unbound/unresolvable refuse with re-answer recovery) |
 | `flow_submit` | advisory only — never authorizes a transition; sole exception (PMR-AYMZ): an ok=true `plan.route-confirmed` row plus the live `oneshot` label satisfies the `flow_phase_complete(plan)` receipt gate (labels otherwise the gate of record) |
 | work-yolo run start | M — refused at `FlowLoop.start` (existing) |
 
@@ -172,6 +177,8 @@ exports every new decision, and these sinks consult it:
 | `reconcileTerminalEntry` | `index.ts` `/flow` all-labels done branch, before the terminal treatment — yolo via `isYoloRun`, proofs via `resolveCloseoutProofs` (`prEffectFn` = the `prLandingEffect` closure); PMR-V31Z: prEffect is the only input | terminal → existing cleanup (`resolveDoneWorktree` runs inside the terminal leg); abort → warning notify + return (nothing destroyed, no cleanup, no run) |
 | `resolveCloseoutProofs` / `closeoutHaltReason` | shared fail-closed probe plumbing + the settle halt text (extracted from the policy module to keep `loop-settle.ts` within its line budget); PMR-V31Z superseded the `probeLanded` / `phaseEntryHaltReason` companions with the landing they served | a thrown probe maps to `{kind:'unreadable'}`, never a pass; an absent dep maps to null → refuse |
 | `yoloRunCurrentFromEvents` / `isYoloRunCurrent` (PMR-N0D5) | the RECEIPT gates only: `spec_approve`'s exemption (default reader) and the plan receipt gate (`planYoloFn` wired to `isYoloRunCurrent` in index.ts; the module fallback keeps `isYoloRunFn` so existing injections and the close-out dispatch are untouched) | bit stale (pre-run-start) or terminal loop → no exemption → the full human gate applies |
+| `autonomousRunCurrentFromEvents` / `isAutonomousRunCurrent` (PMR-CPZK) | the RECEIPT gates only, both legs (`tools/phase-complete.ts` `isAutonomousRunFn` first — it gates the two revision reads; `tools/spec-approve.ts` same order): the FOURTH exemption leg's autonomy half — epoch-currency exactly like the yolo leg (bit journaled after the latest run-start via `run-input.autonomous`, non-terminal loop, else fail-closed false, `run-state.ts`) | no run-start / stale bit / halted or done loop → no exemption → the full human gate applies |
+| `selfApprovedRevisionFromNotes` / `readSelfApprovedRevision` (PMR-CPZK) | both receipt gates' FOURTH-leg evidence read (`selfApprovedFn`): parses the exact-ref-guarded `aven show <ref> --full` heredoc notes for the `self-approved-at: <plan-revision>` pin — LATEST note wins (max created stamp, document order tiebreak), so a re-approval after a plan edit supersedes the stale pin — and the gate compares it to `readPlanRevision`'s live sha256 of the plan content; equality is the leg (`aven/client.ts`) | null on any aven failure, wrong-ref resolution, or absent pin → the self-approval refusal naming the note re-write (`aven note <ref> "self-approved-at: <plan-revision>"`); `/flow answer <ref> approve` stays the human override |
 | `readOneshotSnapshot` / `oneshotSnapshotFromEvents` (PMR-N0D5) | both plan-receipt gates (`spec_approve`, `flow_phase_complete` plan): journal-first oneshot provenance; null (no journaled run-start) → live-label fallback | snapshot false/absent with a journal → no exemption → the full human gate applies |
 | `routeConfirmedFromEvents` / `readRouteConfirmedCurrent` (PMR-AYMZ) | the plan receipt gate only (`flow_phase_complete` plan): true only when an ok=true `plan.route-confirmed` step-output exists after the latest run-start (no loop-terminality check by design — a human-decision fact, not run liveness), ANDed with the live `oneshot` label at the gate; `spec_approve` deliberately does not consult it | no run-start for the ref, or no post-run-start ok=true `plan.route-confirmed` step-output → false → no route leg; the exemption then needs the snapshot or yolo leg, else the full human gate applies |
 | `specAnswerBindingFromEvents` / `readSpecAnswerBinding` / `specAnswerBindingRefusal` (PMR-N0D5) | both plan-receipt gates after the answer reads `approve`: compares the journaled binding to the current plan hash (`readPlanRevision`, aven/client.ts) | no journal → skip (PMR-FA3D); unresolvable/unbound/mismatch → isError refusal naming `/flow answer <ref> approve` |
@@ -263,6 +270,28 @@ cells above reflect them.
   the same class as every other journaled receipt — not cryptographic proof
   of who edited what; `landing-guard.ts` stays byte-identical and
   `mergeSeedInput`'s journaled-seed rules are untouched.
+- **Autonomous self-approval leg as-built (PMR-CPZK, 2026-12-05).** The plan
+  receipt gates gained a FOURTH exemption beside the oneshot snapshot, the
+  confirmed route, and the yolo bit: a current autonomous run (the journaled
+  `autonomous` bit, epoch-currency via `isAutonomousRunCurrent` — the twin of
+  the yolo reader) whose aven audit note pins the live plan revision. The
+  audit-note format, exactly as implemented: the note carries the line
+  `self-approved-at: <plan-revision>` where `<plan-revision>` is the sha256
+  of the plan file's CURRENT content — the same token `readPlanRevision`
+  (`aven/client.ts`) computes — so the note is re-written after any plan
+  edit. `selfApprovedRevisionFromNotes` takes the LATEST note carrying the
+  pin (max created stamp, document order tiebreak), so a re-approval
+  supersedes a stale pin. Both gates read autonomy FIRST and gate the two
+  revision reads on it; the leg needs BOTH reads non-null and EQUAL, and
+  either null (aven failure, absent plan-path metadata, unreadable plan
+  file, missing/stale note) refuses with the self-approval recovery BEFORE
+  the receipt read. `spec_approve`'s autonomous path never mints a
+  spec-answer receipt (no `writeGateAnswer`) — it only skips the gate; the
+  human `/flow answer <ref> approve` override stays reachable in every
+  refusal text. Work-only: a personal+autonomous start refuses at
+  `FlowLoop.start` (`flow/loop.ts:266`), and a work config with
+  `modes.work.features.validate.humanGate: 'human'` conflicts with autonomy
+  at run start (`index.ts:2921`).
 - **Known deferral (superseded by PMR-N0D5 above).** The original deferral
   of receipt/yolo/oneshot freshness (adoption across runs, plan-review
   epoch binding, yolo terminal staleness, oneshot label provenance) is

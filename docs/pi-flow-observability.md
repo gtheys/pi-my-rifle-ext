@@ -86,8 +86,8 @@ single source `flow/vocabulary.ts` (zero-import, pure) and mirrored in the Grafa
 | `state` | `running \| waiting_human \| waiting_machine \| halted \| done \| stale` | `flow/vocabulary.ts FlowState` |
 | `phase` | `plan \| implement \| validate \| feedback` | unchanged `FlowPhase` (loop / `PHASE_LABEL` world) |
 | `step` | registered names only (§4): `plan.spec-approval`, `validate.code-review`, `validate.deviation`, `validate.spec-diff`, `validate.aven-notes` | `flow/steps.ts STEP_REGISTRY` |
-| `reason` (closed enum, 15) | `spec_approval_pending \| code_review_pending \| escalation \| retry_budget_exhausted \| blocker_budget_exhausted \| eval_budget_exhausted \| label_miss \| label_reset_failed \| deviation_gate_rerun \| subagent_in_flight \| subagent_ask_pending \| human_ask_pending \| prompt_send_failed \| aven_read_failed \| closeout_check_failed` | `flow/vocabulary.ts FlowReason` (PMR-V31Z removed `landing_check_failed` with the merge-main landing gate that emitted it — past tense: the value mapping in old Grafana dashboards is stale; PMR-VE27 added `closeout_check_failed` and PMR-XAS2 added `eval_budget_exhausted`) |
-| `wait_kind` | `human \| machine` — derived from the reason | `reasonWaitKind()` (`spec_approval_pending`, `code_review_pending`, `escalation`, `subagent_ask_pending`, `human_ask_pending` → human; all others → machine) |
+| `reason` (closed enum, 16) | `spec_approval_pending \| code_review_pending \| escalation \| retry_budget_exhausted \| blocker_budget_exhausted \| eval_budget_exhausted \| label_miss \| label_reset_failed \| deviation_gate_rerun \| subagent_in_flight \| subagent_ask_pending \| human_ask_pending \| prompt_send_failed \| aven_read_failed \| closeout_check_failed \| autonomous_decision_pending` | `flow/vocabulary.ts FlowReason` (PMR-V31Z removed `landing_check_failed` with the merge-main landing gate that emitted it — past tense: the value mapping in old Grafana dashboards is stale; PMR-VE27 added `closeout_check_failed`, PMR-XAS2 added `eval_budget_exhausted`, and PMR-CPZK added `autonomous_decision_pending` — the work-mode autonomous run parked on a human business decision via the `flow_decision_pause` tool) |
+| `wait_kind` | `human \| machine` — derived from the reason | `reasonWaitKind()` (`spec_approval_pending`, `code_review_pending`, `escalation`, `subagent_ask_pending`, `human_ask_pending`, `autonomous_decision_pending` → human; all others → machine) |
 | `gate` | `spec-review \| code-review \| deviation \| answer` | existing gate-answer labels, unchanged |
 
 `LoopRunStatus` (`running | paused | halted | done`) is **NOT** renamed or overwritten — v2 state is **derived** from
@@ -105,6 +105,7 @@ in the board, NOT — see §6 gotcha):
 | `escalation` | `intervene: /flow {ref} (or fix forward)` |
 | `subagent_ask_pending` | `answer the subagent (its pane or answer_subagent)` — one of the three human actions with **no** `{ref}`: no slash command unblocks it |
 | `human_ask_pending` | `answer the agent (the ask in this session)` — the second no-`{ref}` human action: like the subagent ask it is answered in-session, so no slash command unblocks it |
+| `autonomous_decision_pending` | `resolve the decision, then rerun /flow {ref}` — PMR-CPZK's autonomous decision pause. Unlike the ask-owned waits this action deliberately carries the `{ref}` placeholder: the recovery IS a rerun of `/flow <ref>` (same shape as `spec_approval_pending`), while the decision itself is resolved off-run on the ticket's `autonomy-pause:` note (`EXPECTED_ACTION`, `flow/vocabulary.ts`) |
 | everything else | `—` |
 
 The `/flow answer {ref} pass\|fail` action for `code_review_pending` is gone: the review-gate
@@ -122,6 +123,15 @@ stamps a `LIVE_WAIT_LEASE_SECONDS` deadline, the owning seam heartbeats it throu
 wait that stops beating releases itself within the window) — so "guaranteed release" means the owning seam's close OR
 lease expiry. The full membership rationale lives with the `SELF_CLOSING_HUMAN_WAITS`
 AIDEV-NOTE in `flow/vocabulary.ts` and the hold itself in §4.
+
+**PMR-CPZK membership walk-through for `autonomous_decision_pending`:** IN — it joined `FLOW_REASONS`
+(`flow/vocabulary.ts:129`), `WAIT_KIND` maps it to `'human'` (`:191` — the blocker is the OPERATOR resolving the
+decision, so both the Waiting-on-me board and the desktop page must see it), and `EXPECTED_ACTION` gives it the rerun
+action (`:222`). OUT — `SELF_CLOSING_HUMAN_WAITS` deliberately gains no member: this is the SECOND loop-owned pause
+(beside `spec_approval_pending`). The `flow_decision_pause` tool journals the `waiting_human` line for early visibility
+(`tools/decision-pause.ts:123`), but the close is the settle branch's own `snapshot('paused', ...)` within the same turn
+(`flow/loop-settle.ts:253`) — arming a live-wait hold here would deadlock the run: the loop's own paused snapshot is the
+only release, exactly the PMR-422Q latch rule that keeps `spec_approval_pending` out.
 
 **Journal v2 event kinds (in `run-state.ts`):**
 
@@ -466,6 +476,16 @@ design; registering even one name there switches the advisory on for every other
 noise PMR-S7FQ exists to remove (see the AIDEV anchors on those two entries in `flow/steps.ts`). The boundary they would
 name is already journaled without a registry entry.
 
+**The decisions log deliberately does NOT widen the registry (PMR-CPZK).** The autonomous plan prompt (and the feedback
+continuation) mandates an append-only decisions log beside the plan artifact — `decisionsLogPath` derives the sibling
+(`decisions.md` beside `plan.md` for the feature-plan layout, `<JIRA>__<slug>.decisions.md` beside the spec for the
+shared jira-spec dir) and `DECISIONS_FORMAT` is the one four-field entry contract (`plan-tools/decisions.ts`, pure
+`node:path`) — with one linking aven note on the ticket as the evidence. There is no `plan.decisions` registry name and
+no machine-emitted start/stop pair: the log is written by the agent inside the plan turn, not across a tool boundary,
+so there is nothing for a step span to bracket and no `flow_submit` row to admit. Widening `STEP_REGISTRY` for it would
+add a closed-enum label value (ISC-A-1) with zero gauge/alert consumers — the journal-only decision: the log file, the
+linking note, and the plan turn's ordinary step events are the whole observable surface.
+
 **Prompt letters are bound 1:1 to registry names via AIDEV anchors** (the D1–D3 + approval-wait mapping; grep
 `PMR-ZV9Y 1.2 step registry` in `validate/prompt.ts` and `plan/prompt.ts`):
 
@@ -558,7 +578,9 @@ costs the other.
 - **Message** (`dispatchNotification(cfg, summary, body)`): summary `pi-flow <ref>: <state>`; body uses the same
   `expectedAction` map the board renders — `<expectedAction> — reason: <reason>` for `waiting_human`,
   `reason: <reason> — recover with /flow <ref>` for `halted`. Only the closed reason enum is quoted; free-text halt
-  prose never enters a notification.
+  prose never enters a notification. PMR-CPZK's `autonomous_decision_pending` therefore pages verbatim as
+  `resolve the decision, then rerun /flow {ref} — reason: autonomous_decision_pending` (the `{ref}` substituted at
+  call time — the decision is resolved on the ticket's `autonomy-pause:` note, then the run resumes via the rerun).
 - **Independent from Grafana alerting** (the second channel) — pausing/muting the desktop channel does not touch the
   alert rules and vice versa; the alert rules are paused/muted in Grafana, never from pi-flow.
 
