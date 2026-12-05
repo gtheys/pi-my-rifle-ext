@@ -9,7 +9,14 @@
 // PMR-M4D5: the LAST run-start's plan-feature snapshot is seeded too, so a
 // restart of a live run re-journals the FROZEN set instead of re-resolving
 // edited config.
-import { isPlanFeatureSnapshot, type PlanFeatureSet } from '../mode-registry.ts'
+import {
+  isFeedbackFeatureSnapshot,
+  isImplementFeatureSnapshot,
+  isPlanFeatureSnapshot,
+  isValidateFeatureSnapshot,
+  type ModeDefinition,
+  type RunPhaseFeatures,
+} from '../mode-registry.ts'
 import type {
   FlowRunEvent,
   LoopRunStatus,
@@ -34,8 +41,13 @@ export interface FlowResumeSeed {
    * it unset so the fresh resolution applies — the freeze rule for a corrupt
    * snapshot is enforced at the reader (readRunFeatures fail-closed), not by
    * seeding garbage forward.
+   * AIDEV-NOTE: PMR-DNSP — widened to the per-phase record: each phase's
+   * member is carried only when it is VALID (its per-phase snapshot
+   * validator), with the same absent/invalid → unset rule per phase. mergeSeedFeatures
+   * applies the record per phase: a carried member wins, an unset member
+   * lets the fresh resolution apply.
    */
-  features?: PlanFeatureSet
+  features?: RunPhaseFeatures
 }
 
 const NON_TERMINAL: readonly LoopRunStatus[] = ['running', 'paused']
@@ -47,19 +59,55 @@ export function resumeSeedFromEvents(
   const seed: FlowResumeSeed = {}
   let loop: LoopStateRecord | null = null
   let input: RunInputRecord | null = null
-  let features: PlanFeatureSet | null = null
+  let features: RunPhaseFeatures | null = null
   if (events !== null) {
     for (const event of events) {
       if (event.kind === 'loop-state') loop = event.loop
       if (event.kind === 'run-input') input = event.input
       // AIDEV-NOTE: PMR-M4D5 — last run-start wins (the freeze carrier);
       // valid snapshots only, see FlowResumeSeed.features.
+      // AIDEV-NOTE: PMR-DNSP — per-phase: a member is carried only when it
+      // passes its own snapshot validator; a corrupt member (or a corrupt
+      // plan member in an old-shape journal) leaves that member unset while
+      // the other valid members still carry (per-phase isolation mirrors
+      // the per-phase readers).
       if (event.kind === 'run-start') {
+        const carried: RunPhaseFeatures = {}
+        let any = false
         if (
           event.features !== undefined &&
           isPlanFeatureSnapshot(event.features.plan)
         ) {
-          features = event.features.plan
+          carried.plan = event.features.plan
+          any = true
+        }
+        if (
+          event.features !== undefined &&
+          isImplementFeatureSnapshot(event.features.implement)
+        ) {
+          carried.implement = event.features.implement
+          any = true
+        }
+        if (
+          event.features !== undefined &&
+          isValidateFeatureSnapshot(event.features.validate)
+        ) {
+          carried.validate = event.features.validate
+          any = true
+        }
+        if (
+          event.features !== undefined &&
+          isFeedbackFeatureSnapshot(event.features.feedback)
+        ) {
+          carried.feedback = event.features.feedback
+          any = true
+        }
+        if (any) {
+          features = carried
+        } else if (event.features !== undefined) {
+          // A run-start WITH a features record whose every member is invalid
+          // carries nothing (the pre-DNSP invalid-snapshot rule, per phase).
+          features = null
         }
       }
     }
@@ -129,13 +177,36 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
  * run, defaults journal, or corrupt snapshot) → the fresh resolution applies.
  * Extracted pure so tests exercise exactly what the handler merges before it
  * journals run-start.
+ * AIDEV-NOTE: PMR-DNSP — widened to the per-phase record: a carried phase
+ * member wins for that phase; an unset member lets the fresh resolution
+ * apply. The fresh argument is the FULLY-RESOLVED record (all four phases);
+ * the return is fully-resolved too, so the journal write seam
+ * (featuresSnapshotForJournal) can apply omit-when-default per phase.
  */
 export function mergeSeedFeatures(
-  fresh: PlanFeatureSet,
+  fresh: ModeDefinition['features'],
   seed: FlowResumeSeed,
-): PlanFeatureSet {
+): ModeDefinition['features'] {
   if (seed.features === undefined) return fresh
-  return seed.features
+  const merged: ModeDefinition['features'] = {
+    plan: fresh.plan,
+    implement: fresh.implement,
+    validate: fresh.validate,
+    feedback: fresh.feedback,
+  }
+  if (seed.features.plan !== undefined) {
+    merged.plan = seed.features.plan
+  }
+  if (seed.features.implement !== undefined) {
+    merged.implement = seed.features.implement
+  }
+  if (seed.features.validate !== undefined) {
+    merged.validate = seed.features.validate
+  }
+  if (seed.features.feedback !== undefined) {
+    merged.feedback = seed.features.feedback
+  }
+  return merged
 }
 
 /**

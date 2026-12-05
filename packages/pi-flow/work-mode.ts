@@ -30,12 +30,15 @@ export interface ModeDetectionRegistry {
   defaultMode: ModeKey
 }
 
-// AIDEV-NOTE: Non-work fallback semantics (documented decision, PMR-M4D5):
-// unmigrated `mode === 'work'` sites (yolo work refusal, personal branch
-// ref-injection, OCR-scout skip, tracking/metrics layout) treat ANY non-work
-// mode as personal-like until their phase migrates to feature flags. The
-// later open-identity switch (widening ModeKey + schema) must re-visit those
-// sites — see docs/piv-flow-modes.md.
+// AIDEV-NOTE: Non-work fallback semantics (documented decision, PMR-M4D5;
+// swept by PMR-DNSP): the unmigrated `mode === 'work'` site list shrank —
+// the OCR-scout skip is now flag-driven (the journaled validate set's
+// ocrScout, review/review.ts skipOcrScout) and the branch/commit prose and
+// gate base pins are registry feature rows — so it now covers: yolo work
+// refusal, personal branch ref-injection (worktree input-kind mechanics),
+// and the tracking/metrics layout. Those sites treat ANY non-work mode as
+// personal-like; the later open-identity switch (widening ModeKey + schema)
+// must re-visit them — see docs/piv-flow-modes.md.
 
 // AIDEV-NOTE: Path-segment aware prefix match — /foo/bar must not match
 // /foo/barbaz. Equality counts as "under" the root. Entries are probed in

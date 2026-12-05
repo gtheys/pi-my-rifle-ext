@@ -30,7 +30,7 @@ flowchart TD
     C --> D{"toplevel under any<br/>configured mode's roots?"}
     D -- "yes — first match<br/>in declaration order" --> E["mode = that mode"]
     D -- "no" --> F["mode = defaultMode<br/>(built-in: personal)"]
-    E --> G["mode entry: artifactRoot +<br/>features.plan (five flags)<br/>+ legacy workRoots alias"]
+    E --> G["mode entry: artifactRoot +<br/>per-phase feature sets<br/>(plan 5, implement 1,<br/>validate 7, feedback 2 keys)<br/>+ legacy workRoots alias"]
     F --> G
     G --> H["PI_FLOW_MODE stamped<br/>for workers and spans"]
 ```
@@ -40,7 +40,7 @@ flowchart TD
 - The wrapper: `resolveModeWithRegistry(pi, cwd)` — `config.ts:758`. It uses the **session cwd** (`ctx.cwd`), not `process.cwd()`; `resolveMode` (`config.ts:771`) stays the thin mode-only wrapper.
 - Call sites: `/flow` start (`index.ts:2486`), phase commands (`flow/phase-command.ts:174`), review tool (`review/review.ts:2184`, lazy at `:2704-2712`).
 - **One site overrides the session mode.** The deviation gate ignores the model-supplied `mode` param and re-derives mode from the **flow worktree** toplevel — `deriveGateMode`, `tools/deviation.ts:158` (PMR-K74M). A failure there is a hard error. There is no silent fallback.
-- **Non-work fallback semantics:** unmigrated `mode === 'work'` sites (yolo work refusal, personal branch ref-injection, OCR-scout skip, tracking/metrics layout) treat any non-work mode as personal-like until their phases migrate to feature flags (`work-mode.ts:33` AIDEV anchor).
+- **Non-work fallback semantics:** the remaining unmigrated `mode === 'work'` sites (yolo work refusal, personal branch ref-injection, tracking/metrics layout) treat any non-work mode as personal-like; the OCR-scout skip and the branch/commit prose and gate base pins migrated to feature flags in PMR-DNSP (`work-mode.ts:33` AIDEV anchor).
 
 > **ADHD note:** mode = folder. Move the checkout, and you change mode. Nothing else about "work" vs "personal" is a switch you flip.
 
@@ -48,7 +48,7 @@ flowchart TD
 
 ## 2. Where mode-keyed data lives now
 
-Two homes, one rule: **config-owned values live in the mode registry; the not-yet-migrated mode rows stay in `MODE_PROFILE`** (`mode-profile.ts:41`). Prose stays in the prompt modules.
+One home, one rule: **config-owned values live in the mode registry** (`mode-registry.ts`) as per-phase feature flags — every phase (plan, implement, validate, feedback) has its own closed feature set since PMR-DNSP. The only surviving `MODE_PROFILE` row is `phases` (flow structure, not config-owned behavior). Prose stays in the prompt modules and composes from the journaled feature values.
 
 ### 2.1 The mode registry (config-owned)
 
@@ -65,14 +65,37 @@ Built-ins: `BUILTIN_MODES` (`mode-registry.ts:96-124`) + `DEFAULT_MODE` (`mode-r
 | `features.plan.specPath` | `'jira-spec'` | `'feature-plan'` | plan prompt artifact-layout section (`plan/prompt.ts:269`) |
 | `defaultMode` | — | `'personal'` | detection fallback when no roots match |
 
-The plan feature set is **frozen into the run journal at `/flow` start** (run-start `features` snapshot — omitted when it equals the built-in defaults for the mode, so default runs journal byte-identical events and old journals stay valid; readers fail closed: `readRunFeatures`, `run-state.ts:1504`). Gates and flow-driven prompts read the journaled set — a mid-flow config edit never flips a live flow. Resolvers are the documented exception: they read **live config** (standalone tool use has no journal), so a mid-flow `artifactRoot` edit can move only where the next file lands.
+The plan feature set is **frozen into the run journal at `/flow` start** (run-start `features` snapshot — per phase since PMR-DNSP: each phase's set is omitted when it equals the built-in defaults for the mode, so default runs journal byte-identical events and old journals stay valid; per-phase readers fail closed: `readRunFeatures` / `readRunImplementFeatures` / `readRunValidateFeatures` / `readRunFeedbackFeatures`, `run-state.ts`). Gates and flow-driven prompts read the journaled per-phase sets — a mid-flow config edit never flips a live flow for any phase. Resolvers are the documented exception: they read **live config** (standalone tool use has no journal), so a mid-flow `artifactRoot` edit can move only where the next file lands. Standalone gate/tool use reads the live registry value with the same shape (`tools/gate-features.ts`).
 
-### 2.2 The still-hard-coded rows (`MODE_PROFILE`, `mode-profile.ts:41`)
+#### `features.implement` (one key)
+
+| Field | work (built-in) | personal (built-in) | Where it is used |
+| --- | --- | --- | --- |
+| `branchRule` | `true` | `false` | implement prompt branch-derivation + commit-subject prose (`implement/prompt.ts`, `branchRules()` — no mode literal selects it) |
+
+#### `features.validate` (seven keys)
+
+| Field | work (built-in) | personal (built-in) | Where it is used |
+| --- | --- | --- | --- |
+| `evidenceComment` | `true` | `false` | validate prompt Jira evidence-comment step (step 6) vs the disabled variant (`validate/prompt.ts`) |
+| `ocrScout` | `true` | `false` | review tool's ocr scout + second-opinion delegate skip (`review/review.ts` `skipOcrScout`, journaled in-flow via `tools/gate-features.ts`) |
+| `landingRoute` | `true` | `false` | validate prompt landing-step composition — prompt prose only; `tools/land.ts` stays mode-free (`validate/prompt.ts` `buildReviewGateSection`) |
+| `flowEval` | `false` | `false` | flow-eval gate flag (forward-compat seam; consumer gate lands separately) |
+| `humanGate` | `'cluster'` | `'human'` | which test ladder the validate prompt composes: devctl-driven local-cluster ladder vs human-as-test-env ladder (`validate/prompt.ts`) |
+| `deviationGate` | `'jira-spec'` | `'feature-plan'` | spec source the deviation gate resolves: Jira text + `resolve_spec_path` vs plan-path metadata / ticket description (`validate/prompt.ts` `buildDeviationGateSection`) |
+| `basePin` | `'recorded-sha'` | `'recorded-sha-integrity'` | shared diff-base pin: `buildBasePinStep` (`validate/prompt.ts`) + the machine consumers (`review/review.ts` `resolveBranchRefForReview`, `tools/deviation.ts` `resolveDeviationRange`, `tools/code-review-parse.ts` `openTuicrReview` — journaled in-flow, live registry standalone) |
+
+#### `features.feedback` (two keys)
+
+| Field | work (built-in) | personal (built-in) | Where it is used |
+| --- | --- | --- | --- |
+| `prGate` | `true` | `false` | feedback prompt work PR-gate section (sonarqube / triage / `pr_quality`) (`feedback/prompt.ts`) |
+| `prDelivery` | `false` | `true` | feedback prompt personal PR-delivery section (flow_land → push → gh-pr-create → wrap-up) (`feedback/prompt.ts`; both flags may compose — neither is fail-closed at the close-out gate by design) |
+
+### 2.2 The one remaining hard-coded row (`MODE_PROFILE`, `mode-profile.ts`)
 
 | Field | work | personal | Where it is used |
 | --- | --- | --- | --- |
-| `baseResolution` | `recorded-sha` | `recorded-sha-integrity` | `tools/deviation.ts:192`, `validate/prompt.ts:60`, `review/review.ts:388`, `shared/stable-range.ts` |
-| `branchRule` | `jira_create_branch` | `ref-prefixed-slug` | **data without a code consumer** — see the drift note below |
 | `phases` | plan, implement, validate, feedback | plan, implement, validate, feedback | `nextPhase` (`flow/orchestrate.ts:36`) |
 
 Both modes run all four phases. Personal `feedback` delivers the PR and
@@ -81,8 +104,11 @@ the table in PMR-V31Z 1.1 — both modes land through a GitHub PR; only the
 owning phase differs (work: validate; personal: feedback). PMR-M4D5 removed
 the `acceptsJiraRefs` and `artifactRootEnv` rows: they migrated into the
 registry as `features.plan.jiraRefs` and `modes.<mode>.artifactRoot`.
-
-> **branchRule has no code consumer (verified 2026-12-03).** Only `mode-profile.ts` defines the row; nothing reads `MODE_PROFILE[mode].branchRule`. The actual branch behavior is prose + tool choice + the entry gate: `implement/prompt.ts` `BRANCH_RULES` (`:46-56`) tells the agent to use `jira_create_branch` (work) vs a ref-prefixed conventional branch (personal); the personal ref injection itself lives in the worktree create path (`worktree/index.ts:176-178`, PMR-902B); and which refs reach the work path at all is the `jiraRefs` entry gate (`index.ts:2491`). The row stays as a placeholder until the implement-phase feature migration (an earlier version of this table cited `worktree/branch.ts:184` as its consumer — that citation was wrong).
+PMR-DNSP removed the `baseResolution` and `branchRule` rows: they migrated
+into the registry as `features.validate.basePin` (verbatim values) and
+`features.implement.branchRule` (the prose the row described is now
+flag-composed). `phases` deliberately stays hard-coded: the phase list is
+flow structure, not mode-differentiated behavior.
 
 Mode-keyed decisions that are **not** in either table (they are prose or branch code):
 
@@ -90,10 +116,7 @@ Mode-keyed decisions that are **not** in either table (they are prose or branch 
 | --- | --- |
 | `flow/loop.ts:251` | `--yolo` is refused in work mode |
 | `plan/prompt.ts:418-475` | the plan prompt composes from the journaled feature set: no route gate when `oneshotRouting` is off (work default), no inline aven steps when `avenDirectRead` is off |
-| `implement/prompt.ts:46-56` | branch derivation + commit-subject ref rule (the prose behind the `branchRule` row) |
-| `validate/prompt.ts:114,220,436+` | review gate + deviation gate appended to both modes; the work branch keeps its landing step (flow_land → push → PR), the personal branch ends at the deviation gate and names flow_land nowhere (PMR-V31Z 1.2 deleted the personal code-review gate) |
 | `validate/review-gate.ts:28` | the `blockers_count` contract the review gate parses (mode-agnostic) |
-| `feedback/prompt.ts:86,165-169` | work PR gate vs personal PR-delivery + wrap-up (`personalPrDeliverySection`, ONE section for yolo and non-yolo) |
 | `index.ts:2728,2745` | work-only read of the epic `jira-ref` metadata |
 | `worktree/index.ts:176-178` | flow ref injected into the personal branch name |
 | `run-state.ts:1086,1229` | mode validation on the run-start event (the union stays pinned to work/personal) |
@@ -124,7 +147,7 @@ flowchart LR
 | Key | Type | Default | Effect | Mode link |
 | --- | --- | --- | --- | --- |
 | `workRoots` | `string[]` (optional legacy alias) | seeded `[]` (`config.ts:726`) | Fills `modes.work.roots` when that block omits `roots`; both set with different values is a config error naming both paths. First entry is also the devctl-scripts parent | **defines** mode (alias) |
-| `modes` | `object` — `work` / `personal` blocks | built-in defaults (`BUILTIN_MODES`, `mode-registry.ts:96`) | Per mode: `roots` (detection prefixes), `artifactRoot` (external flow-doc root), `features.plan` (five flags). Strict: unknown mode/phase/feature keys are config errors naming the key path | **defines** mode + plan behavior |
+| `modes` | `object` — `work` / `personal` blocks | built-in defaults (`BUILTIN_MODES`, `mode-registry.ts:96`) | Per mode: `roots` (detection prefixes), `artifactRoot` (external flow-doc root), `features` (per-phase flags: plan 5 keys, implement 1, validate 7, feedback 2). Strict: unknown mode/phase/feature keys are config errors naming the key path | **defines** mode + per-phase behavior |
 | `modes.<mode>.artifactRoot` | `string` | unset = repo-local fallback | External root for the mode's flow documents: `<artifactRoot>/<repo>/…` | resolvers + brainstorm + publish |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` (`mode-registry.ts:126`) | Fallback mode when no configured roots match the git toplevel | **defines** mode fallback |
 | `avenWorkspace` | `string` | unset | Forces the workspace on every aven call | personal + work |
@@ -378,7 +401,7 @@ sequenceDiagram
 | feedback 2 | outcome summary note exists before `done`; `review-feedback` tickets | agent; **you** if a section is empty | `feedback/triage.ts` (`canClose`, `outcomeSummary`) |
 | cleanup | worktree removed at done; branch kept while the PR is open, deleted once it merges | automatic | `decideAutoBranchDelete` (`worktree/remove-guards.ts:55`) over `ghPrState` (`worktree/index.ts:550`) |
 
-Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: upstream can drift independently of the recorded base (`buildBasePinStep` `validate/prompt.ts:52`, `shared/stable-range.ts`, `MODE_PROFILE.baseResolution: recorded-sha-integrity`).
+Base rule: personal BASE_SHA = the **recorded creation-time SHA** (`branch.<branch>.flowbasesha`, written at worktree create), integrity-checked: `git merge-base HEAD <flowbase>` must EQUAL it. Main advancing alone never moves that check; an early rebase or a base-merge makes it diverge and every personal gate refuses fail-closed with recovery. Never the base's upstream ref either: upstream can drift independently of the recorded base (`buildBasePinStep` `validate/prompt.ts`, `shared/stable-range.ts`, `features.validate.basePin: 'recorded-sha-integrity'` — journaled per PMR-DNSP).
 
 ### 6.2 Personal mode: what you run
 
@@ -413,7 +436,7 @@ note and the loop routes back to implement.
 | Worktree | always | always |
 | Commit message | conventional, Jira link | `type(scope): [REF] subject` |
 | Validate evidence | minikube, scripts, devctl deploy, manual checks, Jira comment | human runs composed steps |
-| Diff base | recorded `flowbasesha` (`baseResolution: recorded-sha`) | recorded `flowbasesha` + merge-base integrity check, never upstream (`baseResolution: recorded-sha-integrity`) |
+| Diff base | recorded `flowbasesha` (`features.validate.basePin: 'recorded-sha'`) | recorded `flowbasesha` + merge-base integrity check, never upstream (`features.validate.basePin: 'recorded-sha-integrity'`) |
 | Review gate | review tool + deviation gate, then `flow_land` lands | review tool + deviation gate — phase ends, lands nothing |
 | Land | validate's landing step: `flow_land` → authorized `git push` + `gh pr create` | feedback's delivery section: `flow_land` → authorized `git push` + `gh pr create` |
 | Push | yes, one push | yes, one push (PMR-V31Z; only in feedback, only after `flow_land`) |

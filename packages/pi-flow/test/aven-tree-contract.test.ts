@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { buildImplementPrompt } from '../implement/prompt.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 
 const repoRoot = join(import.meta.dirname, '../../..')
 const planSkill = readFileSync(
@@ -72,6 +73,7 @@ describe('aven tree dependency contract (PMR-JVJN)', () => {
       mode: 'personal',
       ref: 'PMR-JVJN',
       route: 'plan',
+      features: BUILTIN_MODES.personal.features.implement,
     })
     assert.match(p, /subtasks carry no\s+dependencies/i)
     assert.match(p, /N\.\/N\.M title prefix/)

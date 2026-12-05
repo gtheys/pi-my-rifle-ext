@@ -12,7 +12,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
+import {
+  BUILTIN_MODES,
+  type PlanFeatureSet,
+  type RunPhaseFeatures,
+} from '../mode-registry.ts'
 import {
   type FlowRunEvent,
   featuresSnapshotForJournal,
@@ -306,7 +310,7 @@ const CUSTOM_FEATURES: PlanFeatureSet = {
 async function journalRunStartWithFeatures(
   ref: string,
   mode: 'work' | 'personal',
-  features: { plan: PlanFeatureSet } | undefined,
+  features: RunPhaseFeatures | undefined,
 ): Promise<void> {
   const event: FlowRunEvent = {
     kind: 'run-start',
@@ -427,14 +431,11 @@ test('readRunFeatures: valid custom snapshot round-trips through the journal', a
 // (the key is never written as undefined — same discipline as title/oneshot).
 test('featuresSnapshotForJournal: default set returns undefined (key omitted)', () => {
   assert.equal(
-    featuresSnapshotForJournal('work', BUILTIN_MODES.work.features.plan),
+    featuresSnapshotForJournal('work', BUILTIN_MODES.work.features),
     undefined,
   )
   assert.equal(
-    featuresSnapshotForJournal(
-      'personal',
-      BUILTIN_MODES.personal.features.plan,
-    ),
+    featuresSnapshotForJournal('personal', BUILTIN_MODES.personal.features),
     undefined,
   )
 })
@@ -455,9 +456,15 @@ test('featuresSnapshotForJournal: any differing key produces the snapshot', () =
     } else {
       flipped[key] = !defaults[key]
     }
-    assert.deepEqual(featuresSnapshotForJournal('work', flipped), {
-      plan: flipped,
-    })
+    assert.deepEqual(
+      featuresSnapshotForJournal('work', {
+        ...BUILTIN_MODES.work.features,
+        plan: flipped,
+      }),
+      {
+        plan: flipped,
+      },
+    )
   }
 })
 

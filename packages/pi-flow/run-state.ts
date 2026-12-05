@@ -13,10 +13,20 @@ import type { FlowReason, FlowState } from './flow/vocabulary.ts'
 import { FLOW_REASONS, FLOW_STATES } from './flow/vocabulary.ts'
 import {
   BUILTIN_MODES,
+  FEEDBACK_FEATURE_KEYS,
+  type FeedbackFeatureSet,
+  IMPLEMENT_FEATURE_KEYS,
+  type ImplementFeatureSet,
+  isFeedbackFeatureSnapshot,
+  isImplementFeatureSnapshot,
   isPlanFeatureSnapshot,
+  isValidateFeatureSnapshot,
+  type ModeDefinition,
   PLAN_FEATURE_KEYS,
   type PlanFeatureSet,
-  type PlanFeatureSnapshot,
+  type RunPhaseFeatures,
+  VALIDATE_FEATURE_KEYS,
+  type ValidateFeatureSet,
 } from './mode-registry.ts'
 import { isFullSha, sha256Hex } from './validate/gate-target.ts'
 import type { WorkMode } from './work-mode.ts'
@@ -163,8 +173,18 @@ export type FlowRunEvent =
        * journals (no key) stay valid. Readers: readRunFeatures — absent key
        * resolves to the built-in defaults FOR THE JOURNALED MODE; an invalid
        * snapshot (unknown key / bad value, isPlanFeatureSnapshot) fails
-       * closed to null. */
-      features?: { plan: PlanFeatureSnapshot }
+       * closed to null.
+       * AIDEV-NOTE: PMR-DNSP — the record widens to the per-phase shape:
+       * each phase's set is journaled ONLY when it differs from the journaled
+       * mode's built-in defaults (omit-when-default per phase), so a default
+       * run-start line stays byte-identical (no features key) and a plan-only
+       * journal keeps exactly the pre-DNSP shape. Per-phase readers
+       * (readRunFeatures / readRunImplementFeatures / readRunValidateFeatures /
+       * readRunFeedbackFeatures): absent record or absent phase member →
+       * built-in defaults FOR THE JOURNALED MODE; an invalid phase snapshot
+       * fails closed to null for that reader.
+       */
+      features?: RunPhaseFeatures
     }
   | {
       kind: 'phase-start'
@@ -521,16 +541,65 @@ export function runTracking(
  * run-start event is byte-identical to the pre-M4D5 shape (the features key
  * is never written as undefined — same discipline as title/oneshot). The
  * caller assigns the snapshot onto the event only when this returns a value.
+ * AIDEV-NOTE: PMR-DNSP — widened to the per-phase record: each phase's set
+ * is carried only when it differs from that phase's built-in defaults for
+ * the journaled mode, and the whole record is omitted when ALL four phases
+ * are default — the default-config run-start line stays byte-identical to
+ * the pre-M4D5/pre-DNSP shape, and a plan-only-custom run journals exactly
+ * `{ plan: {…} }` (the pre-DNSP shape) unchanged.
  */
 export function featuresSnapshotForJournal(
   mode: WorkMode,
-  features: PlanFeatureSet,
-): { plan: PlanFeatureSnapshot } | undefined {
-  const defaults = BUILTIN_MODES[mode].features.plan
+  features: ModeDefinition['features'],
+): RunPhaseFeatures | undefined {
+  const journal: RunPhaseFeatures = {}
+  const planDefaults = BUILTIN_MODES[mode].features.plan
+  let planDiffers = false
   for (const key of PLAN_FEATURE_KEYS) {
-    if (features[key] !== defaults[key]) {
-      return { plan: { ...features } }
+    if (features.plan[key] !== planDefaults[key]) {
+      planDiffers = true
     }
+  }
+  if (planDiffers) {
+    journal.plan = { ...features.plan }
+  }
+  const implementDefaults = BUILTIN_MODES[mode].features.implement
+  let implementDiffers = false
+  for (const key of IMPLEMENT_FEATURE_KEYS) {
+    if (features.implement[key] !== implementDefaults[key]) {
+      implementDiffers = true
+    }
+  }
+  if (implementDiffers) {
+    journal.implement = { ...features.implement }
+  }
+  const validateDefaults = BUILTIN_MODES[mode].features.validate
+  let validateDiffers = false
+  for (const key of VALIDATE_FEATURE_KEYS) {
+    if (features.validate[key] !== validateDefaults[key]) {
+      validateDiffers = true
+    }
+  }
+  if (validateDiffers) {
+    journal.validate = { ...features.validate }
+  }
+  const feedbackDefaults = BUILTIN_MODES[mode].features.feedback
+  let feedbackDiffers = false
+  for (const key of FEEDBACK_FEATURE_KEYS) {
+    if (features.feedback[key] !== feedbackDefaults[key]) {
+      feedbackDiffers = true
+    }
+  }
+  if (feedbackDiffers) {
+    journal.feedback = { ...features.feedback }
+  }
+  const hasAny =
+    journal.plan !== undefined ||
+    journal.implement !== undefined ||
+    journal.validate !== undefined ||
+    journal.feedback !== undefined
+  if (hasAny) {
+    return journal
   }
   return undefined
 }
@@ -538,6 +607,21 @@ export function featuresSnapshotForJournal(
 /** Fresh copy of a mode's built-in plan defaults (never expose BUILTIN_MODES). */
 function builtinPlanFeatures(mode: WorkMode): PlanFeatureSet {
   return { ...BUILTIN_MODES[mode].features.plan }
+}
+
+/** Fresh copy of a mode's built-in implement defaults (never expose BUILTIN_MODES). */
+function builtinImplementFeatures(mode: WorkMode): ImplementFeatureSet {
+  return { ...BUILTIN_MODES[mode].features.implement }
+}
+
+/** Fresh copy of a mode's built-in validate defaults (never expose BUILTIN_MODES). */
+function builtinValidateFeatures(mode: WorkMode): ValidateFeatureSet {
+  return { ...BUILTIN_MODES[mode].features.validate }
+}
+
+/** Fresh copy of a mode's built-in feedback defaults (never expose BUILTIN_MODES). */
+function builtinFeedbackFeatures(mode: WorkMode): FeedbackFeatureSet {
+  return { ...BUILTIN_MODES[mode].features.feedback }
 }
 
 export interface RunInputRecord {
@@ -1477,6 +1561,10 @@ export async function readRunMode(ref: string): Promise<WorkMode | null> {
  * invalid features object (unknown key / bad value, isPlanFeatureSnapshot)
  * makes the event invalid and the read fail closed (null) — never a partial
  * trust of a corrupt snapshot.
+ * AIDEV-NOTE: PMR-DNSP — plan semantics unchanged: the per-phase record's
+ * plan member is read exactly as the pre-DNSP `{ plan }` shape was, so a
+ * record carrying ONLY other phases' members resolves the plan member to
+ * the journaled mode's built-in defaults (absent member = absent key).
  */
 export function runFeaturesFromEvents(
   events: readonly FlowRunEvent[],
@@ -1496,6 +1584,87 @@ export function runFeaturesFromEvents(
 }
 
 /**
+ * AIDEV-NOTE: PMR-DNSP — implement-phase twin of runFeaturesFromEvents:
+ * same contract, reading the record's implement member (absent record or
+ * member → the journaled mode's built-in implement defaults; invalid
+ * member snapshot → null).
+ */
+export function runImplementFeaturesFromEvents(
+  events: readonly FlowRunEvent[],
+): ImplementFeatureSet | null {
+  let features: ImplementFeatureSet | null = null
+  for (const event of events) {
+    if (event.kind !== 'run-start') continue
+    if (event.features === undefined) {
+      features = builtinImplementFeatures(event.mode)
+    } else if (event.features.implement === undefined) {
+      // absent phase member (plan-only or other-phase-only record) =
+      // the same absent-key fallback as a record-less run-start
+      features = builtinImplementFeatures(event.mode)
+    } else if (isImplementFeatureSnapshot(event.features.implement)) {
+      features = event.features.implement
+    } else {
+      features = null
+    }
+  }
+  return features
+}
+
+/**
+ * AIDEV-NOTE: PMR-DNSP — validate-phase twin of runFeaturesFromEvents:
+ * same contract, reading the record's validate member (absent record or
+ * member → the journaled mode's built-in validate defaults; invalid
+ * member snapshot → null).
+ */
+export function runValidateFeaturesFromEvents(
+  events: readonly FlowRunEvent[],
+): ValidateFeatureSet | null {
+  let features: ValidateFeatureSet | null = null
+  for (const event of events) {
+    if (event.kind !== 'run-start') continue
+    if (event.features === undefined) {
+      features = builtinValidateFeatures(event.mode)
+    } else if (event.features.validate === undefined) {
+      // absent phase member (plan-only or other-phase-only record) =
+      // the same absent-key fallback as a record-less run-start
+      features = builtinValidateFeatures(event.mode)
+    } else if (isValidateFeatureSnapshot(event.features.validate)) {
+      features = event.features.validate
+    } else {
+      features = null
+    }
+  }
+  return features
+}
+
+/**
+ * AIDEV-NOTE: PMR-DNSP — feedback-phase twin of runFeaturesFromEvents:
+ * same contract, reading the record's feedback member (absent record or
+ * member → the journaled mode's built-in feedback defaults; invalid
+ * member snapshot → null).
+ */
+export function runFeedbackFeaturesFromEvents(
+  events: readonly FlowRunEvent[],
+): FeedbackFeatureSet | null {
+  let features: FeedbackFeatureSet | null = null
+  for (const event of events) {
+    if (event.kind !== 'run-start') continue
+    if (event.features === undefined) {
+      features = builtinFeedbackFeatures(event.mode)
+    } else if (event.features.feedback === undefined) {
+      // absent phase member (plan-only or other-phase-only record) =
+      // the same absent-key fallback as a record-less run-start
+      features = builtinFeedbackFeatures(event.mode)
+    } else if (isFeedbackFeatureSnapshot(event.features.feedback)) {
+      features = event.features.feedback
+    } else {
+      features = null
+    }
+  }
+  return features
+}
+
+/**
  * AIDEV-NOTE: PMR-M4D5 — journal-backed plan feature freeze read (see
  * runFeaturesFromEvents for the contract). Same read path as readRunMode:
  * the run JOURNAL, not the projection — the journal is the evidence record
@@ -1507,6 +1676,44 @@ export async function readRunFeatures(
   const events = await readRunEvents(getAgentDir(), ref)
   if (events === null) return null
   return runFeaturesFromEvents(events)
+}
+
+/**
+ * AIDEV-NOTE: PMR-DNSP — journal-backed implement feature freeze read (see
+ * readRunFeatures for the contract; same journal read path).
+ */
+export async function readRunImplementFeatures(
+  ref: string,
+): Promise<ImplementFeatureSet | null> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return null
+  return runImplementFeaturesFromEvents(events)
+}
+
+/**
+ * AIDEV-NOTE: PMR-DNSP — journal-backed validate feature freeze read (see
+ * readRunFeatures for the contract; same journal read path). Consumed by
+ * the review ocrScout skip and the basePin machine consumers (in-flow
+ * reads); standalone tool use resolves the live registry instead.
+ */
+export async function readRunValidateFeatures(
+  ref: string,
+): Promise<ValidateFeatureSet | null> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return null
+  return runValidateFeaturesFromEvents(events)
+}
+
+/**
+ * AIDEV-NOTE: PMR-DNSP — journal-backed feedback feature freeze read (see
+ * readRunFeatures for the contract; same journal read path).
+ */
+export async function readRunFeedbackFeatures(
+  ref: string,
+): Promise<FeedbackFeatureSet | null> {
+  const events = await readRunEvents(getAgentDir(), ref)
+  if (events === null) return null
+  return runFeedbackFeaturesFromEvents(events)
 }
 
 /**

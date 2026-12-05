@@ -160,6 +160,7 @@
     "tools/code-review.ts",
     "tools/deviation.ts",
     "tools/flow-submit.ts",
+    "tools/gate-features.ts",
     "tools/land.ts",
     "tools/phase-complete.ts",
     "tools/result.ts",

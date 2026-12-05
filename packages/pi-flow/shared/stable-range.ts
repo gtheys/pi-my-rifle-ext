@@ -7,7 +7,8 @@
 // base-merge does. Fail-closed on divergence — never fall back to a moving
 // base, never consult <base>@{upstream} (PMR-MH1Y/DQ7Z). This module
 // REPLACES the PMR-7N3D gate-time merge-base policy for personal mode; work
-// mode never comes here (MODE_PROFILE[mode].baseResolution gates the call).
+// mode never comes here (the validate feature set's basePin row gates the call —
+// PMR-DNSP: journaled in-flow via tools/gate-features.ts, live registry standalone).
 // Keep this module cycle-free: it imports flow-base.ts and diff-base.ts
 // only.
 import { type Exec, type FlowRange, resolveFlowRange } from './diff-base.ts'

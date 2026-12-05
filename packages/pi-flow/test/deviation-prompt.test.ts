@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 import {
   buildDeviationReviewPrompt,
   DEVIATION_MIN_SPEC_LENGTH,
@@ -90,7 +91,12 @@ test('buildDeviationReviewPrompt: insufficient-spec prompt still carries the ver
 // --- PMR-V31Z 1.2: personal deviation gate routes to flow_phase_complete ---
 
 test('personal deviation gate: 0-deviation and accept targets are flow_phase_complete(validate)', () => {
-  const section = buildDeviationGateSection('personal', 'PMR-C6AK', false)
+  const section = buildDeviationGateSection(
+    'personal',
+    'PMR-C6AK',
+    false,
+    BUILTIN_MODES.personal.features.validate,
+  )
   assert.match(section, /then call the flow_phase_complete tool with/)
   assert.match(section, /ref=PMR-C6AK and phase="validate"/)
   assert.match(section, /the loop then advances to the/)
@@ -105,13 +111,23 @@ test('personal deviation gate: 0-deviation and accept targets are flow_phase_com
 })
 
 test('personal oneshot deviation gate keeps the same flow_phase_complete targets', () => {
-  const section = buildDeviationGateSection('personal', 'PMR-C6AK', true)
+  const section = buildDeviationGateSection(
+    'personal',
+    'PMR-C6AK',
+    true,
+    BUILTIN_MODES.personal.features.validate,
+  )
   assert.match(section, /then call the flow_phase_complete tool with/)
   assert.match(section, /ref=PMR-C6AK and phase="validate"/)
 })
 
 test('work deviation gate: targets unchanged (flow_phase_complete then flow_land)', () => {
-  const section = buildDeviationGateSection('work', 'DP-71', false)
+  const section = buildDeviationGateSection(
+    'work',
+    'DP-71',
+    false,
+    BUILTIN_MODES.work.features.validate,
+  )
   assert.match(section, /continue to flow_phase_complete with/)
   assert.match(section, /then flow_land \(review-gate step 9\)\./)
   assert.match(

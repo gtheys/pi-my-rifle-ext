@@ -5,7 +5,6 @@
 // injected ReviewDeps — tools/code-review.ts owns registration + wiring.
 
 import { resolve } from 'node:path'
-import { MODE_PROFILE } from '../mode-profile.ts'
 import { type FlowRangeResult, resolveFlowRange } from '../shared/diff-base.ts'
 import { readFlowBase } from '../shared/flow-base.ts'
 import {
@@ -16,6 +15,7 @@ import type { WorkMode } from '../work-mode.ts'
 import { type PersonalType, personalBranch } from '../worktree/branch.ts'
 import type { HerdrWorktree } from '../worktree/herdr.ts'
 import { extractResult, parseJson, pickString } from '../worktree/herdr.ts'
+import { resolveGateValidateFeatures } from './gate-features.ts'
 
 // AIDEV-NOTE: PMR-T8ZG — pure seams of the code_review tool (PMR-3ZY1):
 // aven worktree-note parser, herdr list matchers, ask-answer parsing, tuicr
@@ -419,8 +419,9 @@ export async function openTuicrReview(
   // AIDEV-NOTE: PMR-5NZB — the pane range IS the diff the human's pass/fail
   // verdict is about: the verdict recorded by code_review applies to exactly
   // this range (the pane itself is only the viewing surface). The
-  // range policy is mode-keyed data (MODE_PROFILE[mode].baseResolution,
-  // PMR-T22H) and every range comes from the shared resolvers — no
+  // range policy is the validate feature set's basePin data row (PMR-DNSP,
+  // read via resolveGateValidateFeatures — journaled in-flow, live registry
+  // standalone) and every range comes from the shared resolvers — no
   // hand-rolled merge-base remains:
   //   personal ('recorded-sha-integrity'): the ONE shared stable-range
   //     resolver (shared/stable-range.ts, PMR-R4AP) — the recorded
@@ -439,8 +440,9 @@ export async function openTuicrReview(
   // rebase. PMR-V31Z 7.2: the verdict recorded on this range is an ad-hoc
   // aven note; it carries no run-journal authority.
   const manual = `cd ${worktreePath} && tuicr tui`
+  const gateFeatures = await resolveGateValidateFeatures(mode, worktreePath)
   let resolved: FlowRangeResult
-  if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
+  if (gateFeatures.basePin === 'recorded-sha-integrity') {
     const stable = await resolveStableRange(deps.exec, worktreePath)
     if (stable.ok) {
       resolved = stable

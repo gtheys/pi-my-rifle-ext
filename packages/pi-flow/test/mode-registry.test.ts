@@ -3,9 +3,12 @@ import { test } from 'node:test'
 import {
   BUILTIN_MODES,
   DEFAULT_MODE,
+  FEEDBACK_FEATURE_KEYS,
+  IMPLEMENT_FEATURE_KEYS,
   PLAN_FEATURE_KEYS,
   type PlanFeatureSet,
   resolveModeRegistry,
+  VALIDATE_FEATURE_KEYS,
 } from '../mode-registry.ts'
 import { MODE_KEYS, type ModeKey } from '../work-mode.ts'
 
@@ -211,4 +214,161 @@ test('resolveModeRegistry never mutates BUILTIN_MODES', () => {
 test('ModeKey stays pinned to the two-value union (ISC-A-1)', () => {
   const keys: readonly ModeKey[] = ['work', 'personal']
   assert.deepEqual([...keys], [...MODE_KEYS])
+})
+
+// --- PMR-DNSP: the implement/validate/feedback feature sets mirror the
+// --- plan-phase pins above (defaults, closed keys, per-key merge).
+
+const WORK_IMPLEMENT_DEFAULTS = { branchRule: true }
+const PERSONAL_IMPLEMENT_DEFAULTS = { branchRule: false }
+const WORK_VALIDATE_DEFAULTS = {
+  evidenceComment: true,
+  ocrScout: true,
+  landingRoute: true,
+  flowEval: false,
+  humanGate: 'cluster',
+  deviationGate: 'jira-spec',
+  basePin: 'recorded-sha',
+}
+const PERSONAL_VALIDATE_DEFAULTS = {
+  evidenceComment: false,
+  ocrScout: false,
+  landingRoute: false,
+  flowEval: false,
+  humanGate: 'human',
+  deviationGate: 'feature-plan',
+  basePin: 'recorded-sha-integrity',
+}
+const WORK_FEEDBACK_DEFAULTS = { prGate: true, prDelivery: false }
+const PERSONAL_FEEDBACK_DEFAULTS = { prGate: false, prDelivery: true }
+
+test('BUILTIN_MODES implement/validate/feedback defaults match the contract table (PMR-DNSP)', () => {
+  assert.deepEqual(
+    BUILTIN_MODES.work.features.implement,
+    WORK_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(
+    BUILTIN_MODES.personal.features.implement,
+    PERSONAL_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(BUILTIN_MODES.work.features.validate, WORK_VALIDATE_DEFAULTS)
+  assert.deepEqual(
+    BUILTIN_MODES.personal.features.validate,
+    PERSONAL_VALIDATE_DEFAULTS,
+  )
+  assert.deepEqual(BUILTIN_MODES.work.features.feedback, WORK_FEEDBACK_DEFAULTS)
+  assert.deepEqual(
+    BUILTIN_MODES.personal.features.feedback,
+    PERSONAL_FEEDBACK_DEFAULTS,
+  )
+})
+
+test('the implement/validate/feedback key lists are the closed registries, pinned (PMR-DNSP)', () => {
+  assert.deepEqual([...IMPLEMENT_FEATURE_KEYS], ['branchRule'])
+  assert.deepEqual(
+    [...VALIDATE_FEATURE_KEYS],
+    [
+      'evidenceComment',
+      'ocrScout',
+      'landingRoute',
+      'flowEval',
+      'humanGate',
+      'deviationGate',
+      'basePin',
+    ],
+  )
+  assert.deepEqual([...FEEDBACK_FEATURE_KEYS], ['prGate', 'prDelivery'])
+  for (const key of MODE_KEYS) {
+    for (const feature of IMPLEMENT_FEATURE_KEYS) {
+      assert.notEqual(
+        BUILTIN_MODES[key].features.implement[feature],
+        undefined,
+        `BUILTIN_MODES.${key}.features.implement.${String(feature)} must have a default`,
+      )
+    }
+    for (const feature of VALIDATE_FEATURE_KEYS) {
+      assert.notEqual(
+        BUILTIN_MODES[key].features.validate[feature],
+        undefined,
+        `BUILTIN_MODES.${key}.features.validate.${String(feature)} must have a default`,
+      )
+    }
+    for (const feature of FEEDBACK_FEATURE_KEYS) {
+      assert.notEqual(
+        BUILTIN_MODES[key].features.feedback[feature],
+        undefined,
+        `BUILTIN_MODES.${key}.features.feedback.${String(feature)} must have a default`,
+      )
+    }
+  }
+})
+
+test('absent modes block → per-phase built-in defaults everywhere (PMR-DNSP)', () => {
+  const registry = resolveModeRegistry({})
+  assert.deepEqual(
+    registry.modes.work.features.implement,
+    WORK_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.work.features.validate,
+    WORK_VALIDATE_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.work.features.feedback,
+    WORK_FEEDBACK_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.personal.features.implement,
+    PERSONAL_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.personal.features.validate,
+    PERSONAL_VALIDATE_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.personal.features.feedback,
+    PERSONAL_FEEDBACK_DEFAULTS,
+  )
+})
+
+test('per-key merge: partial implement/validate/feedback blocks override only the given keys (PMR-DNSP)', () => {
+  const registry = resolveModeRegistry({
+    modes: {
+      personal: {
+        features: {
+          implement: { branchRule: true },
+          validate: { ocrScout: true, humanGate: 'cluster' },
+          feedback: { prGate: true },
+        },
+      },
+    },
+  })
+  assert.equal(registry.modes.personal.features.implement.branchRule, true)
+  assert.equal(registry.modes.personal.features.validate.ocrScout, true)
+  assert.equal(registry.modes.personal.features.validate.humanGate, 'cluster')
+  // untouched keys keep the built-in defaults
+  assert.equal(registry.modes.personal.features.validate.evidenceComment, false)
+  assert.equal(
+    registry.modes.personal.features.validate.deviationGate,
+    'feature-plan',
+  )
+  assert.equal(
+    registry.modes.personal.features.validate.basePin,
+    'recorded-sha-integrity',
+  )
+  assert.equal(registry.modes.personal.features.feedback.prGate, true)
+  assert.equal(registry.modes.personal.features.feedback.prDelivery, true)
+  // the sibling mode is untouched
+  assert.deepEqual(
+    registry.modes.work.features.implement,
+    WORK_IMPLEMENT_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.work.features.validate,
+    WORK_VALIDATE_DEFAULTS,
+  )
+  assert.deepEqual(
+    registry.modes.work.features.feedback,
+    WORK_FEEDBACK_DEFAULTS,
+  )
 })

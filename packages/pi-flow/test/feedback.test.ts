@@ -6,6 +6,7 @@ import {
   PERSONAL_PR_BODY_SPEC,
 } from '../feedback/prompt.ts'
 import { canClose, classify, outcomeSummary } from '../feedback/triage.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 
 // --- args ---
 
@@ -106,7 +107,11 @@ test('canClose: only a written summary closes', () => {
 // --- prompt ---
 
 test('work prompt: names the sonarqube and pr_quality tools, forbids silent fixes', () => {
-  const prompt = buildFeedbackPrompt({ mode: 'work', ref: 'DP-12' })
+  const prompt = buildFeedbackPrompt({
+    mode: 'work',
+    ref: 'DP-12',
+    features: BUILTIN_MODES.work.features.feedback,
+  })
   assert.match(prompt, /sonarqube tool/)
   assert.match(prompt, /pr_quality tool/)
   assert.match(prompt, /never fix.*silently/is)
@@ -120,7 +125,11 @@ test('work prompt: names the sonarqube and pr_quality tools, forbids silent fixe
 // triage -> done) and the guardrails that replaced the merge-verified
 // close-out story (ex PMR-81SX).
 test('personal prompt: PR-delivery contract (PMR-V31Z)', () => {
-  const prompt = buildFeedbackPrompt({ mode: 'personal', ref: 'PMR-NG7S' })
+  const prompt = buildFeedbackPrompt({
+    mode: 'personal',
+    ref: 'PMR-NG7S',
+    features: BUILTIN_MODES.personal.features.feedback,
+  })
 
   // Landing sequence, in order: land gate -> push -> pr create -> verify ->
   // prUrl note -> flow_submit -> outcome summary -> triage -> done -> complete
@@ -220,6 +229,7 @@ test('personal prompt: yolo variant keeps autonomy prefix over the same delivery
     mode: 'personal',
     ref: 'PMR-NG7S',
     yolo: true,
+    features: BUILTIN_MODES.personal.features.feedback,
   })
   assert.match(prompt, /gates are\s+skipped/)
   assert.match(prompt, /act autonomously/)
@@ -229,7 +239,11 @@ test('personal prompt: yolo variant keeps autonomy prefix over the same delivery
 })
 
 test('personal prompt: non-yolo variant keeps gate wording, no yolo leak (PMR-V31Z)', () => {
-  const prompt = buildFeedbackPrompt({ mode: 'personal', ref: 'PMR-NG7S' })
+  const prompt = buildFeedbackPrompt({
+    mode: 'personal',
+    ref: 'PMR-NG7S',
+    features: BUILTIN_MODES.personal.features.feedback,
+  })
   assert.match(prompt, /validate gates/)
   assert.match(prompt, /review-passed label/)
   assert.doesNotMatch(prompt, /gates are\s+skipped/)

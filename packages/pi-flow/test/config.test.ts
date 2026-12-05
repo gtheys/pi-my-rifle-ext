@@ -498,20 +498,83 @@ test('readConfigFile: unknown mode key → throw naming modes.<key>', async (t) 
 })
 
 test('readConfigFile: unknown phase key under features → throw naming the path', async (t) => {
+  // PMR-DNSP: `validate` joined the closed phase registry, so the unknown
+  // phase fixture is a key that stays outside it.
   const file = await modesConfigWith(t, {
     workRoots: [],
-    modes: { work: { features: { validate: {} } } },
+    modes: { work: { features: { bogus: {} } } },
   })
   await assert.rejects(readConfigFile(file), (error: unknown) => {
     assert.ok(error instanceof Error)
     assert.ok(
-      error.message.includes(
-        "modes.work.features.validate: unknown key 'validate'",
-      ),
+      error.message.includes("modes.work.features.bogus: unknown key 'bogus'"),
       `error must name the key path, got: ${error.message}`,
     )
     return true
   })
+})
+
+// --- PMR-DNSP: per-phase strictness and round-trip coverage.
+
+test('readConfigFile: unknown feature key per NEW phase → throw naming modes.<mode>.features.<phase>.<key>', async (t) => {
+  for (const [phase, mode] of [
+    ['implement', 'work'],
+    ['validate', 'personal'],
+    ['feedback', 'work'],
+  ] as const) {
+    const file = await modesConfigWith(t, {
+      workRoots: [],
+      modes: { [mode]: { features: { [phase]: { bogus: true } } } },
+    })
+    await assert.rejects(readConfigFile(file), (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.ok(
+        error.message.includes(
+          `modes.${mode}.features.${phase}.bogus: unknown key 'bogus'`,
+        ),
+        `error must name the key path, got: ${error.message}`,
+      )
+      return true
+    })
+  }
+})
+
+test('readConfigFile: valid custom per-phase feature sets round-trip (PMR-DNSP)', async (t) => {
+  const file = await modesConfigWith(t, {
+    workRoots: [],
+    modes: {
+      work: {
+        features: {
+          implement: { branchRule: false },
+          validate: {
+            evidenceComment: false,
+            ocrScout: false,
+            landingRoute: false,
+            flowEval: true,
+            humanGate: 'human',
+            deviationGate: 'feature-plan',
+            basePin: 'recorded-sha-integrity',
+          },
+          feedback: { prGate: true, prDelivery: true },
+        },
+      },
+    },
+  })
+  const cfg = await readConfigFile(file)
+  assert.equal(cfg.modes?.work?.features?.implement?.branchRule, false)
+  assert.equal(cfg.modes?.work?.features?.validate?.flowEval, true)
+  assert.equal(cfg.modes?.work?.features?.validate?.humanGate, 'human')
+  assert.equal(
+    cfg.modes?.work?.features?.validate?.basePin,
+    'recorded-sha-integrity',
+  )
+  assert.equal(cfg.modes?.work?.features?.feedback?.prGate, true)
+  assert.equal(cfg.modes?.work?.features?.feedback?.prDelivery, true)
+  // the registry merges them over the built-ins per key
+  const registry = resolveModeRegistry(cfg)
+  assert.equal(registry.modes.work.features.implement.branchRule, false)
+  assert.equal(registry.modes.work.features.validate.humanGate, 'human')
+  assert.equal(registry.modes.work.features.feedback.prDelivery, true)
 })
 
 test('readConfigFile: unknown feature key → throw naming modes.work.features.plan.<key>', async (t) => {

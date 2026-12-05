@@ -70,12 +70,27 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
    `/flow answer <ref> approve` receipt before `flow_phase_complete(plan)`
    applies `planned`.
 2. **Implement** — gate: `planned` required; worktree isolation; routes
-   bug / plan / oneshot; retry budget **3 total attempts** (the 3rd failure
+   bug / plan / oneshot; the branch/commit prose composes from the journaled
+   `features.implement.branchRule` flag (PMR-DNSP: `true` = the
+   `jira_create_branch` work prose, `false` = the personal conventional
+   branch + ref-after-scope subject; `implement/prompt.ts` `branchRules()`);
+   retry budget **3 total attempts** (the 3rd failure
    escalates and refuses further attempts) → blocked + escalate →
    `active`.
-3. **Validate** — work: ordered cluster gate (minikube → connectivity →
-   queues → deploy → manual tests → Jira evidence comment); personal: the
-   human runs the test. Both modes then run the **review-tool gate**:
+3. **Validate** — every mode-differentiated step below is a journaled
+   `features.validate` flag (PMR-DNSP, closed seven-key registry in
+   `mode-registry.ts`; defaults reproduce the work/personal split exactly):
+   `humanGate` (`'cluster'` = work's ordered cluster gate (minikube →
+   connectivity → queues → deploy → manual tests); `'human'` = the human
+   runs the test), `evidenceComment` (the Jira evidence-comment step),
+   `landingRoute` (whether validate composes landing prose — work lands
+   inside validate via `flow_land` → push + PR + Jira comment; personal
+   ends at the gates), `deviationGate` (spec source: Jira text +
+   `resolve_spec_path` vs plan-path/ticket description), `basePin` (the
+   shared diff-base pin consumed by `buildBasePinStep` and the machine
+   base consumers via `tools/gate-features.ts`), `ocrScout` (the review
+   tool's ocr scout skip). `flowEval` reserves the eval gate. Both modes
+   then run the **review-tool gate**:
    `/review` → `blockers_count` artifact; 0 → `deviation_review` (spec vs
    diff; routes on `deviations_count`) → `review-passed`; >0 → back to
    implement. Since PMR-V31Z the personal phase ENDS at the gates —
@@ -87,11 +102,14 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
    PR delivery owned by feedback. Work still lands inside validate:
    `flow_land` → push + PR + Jira evidence comment. `flow_land` is
    single-use and ref-scoped.
-4. **Feedback** — work: `/sonarqube` + `/pr-quality` triage (mechanical
-   fixes committed; anything behavioral → new task through the gates);
-   personal: the **PR-delivery phase** (`personalPrDeliverySection`,
-   `feedback/prompt.ts` — ONE section for yolo and non-yolo since PMR-V31Z
-   1.3): `flow_land(ref)` (the final integrity gate) → exactly ONE
+4. **Feedback** — the section split is the journaled `features.feedback`
+   pair (PMR-DNSP; defaults reproduce the old mode split): `prGate` composes
+   the work PR-gate section (`/sonarqube` + `/pr-quality` triage —
+   mechanical fixes committed; anything behavioral → new task through the
+   gates); `prDelivery` composes the **PR-delivery section**
+   (`personalPrDeliverySection`, `feedback/prompt.ts` — ONE section for
+   yolo and non-yolo since PMR-V31Z 1.3): `flow_land(ref)` (the final
+   integrity gate) → exactly ONE
    `git push -u origin <flow branch>` → exactly ONE `gh pr create` targeting
    main with the TL;DR body (2–3 line TL;DR; What changed / Why / How to
    test — `PERSONAL_PR_BODY_SPEC`) → `gh pr view` verify → the PR URL

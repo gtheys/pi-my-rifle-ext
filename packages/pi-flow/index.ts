@@ -2485,7 +2485,13 @@ export default function (
       // to the journal write below, never re-resolved.
       const resolvedMode = await resolveModeWithRegistry(pi, ctx.cwd)
       const mode = resolvedMode.mode
-      const freshPlanFeatures = resolvedMode.registry.modes[mode].features.plan
+      // AIDEV-NOTE: PMR-DNSP — the entry resolves the mode's WHOLE per-phase
+      // feature record once (all four phases); the entry Jira gate reads its
+      // plan member's jiraRefs (the PMR-M4D5 seam, unchanged), and the
+      // resolved object is threaded to the run-start freeze journal below —
+      // never re-resolved.
+      const freshFeatures = resolvedMode.registry.modes[mode].features
+      const freshPlanFeatures = freshFeatures.plan
       let ref: string
       if (parsed.kind === 'jira') {
         if (!freshPlanFeatures.jiraRefs) {
@@ -2784,7 +2790,7 @@ export default function (
       // edit. featuresSnapshotForJournal omits the key entirely when the set
       // equals the built-in defaults for the journaled mode, keeping
       // default-config run-start lines byte-identical to the pre-M4D5 shape.
-      const runFeatures = mergeSeedFeatures(freshPlanFeatures, seed)
+      const runFeatures = mergeSeedFeatures(freshFeatures, seed)
       const journalFeatures = featuresSnapshotForJournal(mode, runFeatures)
       if (journalFeatures !== undefined) {
         runStartEvent.features = journalFeatures

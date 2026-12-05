@@ -33,6 +33,12 @@ import { type ModeKey, modeForToplevel } from './work-mode.ts'
 // covers all five keys. Later phases extend this object with new optional
 // keys; a key that parses but does nothing is the failure mode the closed
 // registry exists to prevent.
+// AIDEV-NOTE: PMR-DNSP — implement/validate/feedback blocks join plan: the
+// literals mirror the mode-registry unions (HumanGate, SpecPath, BasePin)
+// and every phase block is additionalProperties:false at BOTH levels. The
+// validate block carries the flowEval key (PMR-XAS2 semantics, default off)
+// so the live harness config parses in this repo too — the consumer gate is
+// out of scope here.
 const ModeFeaturesSchema = Type.Object(
   {
     plan: Type.Optional(
@@ -75,6 +81,108 @@ const ModeFeaturesSchema = Type.Object(
         {
           description:
             'Plan-phase feature flags; unknown feature keys are config errors',
+          additionalProperties: false,
+        },
+      ),
+    ),
+    implement: Type.Optional(
+      Type.Object(
+        {
+          branchRule: Type.Optional(
+            Type.Boolean({
+              description:
+                'Implement prompt composes the work jira_create_branch prose (built-in: work true, personal false)',
+            }),
+          ),
+        },
+        {
+          description:
+            'Implement-phase feature flags; unknown feature keys are config errors',
+          additionalProperties: false,
+        },
+      ),
+    ),
+    validate: Type.Optional(
+      Type.Object(
+        {
+          evidenceComment: Type.Optional(
+            Type.Boolean({
+              description:
+                'Validate prompt composes the Jira evidence-comment step (built-in: work true, personal false)',
+            }),
+          ),
+          ocrScout: Type.Optional(
+            Type.Boolean({
+              description:
+                'Flow reviews run the ocr scout + second-opinion delegate (built-in: work true, personal false)',
+            }),
+          ),
+          landingRoute: Type.Optional(
+            Type.Boolean({
+              description:
+                'Validate prompt composes the landing-step prose (prompt composition only; built-in: work true, personal false)',
+            }),
+          ),
+          flowEval: Type.Optional(
+            Type.Boolean({
+              description:
+                'Flow-eval gate flag (default off in both modes; consumer gate lands separately)',
+            }),
+          ),
+          humanGate: Type.Optional(
+            Type.Union([Type.Literal('cluster'), Type.Literal('human')], {
+              description:
+                "Which test ladder the validate prompt composes: 'cluster' (devctl-driven local-cluster ladder) or 'human' (human-as-test-env ladder) (built-in: work 'cluster', personal 'human')",
+            }),
+          ),
+          deviationGate: Type.Optional(
+            Type.Union(
+              [Type.Literal('jira-spec'), Type.Literal('feature-plan')],
+              {
+                description:
+                  "Spec source the deviation gate resolves: 'jira-spec' (Jira text + resolve_spec_path) or 'feature-plan' (plan-path metadata / ticket description) (built-in: work 'jira-spec', personal 'feature-plan')",
+              },
+            ),
+          ),
+          basePin: Type.Optional(
+            Type.Union(
+              [
+                Type.Literal('recorded-sha'),
+                Type.Literal('recorded-sha-integrity'),
+              ],
+              {
+                description:
+                  "Shared diff-base pin for the review/deviation gates: 'recorded-sha' (recorded flowbasesha, no probe) or 'recorded-sha-integrity' (recorded sha + merge-base integrity probe) (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')",
+              },
+            ),
+          ),
+        },
+        {
+          description:
+            'Validate-phase feature flags; unknown feature keys are config errors',
+          additionalProperties: false,
+        },
+      ),
+    ),
+    feedback: Type.Optional(
+      Type.Object(
+        {
+          prGate: Type.Optional(
+            Type.Boolean({
+              description:
+                'Feedback prompt composes the work PR-gate steps (sonarqube / triage / pr_quality; built-in: work true, personal false)',
+            }),
+          ),
+          prDelivery: Type.Optional(
+            Type.Boolean({
+              description:
+                'Feedback prompt composes the personal PR-delivery steps (flow_land → push → gh-pr-create; built-in: work false, personal true)',
+            }),
+          ),
+        },
+        {
+          description:
+            'Feedback-phase feature flags; unknown feature keys are config errors',
           additionalProperties: false,
         },
       ),

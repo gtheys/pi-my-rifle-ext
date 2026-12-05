@@ -44,11 +44,17 @@ type ParsedRef =
 // gates read the epic; a miss passes the Jira ID through unchanged (the
 // feature-plan-aven skill handles the cold pull-in itself). Only /flow
 // creates the epic (it needs a real ref before any phase can run).
+// AIDEV-NOTE: PMR-DNSP — the Jira-epic resolution is keyed on the plan
+// feature set's jiraRefs (read from the LIVE resolved registry at command
+// time — the same seam the prompt-input injection uses), NOT on the mode:
+// the built-in defaults (work true, personal false) reproduce the retired
+// `mode !== 'work'` short-circuit byte-identically, and no mode conditional
+// survives here.
 export async function resolvePhaseRef(
   parsed: ParsedRef,
-  mode: WorkMode,
+  jiraRefsEnabled: boolean,
 ): Promise<string> {
-  if (parsed.kind === 'aven' || mode !== 'work') return refOf(parsed)
+  if (parsed.kind === 'aven' || !jiraRefsEnabled) return refOf(parsed)
   const found = await findJiraEpic(parsed.jiraId, avenExec)
   return found.kind === 'found' ? found.ref : parsed.jiraId
 }
@@ -92,12 +98,12 @@ export async function commandPhaseInput(
     // artifact dir from it. Live-config read at input-build time (resolver
     // freeze boundary: where files land is never journal-frozen).
     artifactRoot: registry.modes[input.mode].artifactRoot,
-    // AIDEV-NOTE: PMR-M4D5 2.2 — the LIVE registry resolution of the mode's
-    // plan feature set; drives the plan prompt composition and the
-    // brainstorm jiraRefs classification. The /flow loop overrides this
-    // with the journaled snapshot (flow/loop-settle.ts) so a mid-flow
-    // config edit never flips a live run.
-    features: registry.modes[input.mode].features.plan,
+    // AIDEV-NOTE: PMR-M4D5 2.2 / PMR-DNSP — the LIVE registry resolution of
+    // the mode's FULL per-phase feature record; each phase's prompt reads
+    // its own slice. The /flow loop overrides this with the journaled
+    // snapshots (flow/loop-settle.ts) so a mid-flow config edit never flips
+    // a live run.
+    features: registry.modes[input.mode].features,
     labels: input.labels ?? [],
     // AIDEV-NOTE: read-only ticket lookup for ticket brainstorming — jira-ref epic
     // first (labels land there, /flow resumes clean), then the jira-key synced
@@ -176,7 +182,14 @@ function registerPhaseCommand<Parsed extends { kind: string }>(
       if (options.resolveRef !== undefined) {
         ref = await options.resolveRef(run, mode)
       } else {
-        ref = await resolvePhaseRef(run as Parsed & ParsedRef, mode)
+        // AIDEV-NOTE: PMR-DNSP — the Jira-epic resolution reads the plan
+        // feature set's jiraRefs from the LIVE resolved registry (the same
+        // registry resolution commandPhaseInput performs for the prompt
+        // input); built-in defaults keep today's entry behavior.
+        const config = await loadConfig(ctx.cwd)
+        const registry = resolveModeRegistry(config)
+        const jiraRefsEnabled = registry.modes[mode].features.plan.jiraRefs
+        ref = await resolvePhaseRef(run as Parsed & ParsedRef, jiraRefsEnabled)
       }
       const base = await commandPhaseInput(pi, {
         mode,

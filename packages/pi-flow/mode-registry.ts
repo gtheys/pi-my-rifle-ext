@@ -15,6 +15,18 @@ import { MODE_KEYS, type ModeKey } from './work-mode.ts'
 export type SpecPath = 'jira-spec' | 'feature-plan'
 
 /**
+ * Gate-time diff-base resolution row (PMR-DNSP — mirrored verbatim from the
+ * retired MODE_PROFILE.baseResolution union in mode-profile.ts). work:
+ * 'recorded-sha'; personal: 'recorded-sha-integrity' (the stable-range
+ * integrity probe). Consumed by buildBasePinStep and the machine base
+ * consumers (review/deviation/code-review-parse).
+ */
+export type BasePin = 'recorded-sha' | 'recorded-sha-integrity'
+
+/** Which test ladder the validate prompt composes (PMR-DNSP). */
+export type HumanGate = 'cluster' | 'human'
+
+/**
  * The closed plan-phase feature registry: four booleans + the specPath enum.
  * Fully resolved (every key present) — the merged/built-in form, not the
  * sparse per-key config form.
@@ -42,6 +54,80 @@ export const PLAN_FEATURE_KEYS = [
 ] as const
 
 export type PlanFeatureKey = (typeof PLAN_FEATURE_KEYS)[number]
+
+/**
+ * The closed implement-phase feature registry: one prompt-prose flag
+ * (PMR-DNSP contract table). Fully resolved (every key present).
+ */
+export interface ImplementFeatureSet {
+  /** Branch derivation + commit-subject prose in the implement prompt. */
+  branchRule: boolean
+}
+
+/** Closed key list of the implement feature registry — pinned by tests. */
+export const IMPLEMENT_FEATURE_KEYS = ['branchRule'] as const
+
+export type ImplementFeatureKey = (typeof IMPLEMENT_FEATURE_KEYS)[number]
+
+/**
+ * The closed validate-phase feature registry (PMR-DNSP contract table):
+ * three prompt booleans + the flowEval eval-gate flag + three typed data
+ * rows. Fully resolved (every key present).
+ */
+export interface ValidateFeatureSet {
+  /** Jira evidence-comment step in the work human-gate ladder. */
+  evidenceComment: boolean
+  /** OCR scout + second-opinion delegate in flow reviews. */
+  ocrScout: boolean
+  /** Landing-step prose in the validate prompt (composition only). */
+  landingRoute: boolean
+  /** Flow-eval gate flag (forward-compat seam; consumer lands separately). */
+  flowEval: boolean
+  /** Which test ladder runs: devctl cluster vs human-as-test-env. */
+  humanGate: HumanGate
+  /** Spec source the deviation gate resolves. */
+  deviationGate: SpecPath
+  /** Shared base pin for the review/deviation gates. */
+  basePin: BasePin
+}
+
+/** Closed key list of the validate feature registry — pinned by tests. */
+export const VALIDATE_FEATURE_KEYS = [
+  'evidenceComment',
+  'ocrScout',
+  'landingRoute',
+  'flowEval',
+  'humanGate',
+  'deviationGate',
+  'basePin',
+] as const
+
+export type ValidateFeatureKey = (typeof VALIDATE_FEATURE_KEYS)[number]
+
+/**
+ * The closed feedback-phase feature registry (PMR-DNSP contract table):
+ * the PR-gate / PR-delivery pair. Fully resolved (every key present).
+ */
+export interface FeedbackFeatureSet {
+  /** Work PR-gate steps (sonarqube / triage / pr_quality). */
+  prGate: boolean
+  /** Personal PR-delivery steps (flow_land → push → gh-pr-create). */
+  prDelivery: boolean
+}
+
+/** Closed key list of the feedback feature registry — pinned by tests. */
+export const FEEDBACK_FEATURE_KEYS = ['prGate', 'prDelivery'] as const
+
+export type FeedbackFeatureKey = (typeof FEEDBACK_FEATURE_KEYS)[number]
+
+/** Runtime mirror of HumanGate's members; the annotation pins the pair. */
+export const HUMAN_GATES: readonly HumanGate[] = ['cluster', 'human']
+
+/** Runtime mirror of BasePin's members; the annotation pins the pair. */
+export const BASE_PINS: readonly BasePin[] = [
+  'recorded-sha',
+  'recorded-sha-integrity',
+]
 
 /** Runtime mirror of SpecPath's members; the annotation pins the pair. */
 export const SPEC_PATHS: readonly SpecPath[] = ['jira-spec', 'feature-plan']
@@ -79,12 +165,90 @@ export function isPlanFeatureSnapshot(
   return true
 }
 
+/**
+ * AIDEV-NOTE: PMR-DNSP — runtime validators for the FULLY-RESOLVED per-phase
+ * snapshot shapes (journal events, seed reads), mirroring
+ * isPlanFeatureSnapshot: closed keys + typed values, fail-closed on any
+ * unknown key, missing key, or bad value. These validate the resolved form
+ * (every key present) — the SPARSE per-key config form is validated at the
+ * config boundary (config.ts TypeBox schema), not here.
+ */
+export function isImplementFeatureSnapshot(
+  value: unknown,
+): value is ImplementFeatureSet {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  if (typeof v.branchRule !== 'boolean') return false
+  for (const key of Object.keys(v)) {
+    if (!(IMPLEMENT_FEATURE_KEYS as readonly string[]).includes(key)) {
+      return false
+    }
+  }
+  return true
+}
+
+export function isValidateFeatureSnapshot(
+  value: unknown,
+): value is ValidateFeatureSet {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  if (typeof v.evidenceComment !== 'boolean') return false
+  if (typeof v.ocrScout !== 'boolean') return false
+  if (typeof v.landingRoute !== 'boolean') return false
+  if (typeof v.flowEval !== 'boolean') return false
+  if (!HUMAN_GATES.includes(v.humanGate as HumanGate)) return false
+  if (!SPEC_PATHS.includes(v.deviationGate as SpecPath)) return false
+  if (!BASE_PINS.includes(v.basePin as BasePin)) return false
+  for (const key of Object.keys(v)) {
+    if (!(VALIDATE_FEATURE_KEYS as readonly string[]).includes(key)) {
+      return false
+    }
+  }
+  return true
+}
+
+export function isFeedbackFeatureSnapshot(
+  value: unknown,
+): value is FeedbackFeatureSet {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  if (typeof v.prGate !== 'boolean') return false
+  if (typeof v.prDelivery !== 'boolean') return false
+  for (const key of Object.keys(v)) {
+    if (!(FEEDBACK_FEATURE_KEYS as readonly string[]).includes(key)) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * AIDEV-NOTE: PMR-DNSP — the per-phase feature record a run-start event
+ * carries. Every phase member is OPTIONAL in the journaled shape: each
+ * phase's set is omitted when it equals the mode's built-in defaults
+ * (omit-when-default per phase), so a run where only validate differs
+ * journals `features: { validate: {…} }` with no plan member — old journals
+ * (plan-only or none) stay valid and the per-phase readers fill the gaps
+ * with the journaled mode's built-in defaults.
+ */
+export interface RunPhaseFeatures {
+  plan?: PlanFeatureSnapshot
+  implement?: ImplementFeatureSet
+  validate?: ValidateFeatureSet
+  feedback?: FeedbackFeatureSet
+}
+
 /** A fully-resolved mode definition (merged over built-in defaults). */
 export interface ModeDefinition {
   roots: string[]
   /** External artifact root; undefined = repo-local fallback. */
   artifactRoot: string | undefined
-  features: { plan: PlanFeatureSet }
+  features: {
+    plan: PlanFeatureSet
+    implement: ImplementFeatureSet
+    validate: ValidateFeatureSet
+    feedback: FeedbackFeatureSet
+  }
 }
 
 /**
@@ -105,6 +269,26 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         oneshotRouting: false,
         specPath: 'jira-spec',
       },
+      // PMR-DNSP — implement/validate/feedback defaults mirror today's
+      // work behavior exactly (contract table); basePin copies the
+      // MODE_PROFILE.baseResolution row verbatim. flowEval defaults off in
+      // both modes (forward-compat seam, PMR-XAS2 semantics).
+      implement: {
+        branchRule: true,
+      },
+      validate: {
+        evidenceComment: true,
+        ocrScout: true,
+        landingRoute: true,
+        flowEval: false,
+        humanGate: 'cluster',
+        deviationGate: 'jira-spec',
+        basePin: 'recorded-sha',
+      },
+      feedback: {
+        prGate: true,
+        prDelivery: false,
+      },
     },
   },
   personal: {
@@ -117,6 +301,22 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         epicCreation: true,
         oneshotRouting: true,
         specPath: 'feature-plan',
+      },
+      implement: {
+        branchRule: false,
+      },
+      validate: {
+        evidenceComment: false,
+        ocrScout: false,
+        landingRoute: false,
+        flowEval: false,
+        humanGate: 'human',
+        deviationGate: 'feature-plan',
+        basePin: 'recorded-sha-integrity',
+      },
+      feedback: {
+        prGate: false,
+        prDelivery: true,
       },
     },
   },
@@ -165,7 +365,12 @@ function builtinModeCopy(mode: ModeDefinition): ModeDefinition {
   return {
     roots: [...mode.roots],
     artifactRoot: mode.artifactRoot,
-    features: { plan: { ...mode.features.plan } },
+    features: {
+      plan: { ...mode.features.plan },
+      implement: { ...mode.features.implement },
+      validate: { ...mode.features.validate },
+      feedback: { ...mode.features.feedback },
+    },
   }
 }
 
@@ -213,6 +418,52 @@ export function resolveModeRegistry(
         plan.oneshotRouting = planBlock.oneshotRouting
       }
       if (planBlock.specPath !== undefined) plan.specPath = planBlock.specPath
+    }
+    // AIDEV-NOTE: PMR-DNSP — same hand-unrolled per-key merge for the three
+    // new phase blocks (a generic loop over the key unions is a TS
+    // union-assignment dead end); the per-phase test pins iterating the
+    // closed key lists over BUILTIN_MODES keep each pair in sync.
+    const implementBlock = block.features?.implement
+    if (implementBlock !== undefined) {
+      const implement = modes[key].features.implement
+      if (implementBlock.branchRule !== undefined) {
+        implement.branchRule = implementBlock.branchRule
+      }
+    }
+    const validateBlock = block.features?.validate
+    if (validateBlock !== undefined) {
+      const validate = modes[key].features.validate
+      if (validateBlock.evidenceComment !== undefined) {
+        validate.evidenceComment = validateBlock.evidenceComment
+      }
+      if (validateBlock.ocrScout !== undefined) {
+        validate.ocrScout = validateBlock.ocrScout
+      }
+      if (validateBlock.landingRoute !== undefined) {
+        validate.landingRoute = validateBlock.landingRoute
+      }
+      if (validateBlock.flowEval !== undefined) {
+        validate.flowEval = validateBlock.flowEval
+      }
+      if (validateBlock.humanGate !== undefined) {
+        validate.humanGate = validateBlock.humanGate
+      }
+      if (validateBlock.deviationGate !== undefined) {
+        validate.deviationGate = validateBlock.deviationGate
+      }
+      if (validateBlock.basePin !== undefined) {
+        validate.basePin = validateBlock.basePin
+      }
+    }
+    const feedbackBlock = block.features?.feedback
+    if (feedbackBlock !== undefined) {
+      const feedback = modes[key].features.feedback
+      if (feedbackBlock.prGate !== undefined) {
+        feedback.prGate = feedbackBlock.prGate
+      }
+      if (feedbackBlock.prDelivery !== undefined) {
+        feedback.prDelivery = feedbackBlock.prDelivery
+      }
     }
   }
   // Legacy alias: top-level workRoots fills work.roots when the modes block

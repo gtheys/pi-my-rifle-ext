@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it, test } from 'node:test'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 import { parseValidateArgs } from '../validate/args.ts'
 import {
   GATE_STEPS,
@@ -134,6 +135,7 @@ test('buildValidatePrompt: work mode lists all gate steps in order', () => {
     mode: 'work',
     ref: 'DP-71',
     scriptsDir: '/x/sh-devctl/scripts',
+    features: BUILTIN_MODES.work.features.validate,
   })
   let last = -1
   for (const needle of [
@@ -157,6 +159,7 @@ test('buildValidatePrompt: work-mode flow_submit advisory teaches a validate-leg
     mode: 'work',
     ref: 'DP-71',
     scriptsDir: '/x/sh-devctl/scripts',
+    features: BUILTIN_MODES.work.features.validate,
   })
   // The example must use a free-form step label (not step="validate" — that
   // conflates label and phase discriminator) and validate-phase facts only
@@ -250,6 +253,7 @@ test('buildValidatePrompt: personal mode asks for artifacts, ask_user_question, 
     mode: 'personal',
     ref: 'PMR-F7YM',
     scriptsDir: null,
+    features: BUILTIN_MODES.personal.features.validate,
   })
   assert.ok(p.includes('PMR-F7YM'))
   assert.ok(p.includes('ask_user_question'))
@@ -264,6 +268,7 @@ test('buildValidatePrompt: personal mode reads research-path metadata, tolerant 
     mode: 'personal',
     ref: 'PMR-F7YM',
     scriptsDir: null,
+    features: BUILTIN_MODES.personal.features.validate,
   })
   assert.match(p, /key=research-path/)
   assert.match(p, /aven show PMR-F7YM --full/)
@@ -326,6 +331,7 @@ test('buildValidatePrompt: personal prompt has no landing step and ends at D5 (P
     mode: 'personal',
     ref: 'PMR-C6AK',
     scriptsDir: null,
+    features: BUILTIN_MODES.personal.features.validate,
   })
   // no code_review / tuicr / local-merge / flow_land step anywhere
   assert.ok(!p.includes('code_review'))
@@ -356,6 +362,7 @@ test('buildValidatePrompt: personal D5 pass routes call flow_phase_complete(vali
     mode: 'personal',
     ref: 'PMR-C6AK',
     scriptsDir: null,
+    features: BUILTIN_MODES.personal.features.validate,
   })
   assert.ok(p.includes('then call the flow_phase_complete tool with'))
   assert.ok(p.includes('ref=PMR-C6AK and phase="validate"'))
@@ -374,6 +381,7 @@ test('buildValidatePrompt: personal fail routes keep the reviewed-at marker and 
     mode: 'personal',
     ref: 'PMR-C6AK',
     scriptsDir: null,
+    features: BUILTIN_MODES.personal.features.validate,
   })
   assert.ok(!p.includes('code_review'))
   assert.match(p, /reviewed-at: <git rev-parse HEAD>/)
@@ -386,8 +394,10 @@ test('buildValidatePrompt: work-mode output is byte-identical to the post-S7FQ t
     mode: 'work',
     ref: 'DP-71',
     scriptsDir: '/x/sh-devctl/scripts',
+    features: BUILTIN_MODES.work.features.validate,
   })
   const expected = `Validate phase (PIV flow). Mode: work. Ref: DP-71.
+Features(validate): evidenceComment=on ocrScout=on landingRoute=on flowEval=off humanGate=cluster deviationGate=jira-spec basePin=recorded-sha
 Run the work-mode validation gate. Execute these steps IN ORDER and do not skip
 or reorder any of them. Every step must succeed before the next one starts.
 
@@ -517,6 +527,7 @@ for (const mode of ['personal', 'work'] as const) {
       mode,
       ref: 'PMR-PKSS',
       scriptsDir: '/x/sh-devctl/scripts',
+      features: BUILTIN_MODES[mode].features.validate,
     })
     assert.ok(p.includes('7a. Fix round?'))
     assert.ok(p.includes('git diff <sha>..HEAD'))
@@ -537,6 +548,7 @@ for (const mode of ['personal', 'work'] as const) {
       mode,
       ref: 'PMR-TPN7',
       scriptsDir: '/x/sh-devctl/scripts',
+      features: BUILTIN_MODES[mode].features.validate,
     })
     assert.ok(p.includes('6a. Pin the diff base ONCE'))
     assert.ok(p.includes('git log BASE_SHA..HEAD --oneline'))
@@ -555,6 +567,7 @@ test('buildValidatePrompt: work mode resolves the base via <base>@{upstream} (PM
     mode: 'work',
     ref: 'PMR-TPN7',
     scriptsDir: '/x/sh-devctl/scripts',
+    features: BUILTIN_MODES.work.features.validate,
   })
   assert.ok(p.includes('<base>@{upstream}'))
   assert.ok(p.includes('git merge-base HEAD <base>'))
@@ -567,6 +580,7 @@ test('buildValidatePrompt: personal mode pins BASE_SHA to the recorded flowbases
     mode: 'personal',
     ref: 'PMR-S87F',
     scriptsDir: null,
+    features: BUILTIN_MODES.personal.features.validate,
   })
   // PRIMARY: the creation-time flow base SHA recorded at worktree create —
   // the same base the deviation gate resolves (stable range, PMR-5NZB)
@@ -603,6 +617,7 @@ test('buildValidatePrompt: personal step 7 passes the pinned BASE_SHA as the rev
     mode: 'personal',
     ref: 'PMR-DQ7Z',
     scriptsDir: null,
+    features: BUILTIN_MODES.personal.features.validate,
   })
   // Any-ref target: the pinned SHA keeps the reviewer range identical to 6a
   // even on a legacy worktree (a branch-NAME target would re-resolve via
@@ -612,6 +627,7 @@ test('buildValidatePrompt: personal step 7 passes the pinned BASE_SHA as the rev
     mode: 'work',
     ref: 'PMR-DQ7Z',
     scriptsDir: null,
+    features: BUILTIN_MODES.work.features.validate,
   })
   assert.ok(!work.includes('branch: BASE_SHA'))
 })

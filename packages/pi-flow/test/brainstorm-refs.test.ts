@@ -227,11 +227,13 @@ test('phase-prompts: features.jiraRefs drives the ticket classification', async 
     mode: 'personal',
     ref: 'PMR-5900',
     features: {
-      jiraRefs: true,
-      avenDirectRead: true,
-      epicCreation: true,
-      oneshotRouting: true,
-      specPath: 'feature-plan',
+      plan: {
+        jiraRefs: true,
+        avenDirectRead: true,
+        epicCreation: true,
+        oneshotRouting: true,
+        specPath: 'feature-plan',
+      },
     },
     brainstorm: { kind: 'feature', text: 'DP-257', refHint: 'explicit' },
     findTicketRef: async () => ({ kind: 'epic', ref: 'PMR-ABC1' }),

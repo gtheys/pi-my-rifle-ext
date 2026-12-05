@@ -16,7 +16,14 @@ import { classifyBrainstormTarget } from '../brainstorm/refs.ts'
 import { buildFeedbackPrompt } from '../feedback/prompt.ts'
 import { buildImplementPrompt } from '../implement/prompt.ts'
 import { routeFor } from '../implement/routing.ts'
-import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
+import {
+  BUILTIN_MODES,
+  type FeedbackFeatureSet,
+  type ImplementFeatureSet,
+  type PlanFeatureSet,
+  type RunPhaseFeatures,
+  type ValidateFeatureSet,
+} from '../mode-registry.ts'
 import { buildPlanPrompt } from '../plan/prompt.ts'
 import { resolveDevctlScriptsDir } from '../validate/paths.ts'
 import { buildValidatePrompt } from '../validate/prompt.ts'
@@ -65,14 +72,17 @@ export interface PhasePromptInput {
    *  brainstorm artifact dir — a live-config read (resolver freeze
    *  boundary: where files land is never journal-frozen). */
   artifactRoot?: string
-  /** PMR-M4D5 2.2 — the mode's plan feature set driving the plan prompt
-   *  composition and the brainstorm jiraRefs classification. commandPhaseInput
-   *  injects the LIVE registry resolution (standalone surfaces); the /flow
-   *  loop overrides it with the JOURNALED snapshot at plan-phase send
-   *  (loop-settle.ts sendPhasePrompt). Absent = the built-in defaults for
-   *  the mode (the same absent-key fallback readRunFeatures applies), so
-   *  direct builders keep the pre-migration behavior. */
-  features?: PlanFeatureSet
+  /** PMR-M4D5 2.2 / PMR-DNSP — the mode's per-phase feature record driving
+   *  the phase prompt compositions: the plan slice drives the plan prompt
+   *  and the brainstorm jiraRefs classification, the implement/validate/
+   *  feedback slices drive their phase prompts. commandPhaseInput injects
+   *  the LIVE registry resolution (standalone surfaces); the /flow loop
+   *  overrides each slice with the JOURNALED snapshot at phase send
+   *  (loop-settle.ts sendPhasePrompt). Absent record or member = the
+   *  built-in defaults for the mode (the same absent-key fallback
+   *  readRunFeatures applies), so direct builders keep the pre-migration
+   *  behavior. */
+  features?: RunPhaseFeatures
   /** Current aven labels on the ref; implement routing gates on them. */
   labels: readonly string[]
   /** True when the ref is an epic with open children — forces the plan route
@@ -166,10 +176,36 @@ async function brainstormPrompt(input: PhasePromptInput): Promise<PhasePrompt> {
 // readRunFeatures applies for old journals), so direct builder calls keep
 // the pre-migration behavior. commandPhaseInput injects the live registry
 // resolution; the /flow loop overrides with the journaled snapshot at
-// plan-phase send.
+// plan-phase send. PMR-DNSP — the slice helpers below extend the same
+// fallback to the implement/validate/feedback slices of the per-phase
+// record.
 function featuresOf(input: PhasePromptInput): PlanFeatureSet {
-  if (input.features !== undefined) return input.features
+  if (input.features?.plan !== undefined) return input.features.plan
   return BUILTIN_MODES[input.mode].features.plan
+}
+
+/** PMR-DNSP — the implement slice of a phase-prompt input (built-in fallback). */
+function implementFeaturesOf(input: PhasePromptInput): ImplementFeatureSet {
+  if (input.features?.implement !== undefined) {
+    return input.features.implement
+  }
+  return BUILTIN_MODES[input.mode].features.implement
+}
+
+/** PMR-DNSP — the validate slice of a phase-prompt input (built-in fallback). */
+function validateFeaturesOf(input: PhasePromptInput): ValidateFeatureSet {
+  if (input.features?.validate !== undefined) {
+    return input.features.validate
+  }
+  return BUILTIN_MODES[input.mode].features.validate
+}
+
+/** PMR-DNSP — the feedback slice of a phase-prompt input (built-in fallback). */
+function feedbackFeaturesOf(input: PhasePromptInput): FeedbackFeatureSet {
+  if (input.features?.feedback !== undefined) {
+    return input.features.feedback
+  }
+  return BUILTIN_MODES[input.mode].features.feedback
 }
 
 function planPrompt(input: PhasePromptInput): PhasePrompt {
@@ -211,12 +247,19 @@ function implementPrompt(input: PhasePromptInput): PhasePrompt {
       mode: input.mode,
       ref: input.ref,
       route,
+      features: implementFeaturesOf(input),
     }),
   }
 }
 
 function validatePrompt(input: PhasePromptInput): PhasePrompt {
-  if (input.mode === 'work') {
+  const validate = validateFeaturesOf(input)
+  // AIDEV-NOTE: PMR-DNSP — the ladder is the humanGate data row, not the
+  // mode; the scriptsDir resolution (workRoots legacy alias) stays attached
+  // to the cluster ladder (only it consumes the sh-devctl scripts). The
+  // oneshot label rides along for the deviation gate (spec source = the
+  // ticket description when the row is 'feature-plan').
+  if (validate.humanGate === 'cluster') {
     const scriptsDir = resolveDevctlScriptsDir(input.workRoots)
     if (scriptsDir === null) {
       return {
@@ -231,13 +274,14 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
         mode: input.mode,
         ref: input.ref,
         scriptsDir,
+        features: validate,
       }),
     }
   }
   // AIDEV-NOTE: personal oneshot tickets have no plan.md, so the deviation
   // gate must name the ticket description as the spec source, not plan-path.
-  // Yolo rides along (yolo 4.2); work mode keeps its prompt unchanged even
-  // when yolo is set (yolo is personal-only).
+  // Yolo rides along (yolo 4.2); the prompt bytes under default config are
+  // unchanged even when yolo is set (yolo is personal-only).
   return {
     kind: 'send',
     prompt: buildValidatePrompt({
@@ -246,6 +290,7 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
       scriptsDir: null,
       oneshot: input.labels.includes('oneshot'),
       yolo: input.yolo,
+      features: validate,
     }),
   }
 }
@@ -255,14 +300,17 @@ function feedbackPrompt(input: PhasePromptInput): PhasePrompt {
   // PMR-V31Z 1.3 it OWNS the PR delivery (validate completes without
   // landing), one personalPrDeliverySection for yolo and non-yolo. Both
   // entrypoints keep producing identical prompts via this single builder.
-  // Yolo rides along (yolo 4.3); work mode keeps its prompt unchanged even
-  // when yolo is set (yolo is personal-only).
+  // Yolo rides along (yolo 4.3); the prompt bytes under default config are
+  // unchanged even when yolo is set (yolo is personal-only).
+  // AIDEV-NOTE: PMR-DNSP — the section split is the prGate/prDelivery pair
+  // from the journaled feedback set, not the mode.
   return {
     kind: 'send',
     prompt: buildFeedbackPrompt({
       mode: input.mode,
       ref: input.ref,
       yolo: input.yolo,
+      features: feedbackFeaturesOf(input),
     }),
   }
 }

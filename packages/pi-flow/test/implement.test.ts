@@ -4,6 +4,7 @@ import { parseImplementArgs } from '../implement/args.ts'
 import { buildImplementPrompt } from '../implement/prompt.ts'
 import { nextAttempt, startRetry } from '../implement/retry.ts'
 import { routeFor } from '../implement/routing.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 
 describe('parseImplementArgs', () => {
   it('parses jira ref', () => {
@@ -110,6 +111,7 @@ describe('buildImplementPrompt', () => {
       mode: 'work',
       ref: 'DP-71',
       route: 'oneshot',
+      features: BUILTIN_MODES.work.features.implement,
     })
     assert.match(p, /worktree/)
     assert.match(p, /test/i)
@@ -120,6 +122,7 @@ describe('buildImplementPrompt', () => {
       mode: 'personal',
       ref: 'PMR-56NR',
       route: 'plan',
+      features: BUILTIN_MODES.personal.features.implement,
     })
     assert.match(p, /implement-plan-aven/)
     assert.match(p, /IN ORDER/)
@@ -131,6 +134,7 @@ describe('buildImplementPrompt', () => {
       mode: 'personal',
       ref: 'PMR-56NR',
       route: 'plan',
+      features: BUILTIN_MODES.personal.features.implement,
     })
     assert.match(p, /subtasks carry no\s+dependencies/i)
     assert.match(p, /N\.\/N\.M title prefix/)
@@ -138,7 +142,12 @@ describe('buildImplementPrompt', () => {
     assert.doesNotMatch(p, /blocked by an open dependency/i)
   })
   it('bug prompt requires reproduce-first', () => {
-    const p = buildImplementPrompt({ mode: 'work', ref: 'DP-72', route: 'bug' })
+    const p = buildImplementPrompt({
+      mode: 'work',
+      ref: 'DP-72',
+      route: 'bug',
+      features: BUILTIN_MODES.work.features.implement,
+    })
     assert.match(p, /reproduce/i)
   })
   it('retry escalation instructions present', () => {
@@ -146,6 +155,7 @@ describe('buildImplementPrompt', () => {
       mode: 'work',
       ref: 'DP-71',
       route: 'oneshot',
+      features: BUILTIN_MODES.work.features.implement,
     })
     assert.match(p, /3 total attempts/)
     assert.match(p, /flow_run_attempt/)
@@ -156,6 +166,7 @@ describe('buildImplementPrompt', () => {
       mode: 'personal',
       ref: 'feat-thing',
       route: 'oneshot',
+      features: BUILTIN_MODES.personal.features.implement,
     })
     assert.match(p, /feat-thing/)
     assert.match(p, /conventional branch/)

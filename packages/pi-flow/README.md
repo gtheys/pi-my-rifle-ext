@@ -172,7 +172,7 @@ checkout) instead of machine-wide.
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is `work` mode. Legacy alias: fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence. The first entry is also the parent of the sh-devctl repo (the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts`) |
-| `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5). Per mode: `roots`, `artifactRoot`, `features.plan` — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad `specPath`/`defaultMode` value is a config error naming the key path |
+| `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5; per-phase feature flags for implement/validate/feedback since PMR-DNSP). Per mode: `roots`, `artifactRoot`, `features.{plan,implement,validate,feedback}` — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad enum value is a config error naming the key path |
 | `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins |
 | `modes.<mode>.artifactRoot` | `string` | unset (repo-local fallback) | External root for this mode's flow documents (plans/specs/notes/brainstorm): `<artifactRoot>/<repo>/…`; absent = repo-local `<git-toplevel>/…` fallback. Read live by the resolver tools (they serve standalone use outside flows); `/flow` gates and prompts read the journaled feature snapshot instead, so a mid-flow edit can move only where the next file lands |
 | `modes.<mode>.features.plan.jiraRefs` | `boolean` | work `true`, personal `false` | `/flow` accepts Jira IDs (with the local-epic pull-in) and brainstorm classifies Jira-shaped topics as tickets |
@@ -180,6 +180,16 @@ checkout) instead of machine-wide.
 | `modes.<mode>.features.plan.epicCreation` | `boolean` | `true` (both modes) | Plan prompt creates an aven epic + phase/subtask tree via the skill vs the agent writing the plan artifact itself (still receipt-gated) |
 | `modes.<mode>.features.plan.oneshotRouting` | `boolean` | work `false`, personal `true` | Plan prompt routes through the classifySize + oneshot decision (and yolo composes its self-serve route only when this is on); the oneshot exemption legs in `flow_phase_complete` / `spec_approve` additionally require the journaled value to be on |
 | `modes.<mode>.features.plan.specPath` | `"jira-spec" \| "feature-plan"` | work `"jira-spec"`, personal `"feature-plan"` | Artifact layout the plan phase directs the agent to: `"jira-spec"` → `resolve_spec_path` (`<root>/<repo>/notes/specs/<JIRA>__<slug>.md`), `"feature-plan"` → `resolve_feature_path` (`<root>/<repo>/<date>-<slug>/plan.md`) |
+| `modes.<mode>.features.implement.branchRule` | `boolean` | work `true`, personal `false` | Implement prompt composes the work `jira_create_branch` tool prose (`true`) vs the personal conventional `<type>/<REF>-<slug>` branch + ref-after-scope commit subject (`false`) |
+| `modes.<mode>.features.validate.evidenceComment` | `boolean` | work `true`, personal `false` | Validate prompt composes the Jira evidence-comment step (cluster ladder step 6) vs the disabled variant |
+| `modes.<mode>.features.validate.ocrScout` | `boolean` | work `true`, personal `false` | Flow reviews run the ocr scout + second-opinion delegate (`true`); `false` skips the scout during an active flow's review |
+| `modes.<mode>.features.validate.landingRoute` | `boolean` | work `true`, personal `false` | Validate prompt composes the landing steps (`flow_phase_complete` → `flow_land` → push/PR or local merge). Prompt composition only — `tools/land.ts` behavior is unchanged |
+| `modes.<mode>.features.validate.flowEval` | `boolean` | `false` (both modes) | Flow-eval gate flag (forward-compat seam; the consumer gate lands separately) |
+| `modes.<mode>.features.validate.humanGate` | `"cluster" \| "human"` | work `"cluster"`, personal `"human"` | Which test ladder the validate prompt composes: `"cluster"` = devctl-driven local-cluster ladder, `"human"` = the human is the test environment |
+| `modes.<mode>.features.validate.deviationGate` | `"jira-spec" \| "feature-plan"` | work `"jira-spec"`, personal `"feature-plan"` | Spec source the deviation gate resolves: `"jira-spec"` = Jira text + `resolve_spec_path`; `"feature-plan"` = plan-path metadata (or the ticket description for a oneshot) |
+| `modes.<mode>.features.validate.basePin` | `"recorded-sha" \| "recorded-sha-integrity"` | work `"recorded-sha"`, personal `"recorded-sha-integrity"` | Shared diff-base pin for the review/deviation gates: the recorded flowbase sha without a probe vs with the merge-base integrity check. Journaled in-flow; standalone gate use resolves the live value |
+| `modes.<mode>.features.feedback.prGate` | `boolean` | work `true`, personal `false` | Feedback prompt composes the work PR-gate section (sonarqube / triage / `pr_quality`) |
+| `modes.<mode>.features.feedback.prDelivery` | `boolean` | work `false`, personal `true` | Feedback prompt composes the personal PR-delivery section (`flow_land` → push → `gh pr create` → verify → notes). Both flags may compose; neither means no delivery prose — the close-out gate then refuses for lack of delivery evidence (fail-closed by design) |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no mode's `roots` match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 | `yolo` | `boolean` | `false` | Run `/flow` phases without confirmation gates. Only applies when the `--yolo` flag is absent on the invocation — an explicit flag wins over config |
@@ -216,6 +226,22 @@ checkout) instead of machine-wide.
           "epicCreation": true,
           "oneshotRouting": false,
           "specPath": "jira-spec"
+        },
+        "implement": {
+          "branchRule": true
+        },
+        "validate": {
+          "evidenceComment": true,
+          "ocrScout": true,
+          "landingRoute": true,
+          "flowEval": false,
+          "humanGate": "cluster",
+          "deviationGate": "jira-spec",
+          "basePin": "recorded-sha"
+        },
+        "feedback": {
+          "prGate": true,
+          "prDelivery": false
         }
       }
     },
@@ -228,6 +254,22 @@ checkout) instead of machine-wide.
           "epicCreation": true,
           "oneshotRouting": true,
           "specPath": "feature-plan"
+        },
+        "implement": {
+          "branchRule": false
+        },
+        "validate": {
+          "evidenceComment": false,
+          "ocrScout": false,
+          "landingRoute": false,
+          "flowEval": false,
+          "humanGate": "human",
+          "deviationGate": "feature-plan",
+          "basePin": "recorded-sha-integrity"
+        },
+        "feedback": {
+          "prGate": false,
+          "prDelivery": true
         }
       }
     }

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { buildImplementPrompt } from '../implement/prompt.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 import type { FlowRunEvent } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
 import type { FlowSubmitDetails } from '../tools/flow-submit.ts'
@@ -430,6 +431,7 @@ test('implement commonRules mention flow_submit on every route', () => {
       mode: 'work',
       ref: 'PMR-PROMPT1',
       route,
+      features: BUILTIN_MODES.work.features.implement,
     })
     assert.match(
       prompt,
@@ -445,6 +447,7 @@ test('validate work-mode prompt mentions flow_submit as advisory', () => {
     mode: 'work',
     ref: 'PMR-PROMPT2',
     scriptsDir: '/scripts',
+    features: BUILTIN_MODES.work.features.validate,
   })
   assert.match(prompt, /flow_submit tool/)
   assert.match(prompt, /Advisory/)

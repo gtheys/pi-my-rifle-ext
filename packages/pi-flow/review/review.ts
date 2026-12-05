@@ -61,7 +61,8 @@ import {
 } from '../adhoc/tracker.ts'
 import { resolveMode } from '../config.ts'
 import { getActiveFlowRef, getFlowWorktree } from '../flow/worktree-context.ts'
-import { MODE_PROFILE } from '../mode-profile.ts'
+import { BUILTIN_MODES, type ValidateFeatureSet } from '../mode-registry.ts'
+import { readRunValidateFeatures } from '../run-state.ts'
 import {
   createDaemonAliveProbe,
   createEventWriter,
@@ -77,6 +78,7 @@ import {
   type ResolvedWorktree,
   resolveReviewWorktree,
 } from '../tools/code-review-parse.ts'
+import { resolveGateValidateFeatures } from '../tools/gate-features.ts'
 import { productionReviewDeps } from '../tools/review-deps.ts'
 import {
   buildGateTarget,
@@ -109,16 +111,17 @@ let reviewOriginId: string | undefined
 let endReviewInProgress = false
 
 // AIDEV-NOTE: PMR-C6AK — pure gate for the ocr scout skip in
-// spawnReviewJobs. During an active personal-mode flow the GitHub PR is
-// the review surface (PMR-V31Z), so the scout would only add noise; the
-// user kept this skip after the code_review human gate was removed
-// (PMR-V31Z 7.2). A work-mode flow and a manual /review (no active flow)
-// keep ocr.
+// spawnReviewJobs. During an active flow whose journaled validate set has
+// ocrScout off (personal default) the GitHub PR is the review surface
+// (PMR-V31Z), so the scout would only add noise; the user kept this skip
+// after the code_review human gate was removed (PMR-V31Z 7.2). A flow with
+// ocrScout on (work default) and a manual /review (no active flow) keep ocr.
+// PMR-DNSP — the skip is keyed on the journaled ocrScout flag, not the mode.
 export function skipOcrScout(
   activeFlowRef: string | null,
-  mode: 'work' | 'personal',
+  validate: ValidateFeatureSet,
 ): boolean {
-  return activeFlowRef !== null && mode === 'personal'
+  return activeFlowRef !== null && !validate.ocrScout
 }
 
 // AIDEV-NOTE: PMR-P1ZA — single precondition for every review spawn path
@@ -385,7 +388,11 @@ export async function resolveBranchRefForReview(
   } else {
     resolvedMode = mode
   }
-  if (MODE_PROFILE[resolvedMode].baseResolution === 'recorded-sha-integrity') {
+  // AIDEV-NOTE: PMR-DNSP — the base policy is the validate feature set's
+  // basePin data row (journaled during an active flow, live registry for
+  // standalone reviews), replacing the retired MODE_PROFILE row.
+  const gateFeatures = await resolveGateValidateFeatures(resolvedMode, cwd)
+  if (gateFeatures.basePin === 'recorded-sha-integrity') {
     // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
     // stable-range resolver; its typed refusal becomes the gate's
     // fail-closed 'refuse' with the recovery text intact. A no-binding
@@ -2176,13 +2183,23 @@ ${result.summary}`
     // ocrDelegate is excluded — the reviewer itself applies the ocr rules.
     // custom is excluded — no diff equivalent.
     let ocrSpawned = false
-    // AIDEV-NOTE: PMR-C6AK — skip the scout during a personal-mode flow:
-    // the code_review human gate is the second opinion there. Manual /review
-    // without an active flow, and work-mode flows, keep ocr.
+    // AIDEV-NOTE: PMR-C6AK — skip the scout during a flow whose journaled
+    // validate set has ocrScout off (PMR-DNSP: the flag, not the mode).
+    // Manual /review without an active flow, and ocrScout-on flows, keep
+    // ocr. A null journal read (fail-safe, impossible for a live loop)
+    // falls back to the mode's built-in validate defaults.
     let skipScout = false
-    if (getActiveFlowRef() !== null) {
-      const mode = await resolveMode(pi, ctx.cwd)
-      skipScout = skipOcrScout(getActiveFlowRef(), mode)
+    const activeFlowRef = getActiveFlowRef()
+    if (activeFlowRef !== null) {
+      const journaled = await readRunValidateFeatures(activeFlowRef)
+      let validateFeatures: ValidateFeatureSet
+      if (journaled !== null) {
+        validateFeatures = journaled
+      } else {
+        const mode = await resolveMode(pi, ctx.cwd)
+        validateFeatures = BUILTIN_MODES[mode].features.validate
+      }
+      skipScout = skipOcrScout(activeFlowRef, validateFeatures)
     }
     if (!skipScout && (await commandExists(pi, 'ocr'))) {
       let scope: string | null = null

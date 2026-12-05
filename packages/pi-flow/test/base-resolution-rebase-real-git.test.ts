@@ -1,7 +1,7 @@
 // AIDEV-NOTE: PMR-5NZB — REAL git, no fakes. The personal-mode stable-range
 // contract: the gate base is the creation-time `flowbasesha` recorded at
 // worktree create, integrity-probed by merge-base(HEAD, <flowbase branch>)
-// === flowbasesha (shared/stable-range.ts; MODE_PROFILE.baseResolution =
+// === flowbasesha (shared/stable-range.ts; features.validate.basePin (PMR-DNSP; ex MODE_PROFILE.baseResolution) =
 // 'recorded-sha-integrity', PMR-R4AP: the SAME resolver every personal gate
 // uses) — never the base's upstream ref (PMR-MH1Y/DQ7Z). A mid-flow rebase
 // ("rebase-then-reland", PMR-1KAE) moves the probe away from the recorded

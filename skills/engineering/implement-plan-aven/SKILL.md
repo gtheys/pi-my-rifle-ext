@@ -78,11 +78,12 @@ The ref's workspace decides the flavor of the run, not the mechanics:
 <!-- AIDEV-NOTE: PMR-902B — personal-mode branch/commit shapes are owned by the worktree tool (ref injection) and prompts/git.md; mirror of work mode's Jira handling. Branches: feat/<REF>-<slug> (never brackets — git refnames reject `[`). Subjects: ref in brackets AFTER the scope, e.g. feat(pi-flow): [PMR-AB12] subject. -->
 
 Both workspaces run the same execution loop; only branch/PR behavior differs.
-Branch/PR flavor is implement-phase data, not yet a feature flag — pi-flow's
-mode sites for this phase treat any non-work mode as personal-like (the
-documented non-work fallback in `docs/piv-flow-modes.md`), so a future third
-mode runs personal-like here until the implement phase migrates to the mode
-registry's feature flags.
+Branch/commit prose IS a feature flag now (PMR-DNSP): the journaled
+`features.implement.branchRule` row composes the work `jira_create_branch`
+prose (`true`) or the personal conventional branch + ref-after-scope subject
+(`false`) — `implement/prompt.ts` `branchRules()`; the built-in defaults
+reproduce the work/personal split above. The worktree create path's ref
+injection stays worktree input-kind mechanics (never a flag).
 The workspace comes from aven's cwd routing — verify it with aven itself
 BEFORE acting (`aven doctor` active-workspace line; `scope:` line from
 `aven list 2>&1 | head -1`), not only after a lookup misses.

@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 import reviewExtension, {
   buildFullReviewPrompt,
   canSpawnReviewSubagent,
@@ -139,13 +140,24 @@ test('buildFullReviewPrompt composes rubric + target prompt + guidelines', async
   }
 })
 
-// --- PMR-C6AK: ocr scout skip during personal-mode flows ---
+// --- PMR-C6AK: ocr scout skip during flows with ocrScout off (PMR-DNSP:
+// keyed on the journaled ocrScout flag — the personal built-in set skips,
+// the work built-in set and a manual review keep it) ---
 
-test('skipOcrScout: personal flow skips ocr, work flow and no flow keep it', () => {
-  assert.equal(skipOcrScout('PMR-ABC1', 'personal'), true)
-  assert.equal(skipOcrScout('PMR-ABC1', 'work'), false)
-  assert.equal(skipOcrScout(null, 'personal'), false)
-  assert.equal(skipOcrScout(null, 'work'), false)
+test('skipOcrScout: ocrScout-off flow skips ocr, ocrScout-on flow and no flow keep it', () => {
+  assert.equal(
+    skipOcrScout('PMR-ABC1', BUILTIN_MODES.personal.features.validate),
+    true,
+  )
+  assert.equal(
+    skipOcrScout('PMR-ABC1', BUILTIN_MODES.work.features.validate),
+    false,
+  )
+  assert.equal(
+    skipOcrScout(null, BUILTIN_MODES.personal.features.validate),
+    false,
+  )
+  assert.equal(skipOcrScout(null, BUILTIN_MODES.work.features.validate), false)
 })
 
 test('canSpawnReviewSubagent: requires running inside herdr AND a reachable mux', () => {

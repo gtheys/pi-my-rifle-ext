@@ -68,6 +68,94 @@
                   },
                   "description": "Plan-phase feature flags; unknown feature keys are config errors",
                   "additionalProperties": false
+                },
+                "implement": {
+                  "type": "object",
+                  "properties": {
+                    "branchRule": {
+                      "type": "boolean",
+                      "description": "Implement prompt composes the work jira_create_branch prose (built-in: work true, personal false)"
+                    }
+                  },
+                  "description": "Implement-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "validate": {
+                  "type": "object",
+                  "properties": {
+                    "evidenceComment": {
+                      "type": "boolean",
+                      "description": "Validate prompt composes the Jira evidence-comment step (built-in: work true, personal false)"
+                    },
+                    "ocrScout": {
+                      "type": "boolean",
+                      "description": "Flow reviews run the ocr scout + second-opinion delegate (built-in: work true, personal false)"
+                    },
+                    "landingRoute": {
+                      "type": "boolean",
+                      "description": "Validate prompt composes the landing-step prose (prompt composition only; built-in: work true, personal false)"
+                    },
+                    "flowEval": {
+                      "type": "boolean",
+                      "description": "Flow-eval gate flag (default off in both modes; consumer gate lands separately)"
+                    },
+                    "humanGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "cluster"
+                        },
+                        {
+                          "type": "string",
+                          "const": "human"
+                        }
+                      ],
+                      "description": "Which test ladder the validate prompt composes: 'cluster' (devctl-driven local-cluster ladder) or 'human' (human-as-test-env ladder) (built-in: work 'cluster', personal 'human')"
+                    },
+                    "deviationGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "jira-spec"
+                        },
+                        {
+                          "type": "string",
+                          "const": "feature-plan"
+                        }
+                      ],
+                      "description": "Spec source the deviation gate resolves: 'jira-spec' (Jira text + resolve_spec_path) or 'feature-plan' (plan-path metadata / ticket description) (built-in: work 'jira-spec', personal 'feature-plan')"
+                    },
+                    "basePin": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "recorded-sha"
+                        },
+                        {
+                          "type": "string",
+                          "const": "recorded-sha-integrity"
+                        }
+                      ],
+                      "description": "Shared diff-base pin for the review/deviation gates: 'recorded-sha' (recorded flowbasesha, no probe) or 'recorded-sha-integrity' (recorded sha + merge-base integrity probe) (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')"
+                    }
+                  },
+                  "description": "Validate-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "feedback": {
+                  "type": "object",
+                  "properties": {
+                    "prGate": {
+                      "type": "boolean",
+                      "description": "Feedback prompt composes the work PR-gate steps (sonarqube / triage / pr_quality; built-in: work true, personal false)"
+                    },
+                    "prDelivery": {
+                      "type": "boolean",
+                      "description": "Feedback prompt composes the personal PR-delivery steps (flow_land → push → gh-pr-create; built-in: work false, personal true)"
+                    }
+                  },
+                  "description": "Feedback-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
                 }
               },
               "description": "Per-phase feature flags by phase name; unknown phase keys are config errors",
@@ -130,6 +218,94 @@
                     }
                   },
                   "description": "Plan-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "implement": {
+                  "type": "object",
+                  "properties": {
+                    "branchRule": {
+                      "type": "boolean",
+                      "description": "Implement prompt composes the work jira_create_branch prose (built-in: work true, personal false)"
+                    }
+                  },
+                  "description": "Implement-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "validate": {
+                  "type": "object",
+                  "properties": {
+                    "evidenceComment": {
+                      "type": "boolean",
+                      "description": "Validate prompt composes the Jira evidence-comment step (built-in: work true, personal false)"
+                    },
+                    "ocrScout": {
+                      "type": "boolean",
+                      "description": "Flow reviews run the ocr scout + second-opinion delegate (built-in: work true, personal false)"
+                    },
+                    "landingRoute": {
+                      "type": "boolean",
+                      "description": "Validate prompt composes the landing-step prose (prompt composition only; built-in: work true, personal false)"
+                    },
+                    "flowEval": {
+                      "type": "boolean",
+                      "description": "Flow-eval gate flag (default off in both modes; consumer gate lands separately)"
+                    },
+                    "humanGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "cluster"
+                        },
+                        {
+                          "type": "string",
+                          "const": "human"
+                        }
+                      ],
+                      "description": "Which test ladder the validate prompt composes: 'cluster' (devctl-driven local-cluster ladder) or 'human' (human-as-test-env ladder) (built-in: work 'cluster', personal 'human')"
+                    },
+                    "deviationGate": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "jira-spec"
+                        },
+                        {
+                          "type": "string",
+                          "const": "feature-plan"
+                        }
+                      ],
+                      "description": "Spec source the deviation gate resolves: 'jira-spec' (Jira text + resolve_spec_path) or 'feature-plan' (plan-path metadata / ticket description) (built-in: work 'jira-spec', personal 'feature-plan')"
+                    },
+                    "basePin": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "recorded-sha"
+                        },
+                        {
+                          "type": "string",
+                          "const": "recorded-sha-integrity"
+                        }
+                      ],
+                      "description": "Shared diff-base pin for the review/deviation gates: 'recorded-sha' (recorded flowbasesha, no probe) or 'recorded-sha-integrity' (recorded sha + merge-base integrity probe) (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')"
+                    }
+                  },
+                  "description": "Validate-phase feature flags; unknown feature keys are config errors",
+                  "additionalProperties": false
+                },
+                "feedback": {
+                  "type": "object",
+                  "properties": {
+                    "prGate": {
+                      "type": "boolean",
+                      "description": "Feedback prompt composes the work PR-gate steps (sonarqube / triage / pr_quality; built-in: work true, personal false)"
+                    },
+                    "prDelivery": {
+                      "type": "boolean",
+                      "description": "Feedback prompt composes the personal PR-delivery steps (flow_land → push → gh-pr-create; built-in: work false, personal true)"
+                    }
+                  },
+                  "description": "Feedback-phase feature flags; unknown feature keys are config errors",
                   "additionalProperties": false
                 }
               },

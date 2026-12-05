@@ -6,11 +6,22 @@
 // conventional branch for personal — feat/<REF>-<slug> during an active flow,
 // bare feat/<slug> outside one, see BRANCH_RULES / PMR-902B), per-task
 // test+commit cycle, retry budget, escalation.
+// AIDEV-NOTE: PMR-DNSP — the BRANCH_RULES composition is driven by the
+// implement feature set's branchRule flag (the journaled implement slice via
+// the per-phase featuresOf seam): true composes the work jira_create_branch
+// tool prose, false the personal conventional <type>/<REF>-<slug> branch plus
+// ref-after-scope commit subject — no mode literal selects the prose. The
+// prompt also carries the plan-phase pattern's one-line feature summary
+// (Features(implement): ...) after the header so the active set is visible.
+
+import type { ImplementFeatureSet } from '../mode-registry.ts'
 
 export interface ImplementPromptInput {
   mode: 'work' | 'personal'
   ref: string
   route: 'oneshot' | 'plan' | 'bug'
+  /** PMR-DNSP — the mode's implement feature set (journaled in a flow). */
+  features: ImplementFeatureSet
 }
 
 function commonRules(ref: string): string {
@@ -43,19 +54,41 @@ Hard rules for every task in this phase:
 // prompts/git.md's Jira rule). The plan route's `Subtask: <subtask-ref>`
 // trailer mandate stays byte-identical: this rule sits beside it, and the
 // review gates still derive per-subtask diff ranges from those trailers.
-const BRANCH_RULES = `
-Branch derivation:
-- Work mode: create the branch via the jira_create_branch tool for the ticket ref.
-- Personal mode: create a conventional branch from the ticket slug via the
+// PMR-DNSP — the mode-specific derivation lines compose per the branchRule
+// flag: true = the work jira_create_branch line, false = the personal
+// conventional-branch + ref-after-scope-commit lines. The Subtask trailer
+// line stays in BOTH compositions, byte-identical.
+function branchRules(features: ImplementFeatureSet): string {
+  let derivation: string
+  if (features.branchRule) {
+    derivation = `- Work mode: create the branch via the jira_create_branch tool for the ticket ref.`
+  } else {
+    derivation = `- Personal mode: create a conventional branch from the ticket slug via the
   worktree tool — during an active flow the ref is injected automatically
   (feat/<REF>-<slug>, e.g. feat/PMR-AB12-add-save-button); outside a flow,
   bare feat/<slug>.
 Commit subjects (personal mode): embed the flow ref after the scope —
-type(scope): [REF] subject (e.g. feat(pi-flow): [PMR-AB12] add retry budget).
+type(scope): [REF] subject (e.g. feat(pi-flow): [PMR-AB12] add retry budget).`
+  }
+  return `
+Branch derivation:
+${derivation}
 The Subtask: <subtask-ref> trailer rule is unchanged and still required.`
+}
+
+function implementFeatureSummary(features: ImplementFeatureSet): string {
+  let branchRule: string
+  if (features.branchRule) {
+    branchRule = 'on'
+  } else {
+    branchRule = 'off'
+  }
+  return `Features(implement): branchRule=${branchRule}`
+}
 
 export function buildImplementPrompt(input: ImplementPromptInput): string {
-  const header = `Implement phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}. Route: ${input.route}.`
+  const header = `Implement phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}. Route: ${input.route}.
+${implementFeatureSummary(input.features)}`
 
   // AIDEV-NOTE: PMR-JVJN — the plan route used to forbid starting a
   // dep-blocked subtask while feature-plan-aven's contract dep-linked every
@@ -67,7 +100,7 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
     return `${header}
 Invoke the user's implement-plan-aven skill (engineering:implement-plan-aven)
 for ${input.ref} and follow its workflow exactly.
-${BRANCH_RULES}${commonRules(input.ref)}
+${branchRules(input.features)}${commonRules(input.ref)}
 - Walk the epic's subtasks IN ORDER (aven epic list) — subtasks carry no
   dependencies (PMR-JVJN); execution order is the N./N.M title prefix
   sort, and only phases chain via aven deps.
@@ -86,7 +119,7 @@ Reproduce-first bug flow for ${input.ref}:
 1. Read the research artifact's evidence and REPRODUCE the bug first — write a failing test that demonstrates it.
 2. Fix the bug; the test must turn green and prove the fix.
 3. Run the full test suite, then commit.
-${BRANCH_RULES}${commonRules(input.ref)}`
+${branchRules(input.features)}${commonRules(input.ref)}`
   }
 
   return `${header}
@@ -94,5 +127,5 @@ Oneshot flow for ${input.ref}:
 1. Implement the change in a single implement -> test -> commit cycle.
 2. Run the test suite; it must be green before the commit lands.
 3. Once tests are green AND the commit landed, apply the PHASE COMPLETION LABEL rule above (flow_phase_complete with phase="implement").
-${BRANCH_RULES}${commonRules(input.ref)}`
+${branchRules(input.features)}${commonRules(input.ref)}`
 }

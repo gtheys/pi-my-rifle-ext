@@ -22,7 +22,6 @@ import type { SubagentResult } from '@gtheys/pi-interactive-subagents'
 import { Type } from 'typebox'
 import { loadConfig } from '../config.ts'
 import { healFlowBinding } from '../flow/binding-heal.ts'
-import { MODE_PROFILE } from '../mode-profile.ts'
 import { resolveModeRegistry } from '../mode-registry.ts'
 import {
   buildDeviationReviewPrompt,
@@ -63,6 +62,7 @@ import {
 } from '../validate/gate-target.ts'
 import { type ModeKey, modeForToplevel } from '../work-mode.ts'
 import type { ReviewDeps } from './code-review-parse.ts'
+import { resolveGateValidateFeatures } from './gate-features.ts'
 import { toolResult } from './result.ts'
 import { productionReviewDeps } from './review-deps.ts'
 
@@ -126,7 +126,8 @@ export async function resolveDeviationCwd(
 // messages. Missing base, unresolvable base or empty range is an error —
 // the gate never runs on an empty diff.
 // AIDEV-NOTE: PMR-5NZB — the baseRef handed to the shared resolver is
-// mode-keyed data (MODE_PROFILE[mode].baseResolution), so BOTH gates resolve
+// gate-keyed data (PMR-DNSP: the validate feature set's basePin row, read
+// via resolveGateValidateFeatures), so BOTH gates resolve
 // personal mode through the ONE shared stable-range resolver
 // (shared/stable-range.ts) and can never disagree (PMR-R4AP). PMR-K74M: the
 // mode itself is DERIVED inside execute (deriveGateMode) — a wrong
@@ -189,7 +190,13 @@ export async function resolveDeviationRange(
   mode: ModeKey,
 ): Promise<ResolvedRangeResult> {
   let range: FlowRange
-  if (MODE_PROFILE[mode].baseResolution === 'recorded-sha-integrity') {
+  // AIDEV-NOTE: PMR-DNSP — the base policy is the validate feature set's
+  // basePin data row (mirrored verbatim from the retired MODE_PROFILE
+  // .baseResolution row): journaled during an active flow (a mid-flow config
+  // edit can never flip an in-flight gate's base), the live registry value
+  // for standalone use. The stable-range resolver stays single and shared.
+  const gateFeatures = await resolveGateValidateFeatures(mode, cwd)
+  if (gateFeatures.basePin === 'recorded-sha-integrity') {
     // AIDEV-NOTE: PMR-5NZB — personal resolves through the ONE shared
     // stable-range resolver; its typed refusal becomes the gate's
     // fail-closed {ok:false} with the recovery text intact.

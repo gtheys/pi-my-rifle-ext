@@ -25,13 +25,19 @@ import {
 } from '../flow/resume.ts'
 import {
   BUILTIN_MODES,
+  type ModeDefinition,
   type PlanFeatureSet,
+  type RunPhaseFeatures,
   resolveModeRegistry,
 } from '../mode-registry.ts'
 import {
   type FlowRunEvent,
+  featuresSnapshotForJournal,
   readRunEvents,
   readRunFeatures,
+  readRunFeedbackFeatures,
+  readRunImplementFeatures,
+  readRunValidateFeatures,
   recordRunEvent,
   runStatePath,
 } from '../run-state.ts'
@@ -70,7 +76,7 @@ const EDITED_FEATURES: PlanFeatureSet = {
 async function journalRunStart(
   ref: string,
   mode: 'work' | 'personal',
-  features: { plan: PlanFeatureSet } | undefined,
+  features: RunPhaseFeatures | undefined,
   at = '2026-12-03T07:00:00.000Z',
 ): Promise<void> {
   const event: FlowRunEvent = {
@@ -168,16 +174,25 @@ test('freeze: a custom feature set lands in the journal and survives restart/res
     // Restart: the seed picks the journaled snapshot from the journal tail…
     const events = await readRunEvents(AGENT_DIR, 'PMR-FR04')
     const seed: FlowResumeSeed = resumeSeedFromEvents(events, () => true)
-    assert.deepEqual(seed.features, CUSTOM_FEATURES)
+    assert.deepEqual(seed.features, { plan: CUSTOM_FEATURES })
     // …and the restart's run-start write seeds the JOURNALED set over a
-    // freshly resolved (edited-config) set — journaled wins, like mode.
-    assert.deepEqual(mergeSeedFeatures(EDITED_FEATURES, seed), CUSTOM_FEATURES)
+    // freshly resolved (edited-config) set — journaled wins, like mode
+    // (PMR-DNSP: per phase; the other phases carry the fresh resolution).
+    const freshAll: ModeDefinition['features'] = {
+      plan: EDITED_FEATURES,
+      implement: { ...BUILTIN_MODES.work.features.implement },
+      validate: { ...BUILTIN_MODES.work.features.validate },
+      feedback: { ...BUILTIN_MODES.work.features.feedback },
+    }
+    const merged = mergeSeedFeatures(freshAll, seed)
+    assert.deepEqual(merged.plan, CUSTOM_FEATURES)
+    assert.deepEqual(merged.implement, BUILTIN_MODES.work.features.implement)
     // Epoch 2 journaled: record the restart's run-start carrying the same
     // set; the reader still answers with it (survives the restart end to end).
     await journalRunStart(
       'PMR-FR04',
       'work',
-      { plan: mergeSeedFeatures(EDITED_FEATURES, seed) },
+      { plan: merged.plan },
       '2026-12-03T08:00:00.000Z',
     )
     assert.deepEqual(await readRunFeatures('PMR-FR04'), CUSTOM_FEATURES)
@@ -185,18 +200,18 @@ test('freeze: a custom feature set lands in the journal and survives restart/res
 })
 
 test('mergeSeedFeatures: no journaled features → the fresh resolution passes through', () => {
+  const freshAll: ModeDefinition['features'] = {
+    plan: EDITED_FEATURES,
+    implement: { ...BUILTIN_MODES.work.features.implement },
+    validate: { ...BUILTIN_MODES.work.features.validate },
+    feedback: { ...BUILTIN_MODES.work.features.feedback },
+  }
   const emptySeed: FlowResumeSeed = {}
-  assert.deepEqual(
-    mergeSeedFeatures(EDITED_FEATURES, emptySeed),
-    EDITED_FEATURES,
-  )
+  assert.deepEqual(mergeSeedFeatures(freshAll, emptySeed), freshAll)
   const seedNoFeatures: FlowResumeSeed = {
     input: { mode: 'work', gitRoot: '/r', workRoots: [] },
   }
-  assert.deepEqual(
-    mergeSeedFeatures(EDITED_FEATURES, seedNoFeatures),
-    EDITED_FEATURES,
-  )
+  assert.deepEqual(mergeSeedFeatures(freshAll, seedNoFeatures), freshAll)
 })
 
 test('resumeSeedFromEvents: an invalid journaled snapshot is not carried (fresh resolution applies)', () => {
@@ -217,4 +232,166 @@ test('resumeSeedFromEvents: an invalid journaled snapshot is not carried (fresh 
     () => true,
   )
   assert.equal(seed.features, undefined)
+})
+
+// --- PMR-DNSP: the per-phase freeze pins mirror the plan-phase pins above
+// --- for the implement, validate and feedback slices.
+
+const CUSTOM_IMPLEMENT = { branchRule: true } // personal built-in: false
+const CUSTOM_VALIDATE = {
+  evidenceComment: true, // personal built-in: false
+  ocrScout: true,
+  landingRoute: true,
+  flowEval: true,
+  humanGate: 'cluster' as const,
+  deviationGate: 'jira-spec' as const,
+  basePin: 'recorded-sha' as const,
+}
+const CUSTOM_FEEDBACK = { prGate: true, prDelivery: true } // personal: prDelivery
+
+async function journalRunStartPhaseFeatures(
+  ref: string,
+  features: RunPhaseFeatures,
+): Promise<void> {
+  await recordRunEvent(AGENT_DIR, {
+    kind: 'run-start',
+    at: '2026-12-03T07:00:00.000Z',
+    ref,
+    mode: 'personal',
+    features,
+  })
+}
+
+test('freeze per phase: a mid-flow config edit flips no journaled phase slice (PMR-DNSP)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStartPhaseFeatures('PMR-DNS01', {
+      implement: CUSTOM_IMPLEMENT,
+      validate: CUSTOM_VALIDATE,
+      feedback: CUSTOM_FEEDBACK,
+    })
+    assert.deepEqual(
+      await readRunImplementFeatures('PMR-DNS01'),
+      CUSTOM_IMPLEMENT,
+    )
+    assert.deepEqual(
+      await readRunValidateFeatures('PMR-DNS01'),
+      CUSTOM_VALIDATE,
+    )
+    assert.deepEqual(
+      await readRunFeedbackFeatures('PMR-DNS01'),
+      CUSTOM_FEEDBACK,
+    )
+  })
+})
+
+test('freeze per phase: an old-shape (plan-only or absent) journal yields per-phase built-in defaults (PMR-DNSP)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await recordRunEvent(AGENT_DIR, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-DNS02',
+      mode: 'personal',
+    })
+    assert.deepEqual(await readRunImplementFeatures('PMR-DNS02'), {
+      branchRule: false,
+    })
+    assert.deepEqual(await readRunValidateFeatures('PMR-DNS02'), {
+      evidenceComment: false,
+      ocrScout: false,
+      landingRoute: false,
+      flowEval: false,
+      humanGate: 'human',
+      deviationGate: 'feature-plan',
+      basePin: 'recorded-sha-integrity',
+    })
+    assert.deepEqual(await readRunFeedbackFeatures('PMR-DNS02'), {
+      prGate: false,
+      prDelivery: true,
+    })
+    // a plan-only record leaves the other phases at their built-in defaults
+    await journalRunStartPhaseFeatures('PMR-DNS03', {
+      plan: { ...BUILTIN_MODES.personal.features.plan },
+    })
+    assert.deepEqual(
+      await readRunFeatures('PMR-DNS03'),
+      BUILTIN_MODES.personal.features.plan,
+    )
+    assert.deepEqual(
+      await readRunValidateFeatures('PMR-DNS03'),
+      BUILTIN_MODES.personal.features.validate,
+    )
+  })
+})
+
+test('freeze per phase: omit-when-default journals exactly the differing phases (PMR-DNSP)', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-flow-freeze-dns-'))
+  try {
+    const statePath = runStatePath(dir, 'PMR-DNS04')
+    assert.ok(statePath !== null)
+    const journalPath = `${statePath.slice(0, -'.json'.length)}.journal.jsonl`
+    await recordRunEvent(dir, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-DNS04',
+      mode: 'personal',
+      trackRef: 'DP-1',
+    })
+    const defaultLine = readFileSync(journalPath, 'utf8').trim()
+    assert.deepEqual(JSON.parse(defaultLine), {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-DNS04',
+      mode: 'personal',
+      trackRef: 'DP-1',
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('featuresSnapshotForJournal: a validate-only custom set journals ONLY the validate member (PMR-DNSP)', () => {
+  const customValidate = {
+    ...BUILTIN_MODES.personal.features.validate,
+    flowEval: true,
+  }
+  const snapshot = featuresSnapshotForJournal('personal', {
+    plan: { ...BUILTIN_MODES.personal.features.plan },
+    implement: { ...BUILTIN_MODES.personal.features.implement },
+    validate: customValidate,
+    feedback: { ...BUILTIN_MODES.personal.features.feedback },
+  })
+  assert.deepEqual(snapshot, { validate: customValidate })
+})
+
+test('resumeSeedFromEvents: valid per-phase members carry, invalid members do not (PMR-DNSP)', () => {
+  const events: FlowRunEvent[] = [
+    {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-DNS05',
+      mode: 'personal',
+      features: {
+        implement: CUSTOM_IMPLEMENT,
+        validate: { ...CUSTOM_VALIDATE, humanGate: 'bogus' as 'cluster' },
+        feedback: CUSTOM_FEEDBACK,
+      },
+    },
+  ]
+  const seed = resumeSeedFromEvents(events, () => true)
+  assert.deepEqual(seed.features?.implement, CUSTOM_IMPLEMENT)
+  assert.equal(seed.features?.validate, undefined)
+  assert.deepEqual(seed.features?.feedback, CUSTOM_FEEDBACK)
+  // mergeSeedFeatures: carried members win, unset members take the fresh set
+  const merged = mergeSeedFeatures(
+    {
+      plan: { ...BUILTIN_MODES.personal.features.plan },
+      implement: { branchRule: false },
+      validate: { ...BUILTIN_MODES.personal.features.validate },
+      feedback: { prGate: false, prDelivery: false },
+    },
+    seed,
+  )
+  assert.deepEqual(merged.implement, CUSTOM_IMPLEMENT)
+  assert.deepEqual(merged.validate, BUILTIN_MODES.personal.features.validate)
+  assert.deepEqual(merged.feedback, CUSTOM_FEEDBACK)
 })

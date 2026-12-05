@@ -9,7 +9,13 @@
 // Imports are session-side by design (the daemon never reaches this module):
 // implement/retry.ts and the prompt builders are session-side machinery.
 import { MAX_ATTEMPTS } from '../implement/retry.ts'
-import { type LoopRunStatus, readRunFeatures } from '../run-state.ts'
+import {
+  type LoopRunStatus,
+  readRunFeatures,
+  readRunFeedbackFeatures,
+  readRunImplementFeatures,
+  readRunValidateFeatures,
+} from '../run-state.ts'
 import { clearFlowEnv, type FlowEnv, stampFlowPhase } from './attribution.ts'
 import {
   checkCloseout,
@@ -438,10 +444,24 @@ export class FlowSettleEngine {
     // composition is pinned to the frozen set like the gates. Null read
     // (no journal — impossible for a live loop, fail-safe) keeps the
     // injected input value, which is the same set for the current epoch.
+    // AIDEV-NOTE: PMR-DNSP — the override widens to EVERY phase: each
+    // phase's prompt composes from the journaled per-phase slice (its own
+    // reader), so a mid-flow config edit can flip no phase's composition.
+    // The separate plan-state=review await-approval pause above (PMR-DMHH)
+    // is unrelated and untouched.
     let features = this.runState.promptInput.features
     if (phase === 'plan') {
       const journaled = await readRunFeatures(this.runState.ref)
-      if (journaled !== null) features = journaled
+      if (journaled !== null) features = { ...features, plan: journaled }
+    } else if (phase === 'implement') {
+      const journaled = await readRunImplementFeatures(this.runState.ref)
+      if (journaled !== null) features = { ...features, implement: journaled }
+    } else if (phase === 'validate') {
+      const journaled = await readRunValidateFeatures(this.runState.ref)
+      if (journaled !== null) features = { ...features, validate: journaled }
+    } else if (phase === 'feedback') {
+      const journaled = await readRunFeedbackFeatures(this.runState.ref)
+      if (journaled !== null) features = { ...features, feedback: journaled }
     }
     const result = await buildPhasePrompt(phase, {
       ...this.runState.promptInput,

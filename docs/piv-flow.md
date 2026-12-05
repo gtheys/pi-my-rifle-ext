@@ -452,7 +452,8 @@ identically whether the backend exists or not.
 ## See also
 
 - [piv-flow-modes.md](piv-flow-modes.md) — **visual mode split**: mode
-  detection, the mode registry + `MODE_PROFILE` tables, config/env
+  detection, the mode registry + per-phase feature-flag tables (`MODE_PROFILE`
+  keeps only the `phases` row), config/env
   precedence, per-phase sequence diagrams for both modes, and the "you vs
   the machine" tables.
 - [piv-flow-personal.md](piv-flow-personal.md) — personal-mode deep dive:
