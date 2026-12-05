@@ -169,6 +169,7 @@
     "tools/flow-submit.ts",
     "tools/land.ts",
     "tools/phase-complete.ts",
+    "tools/plan-eval.ts",
     "tools/result.ts",
     "tools/review-deps.ts",
     "tools/run-attempt.ts",
