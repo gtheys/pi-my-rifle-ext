@@ -798,6 +798,25 @@ on their waiting-on-me board; never invent an answer.
 
 `
   }
+  // AIDEV-NOTE: PMR-CPZK 6.2 — step 5 is the one cluster-ladder site that
+  // still assumed a human mid-run: an autonomous run composes this very
+  // body (the run-start humanGate guard keeps the 'human' ladder off it),
+  // so the collect-from-the-human ask_user_question clause folds to the
+  // self-run shape there — the run records each check's result itself,
+  // mirroring the yolo variant's "run the tests YOURSELF" step and the
+  // header's "no human pass/fail question" promise. The non-autonomous
+  // wording stays byte-identical (baseline golden pins).
+  let manualTestsStep: string
+  if (autonomous) {
+    manualTestsStep = `5. Manual tests: read the plan's validation notes for the manual checks.
+   Run each check yourself and record its result (pass/fail + evidence) —
+   there is no human test gate in an autonomous run; never ask the human.
+   A single fail fails the gate.`
+  } else {
+    manualTestsStep = `5. Manual tests: read the plan's validation notes for the manual checks.
+   Collect each check's result from the human via ask_user_question
+   (pass/fail + evidence). A single fail fails the gate.`
+  }
   return `${autoHeader}
 ${contractBlock}Run the work-mode validation gate. Execute these steps IN ORDER and do not skip
 or reorder any of them. Every step must succeed before the next one starts.
@@ -811,9 +830,7 @@ or reorder any of them. Every step must succeed before the next one starts.
 3. SQS queues: run \`${scripts}/add-sqs-queues.sh\` — must exit 0.
 4. Deploy: use the user's devctl skill to deploy the affected services
    (from the plan's validation notes) to the local cluster.
-5. Manual tests: read the plan's validation notes for the manual checks.
-   Collect each check's result from the human via ask_user_question
-   (pass/fail + evidence). A single fail fails the gate.
+${manualTestsStep}
 ${buildEvidenceCommentStep(input.ref, features.evidenceComment)}
 
 ${evalBlock}${buildCompletionRule(features.evidenceComment)}

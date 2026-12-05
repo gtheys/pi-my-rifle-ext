@@ -20,7 +20,11 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   `/flow answer <ref> approve` receipt exists (fail-closed like
   `spec_approve`); the receipt is freshness-checked (PMR-N0D5): the answer
   must be bound to the current plan revision and the oneshot/yolo
-  exemptions are journal-first/epoch-currency (see the matrix doc); the
+  exemptions are journal-first/epoch-currency (see the matrix doc); a
+  current autonomous run completes plan receipt-free as well via the
+  FOURTH exemption leg (PMR-CPZK): the same `self-approved-at:` audit-note
+  pin on the ticket (`tools/phase-complete.ts` — the autonomy read happens
+  first, so non-autonomous refs keep byte-identical gate behavior). The
   already-complete fast path stays receipt-free and
   implement/validate remain label-order-only. The **feedback** phase is
   close-out gated (PMR-VE27, `flow/lifecycle-policy.ts`): the `done` write
@@ -37,6 +41,18 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
 - `flow_run_attempt` — records each test attempt against the retry budget.
 - `deviation_review` / `code_review` / `flow_eval` — validate-phase gates (see step 3; `flow_eval` is the feature-gated graded eval gate, default off).
 - `spec_publish` — publishes an approved plan after `spec_approve`.
+- `flow_decision_pause` — the autonomous-run escape hatch (PMR-CPZK,
+  `tools/decision-pause.ts`): parks a CURRENT autonomous work run on a
+  genuinely undecidable business decision. It writes the `autonomy-pause:`
+  note (question, context, recovery) on the ticket — the note IS the human
+  surface, so a failed note write fails the whole pause — journals
+  `state-change{waiting_human, autonomous_decision_pending}`, and the agent
+  ends its turn; the loop's settle branch (placed before the plan
+  spec-approval gate, so any phase can pause; `flow/loop-settle.ts`)
+  converts the wait into the paused snapshot on the Waiting-on-me board.
+  Recovery: resolve the decision on the ticket, rerun `/flow <ref>` (the
+  fresh run-start re-seeds the autonomy bit). Non-autonomous refs are
+  refused toward `ask_user_question`.
 - `spec_approve` — the only path from plan-state `review` → `approved`,
   receipt-gated: the HUMAN runs `/flow answer <ref> approve` first (human-only
   slash command; writes the durable approval receipt), then the agent's
@@ -44,7 +60,13 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
   machinery is freshness-bound (PMR-N0D5): dedup adopts only receipts minted
   after the latest run-start for the ref, and the approve answer is bound to
   the plan revision (a plan edit after the answer refuses with a re-answer
-  recovery). A `/flow` run
+  recovery). A current autonomous run (PMR-CPZK) approves receipt-free
+  instead when an aven audit note on the ticket pins the live plan revision
+  — `self-approved-at: <sha256 of the current plan file>`, re-written after
+  any plan edit (`tools/spec-approve.ts`); a missing, stale, or unreadable
+  pin refuses with the self-approval recovery and `/flow answer <ref>
+  approve` stays the human override. The autonomous path never mints a
+  spec-answer receipt. A `/flow` run
   pauses gracefully while a spec awaits approval instead of halting, and
   recording the answer auto-resumes the paused run in the same owner session
   (PMR-DMHH): approve re-arms the loop, reject wakes with the refusal signal
@@ -54,8 +76,19 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
 1. **Plan** — work: `feature-plan-aven` skill (epic/dep tree, plan-state
    approval gate — answer-first: the human runs `/flow answer <ref> approve`,
    which auto-resumes the paused run in the same session, then the
-   receipt-gated `spec_approve` goes through); personal: now also delegates to the `feature-plan-aven`
-   skill (the old split-gate module was removed); a personal oneshot skips the
+   receipt-gated `spec_approve` goes through). On an AUTONOMOUS work run
+   (PMR-CPZK, `--autonomous` or always-on `modes.work.autonomous`) the plan
+   gates answer themselves: the skill's autonomy branches run (self-answered
+   interview from the ticket's contract note, non-interactive planner,
+   recorded tree review, self-approval resume ladder), every self-made
+   decision is appended to a decisions log beside the plan artifact
+   (`decisionsLogPath`, `plan-tools/decisions.ts`, plus one linking aven
+   note), the run writes the `self-approved-at:` audit note and completes
+   `spec_approve` + `flow_phase_complete(plan)` receipt-free in the same
+   turn, and a genuinely undecidable business question parks the run via
+   `flow_decision_pause` (see the tool list above). Personal: now also
+   delegates to the `feature-plan-aven` skill (the old split-gate module
+   was removed); a personal oneshot skips the
    spec-approval gate AND the receipt requirement — the plan-gate exemption
    fires from the run-start `oneshot` snapshot, or mid-run when the plan loop's
    route gate journaled an epoch-current `ok=true` `plan.route-confirmed`
@@ -75,7 +108,16 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
    `active`.
 3. **Validate** — work: ordered cluster gate (minikube → connectivity →
    queues → deploy → manual tests → Jira evidence comment); personal: the
-   human runs the test. Both modes then run the **review-tool gate**:
+   human runs the test. On an AUTONOMOUS work run (PMR-CPZK) the ladder
+   answers itself: the autonomy sections compose over the cluster body
+   only (the run-start guard refuses a `humanGate: "human"` autonomous
+   run), the manual-test checks are run and recorded by the run itself
+   (never collected from a human via `ask_user_question`), the deviation
+   route is the never-ask D5 (deviations ALWAYS route back to implement —
+   `validate/prompt.ts`, mirrored by the `deviation_review` tool's
+   autonomy-aware `> 0` summary in `tools/deviation.ts`), and the same
+   `flow_decision_pause` park is available for a genuinely undecidable
+   business question. Both modes then run the **review-tool gate**:
    `/review` → `blockers_count` artifact; 0 → `deviation_review` (spec vs
    diff; routes on `deviations_count`) → `review-passed`; >0 → back to
    implement. Since PMR-V31Z the personal phase ENDS at the gates —
@@ -111,7 +153,8 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
 
 Brainstorming is standalone, not a flow phase: `/brainstorm <topic>` runs the
 question loop + scouts → artifact in `notes/brainstorm/` → ticket-creation
-gate (explicit human confirm; work: Jira via acli, personal: aven). The
+gate (explicit human confirm — brainstorm stays interactive even on
+autonomous work runs; work: Jira via acli, personal: aven). The
 artifact path is stored on the ticket as `research-path` metadata; the
 validate phase reads findings through it, tolerating absence.
 
