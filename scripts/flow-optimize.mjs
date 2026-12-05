@@ -19,7 +19,17 @@
 //                                   delete the scratch clones, mark the replay
 //                                   tickets canceled — tickets and journals
 //                                   stay on disk as evidence
-//   report                          stub — subtask 3.3 owns the generator
+//   report [<ref>]                  read replays.json + every replay's run
+//                                   journal, compute the research metrics per
+//                                   case x arm (first-pass validate, blocker
+//                                   route-backs, escalations/halts, eval
+//                                   score/attempts/outcome, phase wall times,
+//                                   PR landed) plus the original-run context
+//                                   column, sanity-check arm attribution
+//                                   against run-start.variant, write
+//                                   report.md into the artifact dir and print
+//                                   it to stdout; with <ref>: single-ref
+//                                   table to stdout only (no file written)
 //
 // House pattern of scripts/pi-lock.mjs / scripts/check-mermaid.mjs: node
 // builtins only, ESM, accumulate violations and exit 1 naming the offending
@@ -702,9 +712,9 @@ function superviseReplay(ledger, entry, { arm, timeoutMin }) {
 			}, KILL_GRACE_MS);
 			return;
 		}
-		setTimeout(poll, POLL_MS * 1000);
+		setTimeout(poll, POLL_SECONDS * 1000);
 	};
-	setTimeout(poll, POLL_MS * 1000);
+	setTimeout(poll, POLL_SECONDS * 1000);
 }
 
 // ---------------------------------------------------------------------------
@@ -761,6 +771,643 @@ function cmdCleanup({ caseId, all, dryRun }) {
 }
 
 // ---------------------------------------------------------------------------
+// report — journal metrics + A/B verdict (PMR-CQ35 3.3)
+// ---------------------------------------------------------------------------
+
+const REPORT_PHASES = ['plan', 'implement', 'validate', 'feedback'];
+
+// AIDEV-NOTE: vendored fallback JSONL reader — a deliberate copy of
+// readRunEvents semantics (packages/pi-flow/run-state.ts, PMR-EA8X): journal
+// at <agentDir>/pi-flow/runs/<REF>.journal.jsonl, one JSON event per line,
+// blank lines skipped, torn tail lines skipped, ref charset restricted like
+// runFileName. Only reached when importing the TS module fails (see
+// loadJournalReader) — the spec forbids hand-waving metrics without
+// journals, so the fallback keeps the exact same event stream as the real
+// reader; without a journal file the report renders n/a, never a zero.
+function vendoredReadEvents(ref) {
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(ref)) return null;
+	let raw;
+	try {
+		raw = readFileSync(join(agentDir(), 'pi-flow', 'runs', `${ref}.journal.jsonl`), 'utf8');
+	} catch {
+		return null;
+	}
+	const events = [];
+	for (const line of raw.split('\n')) {
+		const trimmed = line.trim();
+		if (trimmed.length === 0) continue;
+		try {
+			events.push(JSON.parse(trimmed));
+		} catch {
+			// torn tail line — skip (readRunEvents semantics)
+		}
+	}
+	return events;
+}
+
+// AIDEV-NOTE: import-first per the 3.3 spec — bun executes the TS module and
+// readRunEvents stays the single journal-derivation path (zero package
+// diffs; verified working under bun). The vendored parser above only takes
+// over when the import itself fails (e.g. root-level resolution of
+// @earendil-works/pi-coding-agent under plain node); that downgrade is a
+// stderr warning, not a violation, and the active reader is named in every
+// report header so the provenance of the numbers is never ambiguous.
+async function loadJournalReader(step) {
+	try {
+		const mod = await import('../packages/pi-flow/run-state.ts');
+		if (typeof mod?.readRunEvents === 'function') {
+			return {
+				source: 'packages/pi-flow/run-state.ts readRunEvents',
+				read: (ref) => mod.readRunEvents(agentDir(), ref),
+			};
+		}
+		console.error(`flow-optimize: ${step}: run-state.ts imported without readRunEvents — using the vendored JSONL reader`);
+	} catch (err) {
+		console.error(`flow-optimize: ${step}: importing run-state.ts failed (${err?.message ?? err}) — using the vendored JSONL reader`);
+	}
+	return {
+		source: 'vendored JSONL reader (copy of readRunEvents semantics)',
+		read: (ref) => Promise.resolve(vendoredReadEvents(ref)),
+	};
+}
+
+// Epoch split: each `run-start` opens a new epoch (inclusive of the
+// run-start itself); events before the first run-start form a headless epoch
+// whose variant is n/a (excluded from arm attribution).
+function splitEpochs(events) {
+	const epochs = [];
+	let current = null;
+	for (const e of events) {
+		if (!e || typeof e !== 'object' || typeof e.kind !== 'string') continue;
+		if (e.kind === 'run-start') {
+			if (current) epochs.push(current);
+			current = { runStart: e, events: [e] };
+		} else if (current) {
+			current.events.push(e);
+		} else {
+			current = { runStart: null, events: [e] };
+		}
+	}
+	if (current) epochs.push(current);
+	return epochs;
+}
+
+// Arm attribution: `run-start.variant` present (non-empty string) → arm B,
+// absent → arm A. PMR-CQ35 1.1 omits the key when unset precisely so that
+// absence IS the arm-A marker (old journals and new arm-A runs alike).
+// Headless epoch (no run-start) → null.
+function epochArm(epoch) {
+	if (!epoch.runStart) return null;
+	const variant = epoch.runStart.variant;
+	return typeof variant === 'string' && variant !== '' ? 'B' : 'A';
+}
+
+// Positive-finite span between two journal timestamps, in seconds — mirror
+// of spanSeconds (packages/pi-flow/flow/state-metrics.ts:214): non-parseable,
+// zero or negative (out-of-order journal) must never fabricate a gauge.
+// AIDEV-NOTE: state-metrics exports no phase-window helper (scanStateWindows
+// is wait-time only), so the 3.3 spec has the window math mirrored here.
+function spanSeconds(fromAt, toAt) {
+	if (typeof fromAt !== 'string' || typeof toAt !== 'string') return undefined;
+	const seconds = (Date.parse(toAt) - Date.parse(fromAt)) / 1000;
+	if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+	return seconds;
+}
+
+// Metrics object of record for a journal that is missing or empty: every
+// cell n/a (rendered as such), never a fabricated zero.
+function nullMetrics(reason) {
+	const walls = {};
+	for (const p of REPORT_PHASES) walls[p] = null;
+	return {
+		walls,
+		routeBacks: null,
+		firstPassValidate: null,
+		firstPassDetail: [],
+		escalations: null,
+		haltCount: null,
+		haltReasons: [],
+		haltNotes: [],
+		evalOutcome: null,
+		evalScore: null,
+		evalThreshold: null,
+		evalAttempts: null,
+		prLanded: null,
+		prDetail: reason ?? 'no PR evidence in journal',
+	};
+}
+
+// AIDEV-NOTE: all per-epoch research metrics, journal-derived only. Every
+// missing signal degrades to null (rendered n/a downstream) — the 3.3 rule
+// is "never a crash, never a silent zero": a zero is emitted only where the
+// journal actively proves it (e.g. loop-state present with blockerRetries 0).
+// Shapes verified against the FlowRunEvent union in run-state.ts
+// (attempt-record outcome passed/retry/escalate; eval-record outcome
+// passed/below/escalate + score/threshold; loop-state loop.blockerRetries
+// monotonic per loop-settle.ts — max over the epoch IS the route-back count).
+function computeEpochMetrics(epoch) {
+	const events = epoch.events.filter((e) => e && typeof e === 'object');
+
+	// Phase wall times: phase-start opens, the next phase-complete for the
+	// same phase closes (last-start-wins, mirroring scanStepWindows pairing
+	// for the process-restart path); unclosed windows contribute nothing.
+	const walls = {};
+	for (const phase of REPORT_PHASES) {
+		let openAt = null;
+		let total = null;
+		for (const e of events) {
+			if (e.kind === 'phase-start' && e.phase === phase) {
+				openAt = typeof e.at === 'string' ? e.at : null;
+			} else if (e.kind === 'phase-complete' && e.phase === phase && openAt !== null) {
+				const span = spanSeconds(openAt, e.at);
+				if (span !== undefined) total = (total ?? 0) + span;
+				openAt = null;
+			}
+		}
+		walls[phase] = total;
+	}
+
+	// Blocker route-backs: loop-state blockerRetries deltas (monotonic, so
+	// the max is the count) + re-`phase-start{implement}` after the first
+	// validate start as the corroborating phase-signal. No loop-state AND no
+	// positive phase signal → n/a, not 0.
+	const loopStates = events.filter((e) => e.kind === 'loop-state' && e.loop && typeof e.loop === 'object');
+	let maxBlocker = null;
+	for (const e of loopStates) {
+		if (typeof e.loop.blockerRetries === 'number') maxBlocker = Math.max(maxBlocker ?? 0, e.loop.blockerRetries);
+	}
+	const firstValidateStart = events.find((e) => e.kind === 'phase-start' && e.phase === 'validate' && typeof e.at === 'string');
+	let reImplement = 0;
+	if (firstValidateStart) {
+		const t0 = Date.parse(firstValidateStart.at);
+		for (const e of events) {
+			if (e.kind !== 'phase-start' || e.phase !== 'implement') continue;
+			const at = Date.parse(e.at ?? '');
+			if (Number.isFinite(t0) && Number.isFinite(at) && at > t0) reImplement += 1;
+		}
+	}
+	let routeBacks = null;
+	if (maxBlocker !== null) routeBacks = Math.max(maxBlocker, reImplement);
+	else if (reImplement > 0) routeBacks = reImplement;
+
+	// First-pass validate: a validate phase-complete{review-passed} + zero
+	// route-backs + no failed attempt/eval record since validateStartedAt
+	// (last non-empty loop-state value; first validate phase-start as
+	// fallback; unknown → the window check degrades with an explicit note).
+	let validateStartedAt = null;
+	for (const e of loopStates) {
+		if (typeof e.loop.validateStartedAt === 'string' && e.loop.validateStartedAt !== '') validateStartedAt = e.loop.validateStartedAt;
+	}
+	if (!validateStartedAt && firstValidateStart) validateStartedAt = firstValidateStart.at;
+	const validatePassedComplete = events.some((e) => e.kind === 'phase-complete' && e.phase === 'validate' && e.label === 'review-passed');
+	const validateAnyComplete = events.some((e) => e.kind === 'phase-complete' && e.phase === 'validate');
+	const failedSince = [];
+	if (validateStartedAt) {
+		const t0 = Date.parse(validateStartedAt);
+		if (Number.isFinite(t0)) {
+			for (const e of events) {
+				const at = Date.parse(e.at ?? '');
+				if (!Number.isFinite(at) || at < t0) continue;
+				if (
+					(e.kind === 'attempt-record' && (e.outcome === 'retry' || e.outcome === 'escalate')) ||
+					(e.kind === 'eval-record' && (e.outcome === 'below' || e.outcome === 'escalate'))
+				) {
+					failedSince.push(e);
+				}
+			}
+		}
+	}
+	const firstPassDetail = [];
+	let firstPassValidate = null;
+	if (validatePassedComplete) {
+		firstPassValidate = 'yes';
+		if (routeBacks !== null && routeBacks > 0) {
+			firstPassValidate = 'no';
+			firstPassDetail.push(`${routeBacks} blocker route-back(s)`);
+		} else if (routeBacks === null) {
+			firstPassDetail.push('no loop-state — route-backs unknown');
+		}
+		if (failedSince.length > 0) {
+			firstPassValidate = 'no';
+			firstPassDetail.push(`${failedSince.length} failed attempt/eval record(s) since validateStartedAt`);
+		}
+		if (!validateStartedAt) firstPassDetail.push('validateStartedAt unknown — failed-record window not checked');
+	} else if (validateAnyComplete) {
+		firstPassValidate = 'no';
+		firstPassDetail.push('validate completed without review-passed');
+	}
+
+	// Escalations: escalate outcomes across the two durable ledgers. Both
+	// absent → n/a (a journal that never recorded attempts/evals cannot
+	// prove zero escalations).
+	const attemptRecords = events.filter((e) => e.kind === 'attempt-record');
+	const evalRecords = events.filter((e) => e.kind === 'eval-record');
+	const escalations =
+		attemptRecords.length === 0 && evalRecords.length === 0
+			? null
+			: attemptRecords.filter((e) => e.outcome === 'escalate').length +
+				evalRecords.filter((e) => e.outcome === 'escalate').length;
+
+	// Halts: terminal v2 state-changes with their closed reasons, plus any
+	// note events naming a halt/escalation (the human-readable counterpart).
+	const stateChanges = events.filter((e) => e.kind === 'state-change');
+	const haltEvents = stateChanges.filter((e) => e.state === 'halted');
+	const haltCount = stateChanges.length === 0 ? null : haltEvents.length;
+	const haltReasons = [
+		...new Set(haltEvents.map((e) => (typeof e.reason === 'string' && e.reason !== '' ? e.reason : '(no reason)'))),
+	];
+	const haltNotes = [
+		...new Set(
+			events
+				.filter((e) => e.kind === 'note' && typeof e.text === 'string' && /halt|escalat/i.test(e.text))
+				.map((e) => e.text.slice(0, 120)),
+		),
+	].slice(0, 3);
+
+	// Eval: latest eval-record in the epoch.
+	const lastEval = evalRecords[evalRecords.length - 1] ?? null;
+	const evalOutcome = lastEval && typeof lastEval.outcome === 'string' ? lastEval.outcome : null;
+	const evalScore = lastEval && typeof lastEval.score === 'number' ? lastEval.score : null;
+	const evalThreshold = lastEval && typeof lastEval.threshold === 'number' ? lastEval.threshold : null;
+	const evalAttempts = lastEval && typeof lastEval.attempts === 'number' ? lastEval.attempts : null;
+
+	// PR landed: a flow_land command-receipt or an explicit prMerged:true is
+	// proof; anything else (PR open, nothing journaled) is n/a — never a
+	// silent "no".
+	const landReceipt = events.find((e) => e.kind === 'command-receipt' && e.command === 'flow_land');
+	const mergedOutput = [...events].reverse().find((e) => e.kind === 'step-output' && e.prMerged === true);
+	let prUrl = null;
+	for (const e of events) {
+		if (e.kind === 'step-output' && typeof e.prUrl === 'string') prUrl = e.prUrl;
+	}
+	let prLanded = null;
+	let prDetail = prUrl ?? 'no PR evidence in journal';
+	if (landReceipt || mergedOutput) {
+		prLanded = 'yes';
+		prDetail = landReceipt?.headSha
+			? `flow_land ${String(landReceipt.headSha).slice(0, 12)}`
+			: (mergedOutput?.prUrl ?? prUrl ?? 'prMerged journaled');
+	}
+
+	return {
+		walls,
+		routeBacks,
+		firstPassValidate,
+		firstPassDetail,
+		escalations,
+		haltCount,
+		haltReasons,
+		haltNotes,
+		evalOutcome,
+		evalScore,
+		evalThreshold,
+		evalAttempts,
+		prLanded,
+		prDetail,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// report — rendering
+// ---------------------------------------------------------------------------
+
+function fmtNum(v, digits = 1) {
+	return v === null || v === undefined || !Number.isFinite(v) ? 'n/a' : v.toFixed(digits);
+}
+
+function fmtSigned(v, digits = 1) {
+	if (v === null || v === undefined || !Number.isFinite(v)) return 'n/a';
+	return `${v >= 0 ? '+' : '-'}${Math.abs(v).toFixed(digits)}`;
+}
+
+function fmtDuration(seconds) {
+	if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return 'n/a';
+	if (seconds < 60) return `${seconds.toFixed(1)}s`;
+	const m = Math.floor(seconds / 60);
+	const s = Math.round(seconds % 60);
+	if (m < 60) return `${m}m ${String(s).padStart(2, '0')}s`;
+	return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+function fmtSignedDuration(seconds) {
+	if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return 'n/a';
+	return `${seconds >= 0 ? '+' : '-'}${fmtDuration(Math.abs(seconds))}`;
+}
+
+function metricCell(value, fmt) {
+	if (value === null || value === undefined) return 'n/a';
+	if (typeof value === 'number') return fmt ? fmt(value) : String(value);
+	return String(value);
+}
+
+// Row set shared by the per-case tables and (via VERDICT_METRICS) the
+// verdict aggregation.
+const METRIC_ROWS = [
+	{ label: 'First-pass validate', value: (m) => m.firstPassValidate, detail: (m) => m.firstPassDetail.join('; ') },
+	{ label: 'Blocker route-backs', value: (m) => m.routeBacks, fmt: (v) => fmtNum(v, 0) },
+	{ label: 'Escalations (attempt/eval)', value: (m) => m.escalations, fmt: (v) => fmtNum(v, 0) },
+	{ label: 'Halts', value: (m) => m.haltCount, fmt: (v) => fmtNum(v, 0), detail: (m) => [...m.haltReasons, ...m.haltNotes].join('; ') },
+	{ label: 'Eval outcome', value: (m) => m.evalOutcome },
+	{
+		label: 'Eval score / threshold',
+		value: (m) => (m.evalScore === null ? null : `${fmtNum(m.evalScore, 2)} / ${m.evalThreshold === null ? 'n/a' : fmtNum(m.evalThreshold, 2)}`),
+	},
+	{ label: 'Eval attempts', value: (m) => m.evalAttempts, fmt: (v) => fmtNum(v, 0) },
+	...REPORT_PHASES.map((p) => ({ label: `Wall ${p}`, value: (m) => m.walls[p], fmt: fmtDuration })),
+	{ label: 'PR landed', value: (m) => m.prLanded, detail: (m) => m.prDetail },
+];
+
+// Verdict extraction: per-arm numeric/aggregate view of the same metrics.
+// kind 'rate' renders as a yes-fraction; 'seconds' as durations; the rest as
+// means.
+const VERDICT_METRICS = [
+	{ label: 'First-pass validate', kind: 'rate', pick: (m) => (m.firstPassValidate === null ? null : m.firstPassValidate === 'yes' ? 1 : 0) },
+	{ label: 'Blocker route-backs', kind: 'count', pick: (m) => m.routeBacks },
+	{ label: 'Escalations', kind: 'count', pick: (m) => m.escalations },
+	{ label: 'Halts', kind: 'count', pick: (m) => m.haltCount },
+	{ label: 'Eval score', kind: 'score', pick: (m) => m.evalScore },
+	...REPORT_PHASES.map((p) => ({ label: `Wall ${p}`, kind: 'seconds', pick: (m) => m.walls[p] })),
+	{ label: 'PR landed', kind: 'rate', pick: (m) => (m.prLanded === null ? null : m.prLanded === 'yes' ? 1 : 0) },
+];
+
+function meanOf(values) {
+	const xs = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
+	if (xs.length === 0) return null;
+	return xs.reduce((a, b) => a + b, 0) / xs.length;
+}
+
+function rateCell(values) {
+	const n = values.filter((v) => v !== null).length;
+	if (n === 0) return 'n/a';
+	const yes = values.reduce((s, v) => s + (v ?? 0), 0);
+	return `${yes}/${n} yes`;
+}
+
+function verdictRow(vm, armValues) {
+	const a = armValues.A.map(vm.pick);
+	const b = armValues.B.map(vm.pick);
+	if (vm.kind === 'rate') {
+		const rate = (vals) => {
+			const n = vals.filter((v) => v !== null).length;
+			return n === 0 ? null : vals.reduce((s, v) => s + (v ?? 0), 0) / n;
+		};
+		const aRate = rate(a);
+		const bRate = rate(b);
+		return { label: vm.label, a: rateCell(a), b: rateCell(b), delta: aRate !== null && bRate !== null ? fmtSigned(bRate - aRate, 2) : 'n/a' };
+	}
+	const aMean = meanOf(a);
+	const bMean = meanOf(b);
+	const cell = (v) => (vm.kind === 'seconds' ? fmtDuration(v) : fmtNum(v, vm.kind === 'score' ? 2 : 1));
+	let delta = 'n/a';
+	if (aMean !== null && bMean !== null) {
+		delta = vm.kind === 'seconds' ? fmtSignedDuration(bMean - aMean) : fmtSigned(bMean - aMean, vm.kind === 'score' ? 2 : 1);
+	}
+	return { label: vm.label, a: cell(aMean), b: cell(bMean), delta };
+}
+
+// ---------------------------------------------------------------------------
+// report — command
+// ---------------------------------------------------------------------------
+
+async function cmdReport({ caseId: refArg, dryRun }) {
+	const step = 'report';
+	const runner = makeRunner(step, dryRun);
+	const reader = await loadJournalReader(step);
+
+	// ---- resolve targets: ledger replays, or one standalone ref
+	const cases = existsSync(CASE_SET_PATH) ? parseCaseSet(readFileSync(CASE_SET_PATH, 'utf8')) : [];
+	const entries = [];
+	let standalone = false;
+	if (refArg) {
+		standalone = true;
+		const kase = cases.length > 0 ? resolveCase(refArg, cases, step) : null;
+		let ref = kase?.ref ?? null;
+		if (!ref) {
+			const raw = String(refArg).trim().toUpperCase();
+			if (REF_RE.test(raw)) ref = raw;
+		}
+		if (!ref) {
+			if (cases.length === 0) violation(step, `cannot resolve "${refArg}" — case-set.md unreadable and the argument is not a PMR ref`);
+			// else: resolveCase already named the offender
+			exitOnViolations(step);
+			return;
+		}
+		entries.push({ case: ref, arm: null, ref, title: kase?.title });
+	} else if (!existsSync(REPLAYS_PATH)) {
+		violation(step, `no replay ledger at ${REPLAYS_PATH} — run setup-case first, or pass <ref> for a single-ref report`);
+		exitOnViolations(step);
+		return;
+	} else {
+		const ledger = loadReplays(step);
+		if (!ledger) {
+			exitOnViolations(step);
+			return;
+		}
+		for (const entry of ledger.replays) {
+			const okShape =
+				entry && typeof entry === 'object' && typeof entry.ref === 'string' && typeof entry.case === 'string' && (entry.arm === 'A' || entry.arm === 'B');
+			if (!okShape) {
+				violation(step, `malformed ledger entry (needs case/arm/ref): ${JSON.stringify(entry).slice(0, 120)}`);
+				continue;
+			}
+			entries.push({ ...entry, title: cases.find((c) => c.ref === entry.case)?.title });
+		}
+		if (entries.length === 0) violation(step, `${REPLAYS_PATH} records no usable replays`);
+	}
+	exitOnViolations(step);
+
+	// ---- read journals, split epochs, attribute arms (attribution sanity)
+	const gaps = [];
+	const analyzed = [];
+	for (const entry of entries) {
+		const a = { entry, epochs: 0, metrics: nullMetrics('journal missing'), derived: null, variant: null, journalMissing: true };
+		analyzed.push(a);
+		const events = await reader.read(entry.ref);
+		if (!Array.isArray(events)) {
+			const msg = `no journal for ${entry.ref} (<agentDir>/pi-flow/runs/${entry.ref}.journal.jsonl)`;
+			if (standalone) violation(step, msg);
+			else gaps.push(msg);
+			continue;
+		}
+		const epochs = splitEpochs(events);
+		if (epochs.length === 0) {
+			const msg = `${entry.ref}: journal is empty/unparseable`;
+			if (standalone) violation(step, msg);
+			else gaps.push(msg);
+			continue;
+		}
+		a.epochs = epochs.length;
+		a.journalMissing = false;
+		const runStartEpochs = epochs.filter((e) => e.runStart !== null);
+		if (runStartEpochs.length === 0) {
+			violation(step, `${entry.ref}: journal has no run-start epoch — arm attribution impossible`);
+		} else {
+			const arms = runStartEpochs.map(epochArm);
+			a.derived = arms[arms.length - 1];
+			const variant = runStartEpochs[runStartEpochs.length - 1].runStart.variant;
+			a.variant = typeof variant === 'string' && variant !== '' ? variant : '(absent → A)';
+			if (arms.some((x) => x !== a.derived)) {
+				violation(step, `${entry.ref}: epochs disagree on arm (${arms.join(', ')}) — one replay must carry one arm`);
+			}
+			if (!standalone && a.derived !== entry.arm) {
+				violation(step, `${entry.ref}: replays.json arm ${entry.arm} ≠ journal attribution ${a.derived} (run-start.variant ${a.variant})`);
+			}
+		}
+		if (epochs.length > 1) gaps.push(`${entry.ref}: ${epochs.length} run-start epochs — metrics from the last one`);
+		a.metrics = computeEpochMetrics(epochs[epochs.length - 1] ?? { runStart: null, events: [] });
+	}
+
+	// ---- original-run context per case (journals have no retention, so
+	// missing original journals degrade the column to n/a without failing)
+	const originals = new Map();
+	if (!standalone) {
+		for (const a of analyzed) {
+			const caseRef = a.entry.case;
+			if (originals.has(caseRef)) continue;
+			const events = await reader.read(caseRef);
+			if (!Array.isArray(events)) {
+				gaps.push(`no journal for original run ${caseRef} — context column n/a`);
+				originals.set(caseRef, { metrics: nullMetrics('original journal missing'), epochs: 0 });
+				continue;
+			}
+			const epochs = splitEpochs(events);
+			if (epochs.length === 0) {
+				gaps.push(`${caseRef} (original): journal is empty/unparseable — context column n/a`);
+				originals.set(caseRef, { metrics: nullMetrics('original journal missing'), epochs: 0 });
+				continue;
+			}
+			if (epochs.length > 1) gaps.push(`${caseRef} (original): ${epochs.length} run-start epochs — context from the last one`);
+			originals.set(caseRef, { metrics: computeEpochMetrics(epochs[epochs.length - 1]), epochs: epochs.length });
+		}
+	}
+
+	// ---- markdown
+	const lines = [];
+	lines.push('# A/B replay report — cross-run prompt-optimizer research (PMR-CQ35)');
+	lines.push('');
+	lines.push(`- Generated: ${nowIso()}`);
+	lines.push(`- Journal reader: ${reader.source}`);
+	lines.push(
+		standalone
+			? `- Mode: single ref (${entries[0].ref}) — ledger aggregates and the verdict table need the full replay set`
+			: `- Mode: full ledger ${REPLAYS_PATH} (${analyzed.length} replay(s), ${new Set(analyzed.map((a) => a.entry.case)).size} case(s))`,
+	);
+	lines.push("- Arm attribution: the epoch's `run-start.variant` — key present → arm B, key absent → arm A");
+	lines.push('');
+
+	lines.push('## Arm-attribution sanity');
+	lines.push('');
+	lines.push('| Replay ref | Case | Ledger arm | Derived arm | run-start.variant | Match |');
+	lines.push('| --- | --- | --- | --- | --- | --- |');
+	for (const a of analyzed) {
+		let match;
+		if (standalone) match = '— (standalone ref)';
+		else if (a.journalMissing) match = 'n/a — journal missing';
+		else if (a.derived === null) match = 'FAIL — no run-start epoch';
+		else match = a.derived === a.entry.arm ? 'yes' : `NO — ledger says ${a.entry.arm}`;
+		lines.push(`| ${a.entry.ref} | ${a.entry.case} | ${standalone ? '—' : a.entry.arm} | ${a.derived ?? 'n/a'} | ${a.variant ?? 'n/a'} | ${match} |`);
+	}
+	lines.push('');
+
+	const byCase = new Map();
+	for (const a of analyzed) {
+		if (!byCase.has(a.entry.case)) byCase.set(a.entry.case, []);
+		byCase.get(a.entry.case).push(a);
+	}
+	lines.push('## Per-case metrics');
+	let caseNo = 0;
+	for (const [caseRef, group] of byCase) {
+		caseNo += 1;
+		const title = group.find((g) => g.entry.title)?.entry.title ?? cases.find((c) => c.ref === caseRef)?.title ?? '';
+		lines.push('');
+		lines.push(`### Case ${caseNo} — ${caseRef}${title ? ` — ${title}` : ''}`);
+		lines.push('');
+		const colDefs = [];
+		if (!standalone) {
+			const orig = originals.get(caseRef);
+			colDefs.push({ label: `Original (${caseRef})`, metrics: orig?.metrics ?? nullMetrics('original journal missing'), epochs: orig?.epochs ?? 0 });
+		}
+		for (const a of group)
+			colDefs.push({
+				label: standalone ? `Ref (${a.entry.ref})` : `Arm ${a.entry.arm} (${a.entry.ref})`,
+				metrics: a.metrics,
+				epochs: a.epochs,
+			});
+		lines.push(`Journals — ${colDefs.map((c) => `${c.label}: ${c.epochs} epoch(s)`).join(', ')}${standalone ? '' : '. Missing epochs render n/a below'}.`);
+		lines.push('');
+		lines.push(`| Metric | ${colDefs.map((c) => c.label).join(' | ')} |`);
+		lines.push(`| --- | ${colDefs.map(() => '---').join(' | ')} |`);
+		for (const row of METRIC_ROWS) {
+			const cells = colDefs.map((c) => {
+				let cell = metricCell(row.value(c.metrics), row.fmt);
+				const detail = row.detail?.(c.metrics);
+				if (detail) cell = `${cell} — ${detail}`;
+				return cell;
+			});
+			lines.push(`| ${row.label} | ${cells.join(' | ')} |`);
+		}
+	}
+
+	if (!standalone) {
+		const armValues = { A: [], B: [] };
+		for (const a of analyzed) {
+			if (a.entry.arm === 'A' || a.entry.arm === 'B') armValues[a.entry.arm].push(a.metrics);
+		}
+		lines.push('');
+		lines.push('## A/B verdict');
+		lines.push('');
+		lines.push('Mean per arm across cases (n/a-aware: missing events are excluded from the mean, not counted as zero). Per-case values: tables above.');
+		lines.push('');
+		lines.push('| Metric | Arm A | Arm B | Δ (B−A) |');
+		lines.push('| --- | --- | --- | --- |');
+		for (const vm of VERDICT_METRICS) {
+			const r = verdictRow(vm, armValues);
+			lines.push(`| ${r.label} | ${r.a} | ${r.b} | ${r.delta} |`);
+		}
+	}
+
+	lines.push('');
+	lines.push('## Placeholders — filled by subtasks 4.3/4.4');
+	lines.push('');
+	lines.push('### Work-sanity run');
+	lines.push('');
+	lines.push('TBD (4.3): the work-mode sanity case from case-set.md (no base SHA — cannot scratch-clone) is exercised under both arms and its outcome recorded here.');
+	lines.push('');
+	lines.push('### Human analysis');
+	lines.push('');
+	lines.push('TBD (4.4): human read-through of both arm replays — prompt-quality deltas the journal metrics cannot see.');
+	lines.push('');
+	lines.push('## Standing caveats');
+	lines.push('');
+	lines.push('- N=5 scored cases — directional evidence only, not a verdict.');
+	lines.push('- The flow_eval rubric is deterministic — scores measure rubric compliance, not code quality; there is no LLM judge in the loop.');
+	lines.push('- Cases are single-commit oneshot shapes — the metrics do not exercise deep multi-round plan→implement iteration.');
+	lines.push('- Run journals have no retention guarantee — original-run context comes from whatever still exists on disk.');
+	lines.push('');
+	lines.push('## Data gaps (n/a provenance)');
+	lines.push('');
+	lines.push(gaps.length === 0 ? '- none' : gaps.map((g) => `- ${g}`).join('\n'));
+
+	const md = lines.join('\n');
+	console.log(md);
+
+	// Attribution sanity is a hard gate: a mismatch fails the report BEFORE
+	// report.md is written (the tables above are the evidence; exit 1 names
+	// the offender).
+	exitOnViolations(step);
+
+	if (standalone) {
+		console.log(`flow-optimize: ${step}: single-ref mode — report.md not written (full ledger report owns the artifact file)`);
+		exitOnViolations(step);
+		return;
+	}
+	const reportPath = join(ARTIFACT_DIR, 'report.md');
+	runner.write(`${step}:report`, reportPath, `${md}\n`);
+	if (!dryRun) console.log(`flow-optimize: ${step}: wrote ${reportPath}`);
+	exitOnViolations(step);
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -778,8 +1425,12 @@ function usage() {
 	console.error('  cleanup <case-id> | cleanup --all');
 	console.error('      close recorded PRs (gh pr close --delete-branch), delete scratch clones, mark replay tickets canceled;');
 	console.error('      tickets and journals stay as evidence');
-	console.error('  report');
-	console.error('      A/B report generator (stub — not implemented until 3.3)');
+	console.error('  report [<ref>]');
+	console.error('      read replays.json + every replay run journal, compute the research metrics per case x arm');
+	console.error('      (first-pass validate, blocker route-backs, escalations/halts, eval score/attempts/outcome,');
+	console.error('      phase wall times, PR landed) + the original-run context column, sanity-check arm attribution');
+	console.error('      against run-start.variant, and write report.md into the artifact dir (tables also print to stdout);');
+	console.error('      with <ref>: single-ref table to stdout only — no report.md written (smoke/diagnosis mode)');
 	console.error('options:');
 	console.error('  --dry-run              print every planned command without executing anything');
 	console.error('  --help                 this message');
@@ -789,7 +1440,7 @@ function usage() {
 
 // Leading global flags are accepted before the subcommand (`--dry-run
 // setup-case …`) as well as after it.
-function dispatch(argv) {
+async function dispatch(argv) {
 	let dryRun = false;
 	let i = 0;
 	while (i < argv.length && (argv[i] === '--dry-run' || argv[i] === '--help' || argv[i] === '-h')) {
@@ -803,13 +1454,18 @@ function dispatch(argv) {
 	const sub = argv[i];
 	const rest = argv.slice(i + 1);
 	const args = parseArgs(rest, dryRun);
+	// --help/-h AFTER the subcommand (`report --help`) prints the same usage
+	// as the leading-flag form.
+	if (args.help) {
+		usage();
+		process.exit(0);
+	}
 
 	if (sub === 'setup-case') cmdSetupCase(args);
 	else if (sub === 'run') cmdRun(args);
 	else if (sub === 'cleanup') cmdCleanup(args);
-	else if (sub === 'report') {
-		console.log('flow-optimize: report: not implemented until 3.3 — the A/B report generator ships with subtask 3.3');
-	} else {
+	else if (sub === 'report') await cmdReport(args);
+	else {
 		if (sub !== undefined) console.error(`flow-optimize: unknown subcommand "${sub}"`);
 		usage();
 		process.exit(1);
@@ -820,6 +1476,7 @@ function parseArgs(argv, dryRunFromPrefix) {
 	const args = {
 		dryRun: dryRunFromPrefix,
 		all: false,
+		help: false,
 		arm: undefined,
 		caseId: undefined,
 		timeoutMin: DEFAULT_TIMEOUT_MIN,
@@ -830,6 +1487,7 @@ function parseArgs(argv, dryRunFromPrefix) {
 		const a = argv[i];
 		if (a === '--dry-run') args.dryRun = true;
 		else if (a === '--all') args.all = true;
+		else if (a === '--help' || a === '-h') args.help = true;
 		else if (a === '--arm') args.arm = String(argv[++i] ?? '').toUpperCase();
 		else if (a === '--timeout') {
 			const n = Number(argv[++i]);
@@ -852,7 +1510,7 @@ if (argv.length === 0) {
 }
 
 try {
-	dispatch(argv);
+	await dispatch(argv);
 } catch (err) {
 	console.error(`flow-optimize: unexpected failure: ${err?.message ?? err}`);
 	process.exit(1);
