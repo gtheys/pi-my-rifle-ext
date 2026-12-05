@@ -4,10 +4,14 @@
 // modes.<mode>.artifactRoot) → 3-layer loadConfig → resolveModeRegistry →
 // modeForToplevel (the git toplevel selects the mode) → the current mode's
 // artifactRoot. Layout: artifactRoot set →
-// <artifactRoot>/<repo>/rubrics/flow-eval-rubric.json (repo = origin remote
-// name, worktree-safe via getRepoName); absent (or '') → repo-local
-// <git-toplevel>/flow-eval-rubric.json; neither exists on disk → the shipped
-// validate/default-rubric.json. A path that merely RESOLVES is not an
+// <artifactRoot>/<repo>/rubrics/<filename> (repo = origin remote name,
+// worktree-safe via getRepoName); absent (or '') → repo-local
+// <git-toplevel>/<filename>; neither exists on disk → the shipped default.
+// Since PMR-8W15 the body lives in the exported resolveRubricFileAt below —
+// a verbatim behavior-preserving move (test/rubric-path.test.ts, untouched,
+// is the byte-identity guard) — so plan-eval/rubric-path.ts can resolve
+// plan-eval-rubric.json through the identical 3-layer contract.
+// A path that merely RESOLVES is not an
 // override — the candidate must exist (fs.access). Local
 // gitToplevelOrFail/repoNameOrFail copies: helpers.ts keeps its own private
 // pair; repoNameOrFail refuses 'unknown' so no <root>/unknown/ path can ever
@@ -61,12 +65,24 @@ async function repoNameOrFail(pi: ExtensionAPI, who: string): Promise<string> {
   return repoName
 }
 
-export async function resolveRubricPath(
+/**
+ * Shared rubric-resolution core (PMR-8W15, D5): resolves
+ * `<artifactRoot>/<repo>/rubrics/<opts.filename>` (artifactRoot configured)
+ * or `<git-toplevel>/<opts.filename>` (repo-local fallback) and falls back
+ * to `opts.defaultPath` — the caller's shipped default — when no candidate
+ * exists on disk. Extracted verbatim from resolveRubricPath: the
+ * gitToplevelOrFail/repoNameOrFail/config/mode/access logic is unchanged,
+ * only the candidate filename and the shipped-default path are parameters.
+ * Consumers: resolveRubricPath below (flow-eval-rubric.json +
+ * validate/default-rubric.json, byte-identical) and plan-eval/rubric-path.ts
+ * (plan-eval-rubric.json + plan-eval/default-plan-rubric.json).
+ */
+export async function resolveRubricFileAt(
   pi: ExtensionAPI,
-  cwd?: string,
+  opts: { cwd?: string; filename: string; defaultPath: string },
 ): Promise<RubricResolution> {
-  const toplevel = await gitToplevelOrFail(pi, 'resolveRubricPath')
-  const config = await loadConfig(cwd ?? process.cwd())
+  const toplevel = await gitToplevelOrFail(pi, 'resolveRubricFileAt')
+  const config = await loadConfig(opts.cwd ?? process.cwd())
   const registry = resolveModeRegistry(config)
   const mode = modeForToplevel(toplevel, registry)
   let artifactRoot: string | undefined = registry.modes[mode].artifactRoot
@@ -74,16 +90,27 @@ export async function resolveRubricPath(
 
   let candidate: string
   if (artifactRoot !== undefined) {
-    const repoName = await repoNameOrFail(pi, 'resolveRubricPath')
-    candidate = join(artifactRoot, repoName, 'rubrics', 'flow-eval-rubric.json')
+    const repoName = await repoNameOrFail(pi, 'resolveRubricFileAt')
+    candidate = join(artifactRoot, repoName, 'rubrics', opts.filename)
   } else {
-    candidate = join(toplevel, 'flow-eval-rubric.json')
+    candidate = join(toplevel, opts.filename)
   }
 
   try {
     await fs.access(candidate)
     return { source: 'override', path: candidate }
   } catch {
-    return { source: 'default', path: DEFAULT_RUBRIC_PATH }
+    return { source: 'default', path: opts.defaultPath }
   }
+}
+
+export async function resolveRubricPath(
+  pi: ExtensionAPI,
+  cwd?: string,
+): Promise<RubricResolution> {
+  return resolveRubricFileAt(pi, {
+    cwd,
+    filename: 'flow-eval-rubric.json',
+    defaultPath: DEFAULT_RUBRIC_PATH,
+  })
 }

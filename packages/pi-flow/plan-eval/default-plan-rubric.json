@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "threshold": 70,
+  "dimensions": [
+    {
+      "id": "verification-commands",
+      "label": "Acceptance criteria name runnable verification",
+      "checks": [
+        {
+          "id": "cd-form-verification-command",
+          "kind": "pattern-present",
+          "weight": 20,
+          "pattern": "cd packages/[a-z0-9-]+ && bun run ",
+          "minCount": 1,
+          "description": "the plan names at least one cd-form verification command (the repo's sanctioned shape)"
+        },
+        {
+          "id": "acceptance-criteria-checklist",
+          "kind": "pattern-present",
+          "weight": 10,
+          "pattern": "^[-*] \\[ \\] ",
+          "minCount": 1,
+          "description": "the plan carries acceptance-criteria checklist lines"
+        }
+      ],
+      "judge": {
+        "promptHint": "Does EVERY acceptance criterion name a runnable verification command, and would running each command actually verify that criterion?"
+      }
+    },
+    {
+      "id": "subtask-structure",
+      "label": "Phase and subtask structure",
+      "checks": [
+        {
+          "id": "numbered-subtask-headings",
+          "kind": "pattern-present",
+          "weight": 10,
+          "pattern": "^#{1,6} \\d+\\.\\d+ ",
+          "minCount": 1,
+          "description": "the plan carries N.M-prefixed subtask headings"
+        },
+        {
+          "id": "subtask-commit-trailer-named",
+          "kind": "pattern-present",
+          "weight": 5,
+          "pattern": "Subtask: ",
+          "minCount": 1,
+          "description": "the plan states the per-subtask commit trailer convention"
+        }
+      ],
+      "judge": {
+        "promptHint": "Is every subtask a small, independently implementable block (roughly 2-5 minutes of worker effort) with a self-contained ticket body and acceptance criteria — not a multi-hour lump?"
+      }
+    },
+    {
+      "id": "seams-cited",
+      "label": "Plans cite real seams",
+      "checks": [
+        {
+          "id": "file-line-seam-citations",
+          "kind": "pattern-present",
+          "weight": 15,
+          "pattern": "[A-Za-z0-9_./-]+\\.(ts|tsx|js|mjs|json|py|go):\\d+",
+          "minCount": 3,
+          "description": "the plan cites file:line seams (at least three lines)"
+        },
+        {
+          "id": "package-path-citations",
+          "kind": "pattern-present",
+          "weight": 5,
+          "pattern": "packages/[a-z0-9-]+/",
+          "minCount": 1,
+          "description": "the plan cites at least one package path"
+        }
+      ],
+      "judge": {
+        "promptHint": "Do the cited seams actually exist in the repo (spot-check the paths) and do they implement the mechanisms the plan claims?"
+      }
+    },
+    {
+      "id": "scope-matches-ticket",
+      "label": "Scope matches the ticket",
+      "checks": [],
+      "judge": {
+        "promptHint": "Does the plan's scope match the ticket's acceptance criteria — nothing missing, nothing unrequested?"
+      }
+    }
+  ]
+}
