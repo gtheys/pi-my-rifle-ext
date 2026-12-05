@@ -271,6 +271,7 @@ import {
 export {
   readAvenLabels,
   readGateAnswer,
+  readSelfApprovedRevision,
   setAvenSessionCwd,
   specApprove,
   writeGateAnswer,
