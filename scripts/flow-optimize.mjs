@@ -520,20 +520,49 @@ function journalState(journal) {
 	return { state: cs.state, reason: typeof cs.reason === 'string' ? cs.reason : '' };
 }
 
-// PR evidence: the feedback phase journals prUrl/prNumber via step-output
-// events; the flow_land command-receipt is the landing proof. Last write wins.
-function extractPrEvidence(journal) {
-	const events = Array.isArray(journal?.events) ? journal.events : [];
+// PR evidence: the feedback phase journals the PR via a step-output event —
+// in practice the prNumber/prUrl ride the detail TEXT ("PR #27 opened against
+// main on <owner>/<repo>: <branch> @ <sha>"), not structured fields; the
+// flow_land command-receipt (status ok) is the landing proof. AIDEV-NOTE:
+// PMR-CQ35 4.1 — evidence lives in the JSONL journal (runs/<ref>.journal.jsonl),
+// NOT in the state JSON that readJournal returns; readJournalEvents parses it
+// line-by-line and skips a torn tail. Last write wins.
+function readJournalEvents(ref) {
+	const path = join(agentDir(), 'pi-flow', 'runs', `${ref}.journal.jsonl`);
+	const events = [];
+	try {
+		for (const line of readFileSync(path, 'utf8').split('\n')) {
+			const trimmed = line.trim();
+			if (trimmed === '') continue;
+			try {
+				events.push(JSON.parse(trimmed));
+			} catch {
+				// torn tail — skip
+			}
+		}
+	} catch {
+		// no journal yet — empty evidence
+	}
+	return events;
+}
+
+function extractPrEvidence(ref) {
+	const events = readJournalEvents(ref);
 	let prUrl;
 	let prNumber;
 	for (const e of events) {
 		if (!e || e.kind !== 'step-output') continue;
 		if (typeof e.prUrl === 'string') prUrl = e.prUrl;
 		if (typeof e.prNumber === 'number') prNumber = e.prNumber;
+		const text = `${e.detail ?? ''} ${e.output ?? ''}`;
+		const numMatch = /PR #(\d+)/.exec(text);
+		if (numMatch) prNumber = Number(numMatch[1]);
+		const urlMatch = /https:\/\/github\.com\/[^\s)\"]+\/pull\/\d+/.exec(text);
+		if (urlMatch) prUrl = urlMatch[0];
 	}
-	const landed =
-		events.some((e) => e && e.kind === 'command-receipt' && e.command === 'flow_land') ||
-		prUrl !== undefined;
+	const landed = events.some(
+		(e) => e && e.kind === 'command-receipt' && e.command === 'flow_land' && e.status === 'ok',
+	);
 	if (prUrl && prNumber === undefined) {
 		const m = /\/pull\/(\d+)/.exec(prUrl);
 		if (m) prNumber = Number(m[1]);
@@ -683,7 +712,7 @@ function recordOutcome(ledger, entry, { timedOut, startedAt }) {
 	const step = 'run';
 	const journal = readJournal(entry.ref);
 	const { state } = journalState(journal);
-	const evidence = extractPrEvidence(journal);
+	const evidence = extractPrEvidence(entry.ref);
 	let outcome;
 	if (timedOut) outcome = 'timed-out';
 	else if (state === 'done') outcome = 'done';
@@ -809,10 +838,12 @@ function cmdCleanup({ caseId, all, dryRun }) {
 		console.log(`flow-optimize: ${step}: ${entry.case} arm ${entry.arm} (${entry.ref})`);
 		// (1) close every recorded open PR; already-closed counts as success —
 		// cleanup must be re-runnable after a partial pass.
-		if (entry.prUrl) {
-			const close = runner.run(`${step}:close-pr`, ['gh', 'pr', 'close', entry.prUrl, '--delete-branch'], {
-				capture: true,
-			});
+		if (entry.prUrl || entry.prNumber) {
+			const close = runner.run(
+				`${step}:close-pr`,
+				['gh', 'pr', 'close', String(entry.prNumber ?? entry.prUrl), '--delete-branch'],
+				{ capture: true },
+			);
 			if (close && !close.skipped && /already closed/i.test(`${close.stdout}${close.stderr}`)) {
 				console.log(`flow-optimize: ${step}: PR already closed — nothing to do`);
 			}
