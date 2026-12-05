@@ -180,6 +180,7 @@ import {
   parseViewerPlacement,
   pluginVersionStatus,
 } from './herdr/viewer.ts'
+import { createPlanEvalTrigger } from './plan-eval/trigger.ts'
 import { registerJiraCreateBranch } from './plan-tools/jira-branch-tool.ts'
 import { registerResolveFeaturePath } from './plan-tools/resolve-feature-path.ts'
 import { registerResolveNotesPath } from './plan-tools/resolve-notes-path.ts'
@@ -1110,6 +1111,19 @@ export default function (
   // never resets. It lets the loop distinguish a stale open-turn settle from
   // the outcome of a turn started after a phase prompt was injected.
   let turnGeneration = 0
+  // AIDEV-NOTE: PMR-8W15 — the plan.spec-approval pause's auto-eval trigger
+  // (the `createPlanEvalTrigger` product), wired as the optional `runPlanEval`
+  // loop dep below. Its `record` seam rides the SAME mode-aware writer as
+  // `journal` (`writer.record` — the fan-out writer at the top of this
+  // function), so the journal-only `plan-eval-record` lands on the
+  // daemon-safe path — the PMR-CD46 discipline. Best-effort by construction:
+  // the trigger never rejects and swallows record failures, so it can never
+  // brick the approval pause (decision support, never gates).
+  const runPlanEvalAtPause = createPlanEvalTrigger(pi, {
+    record: async (event) => {
+      await writer.record(event)
+    },
+  })
   const loop = createFlowLoop({
     getTurnGeneration: () => turnGeneration,
     getSessionFile: () => mainSessionFile,
@@ -1155,6 +1169,11 @@ export default function (
     // gate proceeds (fail-open, D3).
     readLatestEval: (ref, since) =>
       readLatestEvalRecord(getAgentDir(), ref, since),
+    // AIDEV-NOTE: PMR-8W15 — the plan.spec-approval pause runs the
+    // plan-eval trigger BEFORE building the pause note (decision support,
+    // never gates). The trigger product never rejects; the loop wraps the
+    // call again anyway (the loop-deps throwing-dep contract).
+    runPlanEval: (ref) => runPlanEvalAtPause(ref),
     avenNote: (ref, text) => writeAvenNote(ref, text),
     // yolo 5.1 — best-effort `error` label on halted yolo runs (never
     // rejects; the loop additionally catches, belt and braces).

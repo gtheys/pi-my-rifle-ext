@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createFlowLoop, type FlowLoopDeps } from '../flow/loop.ts'
 import { setActiveFlowRef, setFlowWorktree } from '../flow/worktree-context.ts'
 import { BUILTIN_MODES, type PlanFeatureSet } from '../mode-registry.ts'
+import type { PlanEvalRunOutcome } from '../plan-eval/trigger.ts'
 import { type FlowRunEvent, recordRunEvent } from '../run-state.ts'
 
 interface Harness {
@@ -409,6 +410,177 @@ test('plan settles without "planned" while plan-state=review: awaiting-approval 
     assert.equal(paused.loop.status, 'paused')
     assert.equal(paused.loop.awaitingOutcome, false)
   }
+})
+
+// --- PMR-8W15: the plan-eval pause enrichment (subtask 4.2) ----------------
+// The dep is optional + best-effort: absent/off/skipped keep the pause
+// byte-identical (ISC-3); scored/failed append ONE decision-support suffix
+// line to the SAME pause note. It NEVER gates: the pause always lands, the
+// journal kind-sequence is unchanged, and the receipt path is untouched.
+
+// Fixture-exact pause note (the dep-absent baseline body, ref TP-1).
+const PAUSE_NOTE_TEXT = `flow paused at plan: awaiting spec approval (plan-state=review) — approve via /flow answer TP-1 approve (human-only; the run then resumes automatically — no rerun needed). If the auto-resume does not land, rerun /flow TP-1 manually (typing 'implement' as a plain message does NOT restart the flow — agent: tell the human to run /flow TP-1 before any implement/validate work)`
+
+// start(plan) + review-pause journal kind-sequence: the running snapshot,
+// phase-start + owner-session + the running snapshot from sendPhasePrompt,
+// then the pause note + paused snapshot. The loop adds NOTHING else.
+const PAUSE_EVENT_KINDS = [
+  'loop-state',
+  'phase-start',
+  'owner-session',
+  'loop-state',
+  'note',
+  'loop-state',
+]
+
+// AIDEV-NOTE: PMR-8W15 — plan settle at plan-state=review with the
+// runPlanEval dep preset to `fake` (null = dep absent, the byte-identical
+// baseline). Returns the harness + loop for the assertions.
+async function runReviewPause(
+  fake: ((ref: string) => Promise<PlanEvalRunOutcome>) | null,
+): Promise<{ h: Harness; loop: ReturnType<typeof createFlowLoop> }> {
+  const h = makeHarness([])
+  h.planState = 'review'
+  if (fake !== null) {
+    h.deps.runPlanEval = fake
+  }
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'plan' })
+  await loop.onSettled()
+  return { h, loop }
+}
+
+// `at` timestamps are the only top-level nondeterministic field in the pause
+// event stream — blank them (plus the loop snapshot's validateStartedAt
+// cutoff, stamped from the same clock) so two runs can deep-compare
+// byte-identical shapes.
+function pauseEventShapes(events: FlowRunEvent[]): unknown[] {
+  return events.map((event) => {
+    if (event.kind === 'loop-state') {
+      return {
+        ...event,
+        at: null,
+        loop: { ...event.loop, validateStartedAt: null },
+      }
+    }
+    return { ...event, at: null }
+  })
+}
+
+function assertPausedSnapshot(h: Harness): void {
+  const paused = h.events.at(-1)
+  assert.equal(paused?.kind, 'loop-state')
+  if (paused?.kind === 'loop-state') {
+    assert.equal(paused.loop.status, 'paused')
+    assert.equal(paused.loop.awaitingOutcome, false)
+  }
+}
+
+test('plan pause + runPlanEval scored: pointer suffix on the SAME pause note, journal kinds unchanged (PMR-8W15)', async () => {
+  const { h, loop } = await runReviewPause(async () => ({
+    kind: 'scored',
+    score: 75,
+    threshold: 80,
+    planSha256: 'deadbeef',
+    noteWritten: true,
+  }))
+  assert.equal(h.sent.length, 1) // no implement prompt
+  assert.equal(loop.isActive(), false)
+  // The suffix rides the SAME pause note, appended after the fixture body.
+  assert.match(h.notes[0].text, /^flow paused at plan: awaiting spec approval/)
+  assert.match(h.notes[0].text, /plan eval: 75\/80/)
+  assert.match(h.notes[0].text, /plan-evaluated-at:/)
+  assert.match(
+    h.notes[0].text,
+    /findings posted on the ticket \(plan-evaluated-at:\); read them before approving \(decision support — never gates approval\)\.$/,
+  )
+  assert.doesNotMatch(h.notes[0].text, /halted/)
+  // The single existing notify now carries the suffix line.
+  const last = h.notifications.at(-1)
+  assert.equal(last?.level, 'info')
+  assert.match(last?.message ?? '', /plan eval: 75\/80/)
+  // The loop's own journal writes are unchanged in kind-sequence; the
+  // plan-eval-record belongs to the trigger's OWN journal sink, never to
+  // the loop's dep.journal.
+  assert.deepEqual(
+    h.events.map((e) => e.kind),
+    PAUSE_EVENT_KINDS,
+  )
+  assert.ok(
+    !h.events.some((e) => e.kind === 'plan-eval-record'),
+    'the loop must not journal plan-eval-record itself',
+  )
+  assertPausedSnapshot(h)
+})
+
+test('plan pause + runPlanEval scored but the aven note write missed: FAILED-write suffix (PMR-8W15)', async () => {
+  const { h, loop } = await runReviewPause(async () => ({
+    kind: 'scored',
+    score: 75,
+    threshold: 80,
+    planSha256: 'deadbeef',
+    noteWritten: false,
+  }))
+  assert.match(h.notes[0].text, /plan eval: 75\/80/)
+  assert.match(
+    h.notes[0].text,
+    /aven note write FAILED; run plan_eval manually to see the findings\.$/,
+  )
+  assert.doesNotMatch(h.notes[0].text, /plan-evaluated-at:/)
+  assert.equal(loop.isActive(), false)
+})
+
+test('plan pause + runPlanEval failed: failure suffix, pause still lands (PMR-8W15)', async () => {
+  const { h, loop } = await runReviewPause(async () => ({
+    kind: 'failed',
+    reason: 'no plan-path metadata on TP-1',
+  }))
+  assert.match(
+    h.notes[0].text,
+    /plan eval could not run: no plan-path metadata on TP-1 — findings unavailable; approve on your own judgment\.$/,
+  )
+  assert.equal(loop.isActive(), false)
+  assertPausedSnapshot(h)
+})
+
+test('plan pause + runPlanEval off: byte-identical note/events/notify to the dep-absent baseline (PMR-8W15 ISC-3)', async () => {
+  const baseline = (await runReviewPause(null)).h
+  const { h } = await runReviewPause(async () => ({ kind: 'off' }))
+  assert.equal(h.notes[0].text, PAUSE_NOTE_TEXT)
+  assert.deepEqual(h.notes, baseline.notes)
+  assert.deepEqual(h.notifications, baseline.notifications)
+  assert.deepEqual(
+    pauseEventShapes(h.events),
+    pauseEventShapes(baseline.events),
+  )
+})
+
+test('plan pause + runPlanEval skipped: no suffix, the skip reason never leaks (PMR-8W15 ISC-3)', async () => {
+  const baseline = (await runReviewPause(null)).h
+  const { h } = await runReviewPause(async () => ({
+    kind: 'skipped',
+    reason:
+      'plan bytes unchanged since the last plan-eval-record — the findings note is already on TP-1',
+  }))
+  assert.equal(h.notes[0].text, PAUSE_NOTE_TEXT)
+  assert.doesNotMatch(h.notes[0].text, /plan bytes unchanged/)
+  assert.deepEqual(h.notifications, baseline.notifications)
+  assert.deepEqual(
+    pauseEventShapes(h.events),
+    pauseEventShapes(baseline.events),
+  )
+})
+
+test('plan pause + throwing runPlanEval: failed line, pause still lands (PMR-8W15)', async () => {
+  const { h, loop } = await runReviewPause(async () => {
+    throw new Error('trigger exploded')
+  })
+  assert.match(
+    h.notes[0].text,
+    /plan eval could not run: the plan eval trigger threw — findings unavailable; approve on your own judgment\.$/,
+  )
+  assert.equal(loop.isActive(), false)
+  assertPausedSnapshot(h)
 })
 
 test('done: journals a terminal loop-state snapshot', async () => {
