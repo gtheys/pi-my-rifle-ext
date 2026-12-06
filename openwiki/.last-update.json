@@ -1,7 +1,7 @@
 {
   "command": "update",
-  "model": "k3.1-pro",
-  "updatedAt": "2026-12-01T01:37:46.000Z",
-  "gitHead": "8ac4001a18ee632fec112988588b2687fe95af8d",
+  "model": "glm-5.3-flash",
+  "updatedAt": "2026-12-06T11:43:04.050Z",
+  "gitHead": "29c733c63400b45a3a54e8bf309c7abcc642c2d0",
   "snapshotHash": "b3Blbndpa2kvYXJj"
 }
