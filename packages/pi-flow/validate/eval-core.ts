@@ -142,13 +142,23 @@ function addedLinesFromDiff(diff: string): AddedLine[] {
   const out: AddedLine[] = []
   let currentFile: string | null = null
   let lineNo = 0
+  // AIDEV-NOTE: PMR-AV0X — `+++ ` names a file only BETWEEN hunks. Inside a
+  // hunk a `+++ <rest>` line is added CONTENT whose text starts with `++ `
+  // (git emits it exactly like the plan-eval synthesizer does, as `+` + text
+  // = `+++ <rest>`), so header detection is gated on hunk state. Treating it
+  // as a header stole the line, misattributed the rest to a phantom file,
+  // and a `+++ <rest>` without ` b/` nulled currentFile so every later line
+  // vanished from scoring.
+  let inHunk = false
   for (const line of splitDiffLines(diff)) {
     if (line.startsWith('diff --git ')) {
-      // Reset until the next `+++ b/` header names the file again.
+      // Reset until the next `+++ b/` header names the file again. A new
+      // `diff --git` also ends the previous file's last hunk.
       currentFile = null
+      inHunk = false
       continue
     }
-    if (line.startsWith('+++ ')) {
+    if (!inHunk && line.startsWith('+++ ')) {
       const m = PLUS_FILE_HEADER.exec(line)
       if (m !== null && m[1] !== undefined) {
         currentFile = m[1]
@@ -163,6 +173,7 @@ function addedLinesFromDiff(diff: string): AddedLine[] {
       if (m !== null && m[1] !== undefined) {
         lineNo = Number.parseInt(m[1], 10)
       }
+      inHunk = true
       continue
     }
     if (line.startsWith('+')) {
