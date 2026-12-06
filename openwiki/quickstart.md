@@ -79,7 +79,7 @@ Publishing is the **release train**: one lockstep version for the whole distro
 the tag points at. Never `npm publish` by hand.
 
 ```bash
-bun run release bump X.Y.Z   # write X.Y.Z into root + all publishable packages
+bun run release bump X.Y.Z   # write X.Y.Z into root + all publishable packages; rewrites pinned @gtheys/* dep specs in lockstep
 bun run release verify       # assert every version agrees (exit 1 names drift)
 git tag vX.Y.Z && git push origin vX.Y.Z   # the workflow checks, publishes, releases
 ```
