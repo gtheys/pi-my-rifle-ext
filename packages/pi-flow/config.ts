@@ -249,10 +249,13 @@ const ModeConfigSchema = Type.Object(
     // readConfigFile boundary below (same posture as the OTLP coupling: not
     // in the schema, so the error message can name the key and the --yolo
     // alternative). Absent = false (gated run, unchanged default).
+    // PMR-ZNDM: the /flow entry gate reads the key work-scoped only —
+    // personal runs never gate on it (documented in the description so the
+    // editor hover states the resolved semantics).
     autonomous: Type.Optional(
       Type.Boolean({
         description:
-          'Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Personal mode must not set this (config error); personal ungated runs use --yolo',
+          'Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Work-scoped read (PMR-ZNDM): the /flow entry gate reads it only for work-mode runs; personal runs never gate on it. Personal mode must not set this (config error); personal ungated runs use --yolo',
       }),
     ),
     features: Type.Optional(ModeFeaturesSchema),
