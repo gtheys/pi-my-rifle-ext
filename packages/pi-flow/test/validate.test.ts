@@ -782,9 +782,10 @@ test('buildValidatePrompt: yolo flowEval absent and false are byte-identical; tr
 // --- PMR-CPZK 4.2: work autonomy composition over the cluster body ---
 
 // AIDEV-NOTE: PMR-CPZK 4.2 — composition twins beside the PMR-XAS2 flowEval
-// pins: work+autonomous composes exactly three pieces over the cluster body
+// pins: work+autonomous composes the autonomy pieces over the cluster body
 // (the AUTONOMOUS header prefix, the D5 never-ask route, the
-// flow_decision_pause contract) and changes nothing else. Non-autonomous
+// flow_decision_pause contract — plus, since PMR-TC1G, the D3 and 6a
+// integrity-failure route wording) and changes nothing else. Non-autonomous
 // runs (field absent or false) stay byte-identical to the pre-change
 // baseline — whose golden bytes the PMR-C6AK pin above locks for these
 // exact args.
