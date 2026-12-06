@@ -37,7 +37,8 @@ document point here). Shared helpers live in `rifle-batteries/shared/`
   agent definitions in `agents/` (claude-code, planner, reviewer, scout, visual-tester,
   worker).
 - **Registers:** `subagent`/`subagent_interrupt`/`subagent_resume`-style tools,
-  `/plan` dispatch command, orchestrator UI widget.
+  `/plan` dispatch command, `/subagent-model` model-set switch command,
+  orchestrator UI widget.
 - **What:** Vendored from the upstream project into this monorepo (`ec79bc8`) so its
   programmatic API is importable as a workspace dependency (`@gtheys/pi-interactive-subagents`:
   `launchSubagent`, `watchSubagent`). Spawns sub-agents in real herdr panes —
@@ -82,6 +83,15 @@ document point here). Shared helpers live in `rifle-batteries/shared/`
   parent env into each child's herdr `--env` block and adds
   `PI_FLOW_SUBTASK` — this is how pi-flow's cost rollup and OTLP spans
   attribute spawned sessions to ticket/phase/subtask.
+- **Model sets** (PMR-ACWT, `subagents/model-sets.ts` + launch seam in
+  `subagents/index.ts`): the optional `modelSets` object in
+  `pi-subagents/config.json` names per-agent model remaps; `/subagent-model`
+  (user-only — slash commands never reach the model) switches the active set,
+  stored as a global sticky pointer under the data root. The spawn path
+  live-reads it, so a set entry hard-wins over both an explicit `model:`
+  parameter and the agent frontmatter model from the NEXT spawn; running
+  children keep their models and the active set name is surfaced read-only
+  in the footer/widget.
 - **`/reload` survival:** module-level timers and poll loops are keyed on
   `Symbol.for(...)` globals; a fresh module load aborts the previous load's
   poll controller (`POLL_ABORT_KEY`) so old closures can't keep polling.

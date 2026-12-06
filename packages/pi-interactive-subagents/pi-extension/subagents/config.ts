@@ -130,6 +130,9 @@ export function validateSubagentsConfig(
   if (raw.watchdog !== undefined) {
     config.watchdog = raw.watchdog
   }
+  // AIDEV-NOTE (PMR-ACWT): whitelist reconstruction — validateSubagentsConfig
+  // copies fields one by one, so an optional schema key omitted here is
+  // silently dropped from the loaded config (modelSets must be carried).
   if (raw.modelSets !== undefined) {
     config.modelSets = raw.modelSets
   }
