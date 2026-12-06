@@ -119,7 +119,12 @@ async function runSpecPublish(
   try {
     artifactRoots = publishArtifactRootCandidates(await loadConfig(ctx.cwd))
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
+    let msg: string
+    if (error instanceof Error) {
+      msg = error.message
+    } else {
+      msg = String(error)
+    }
     return failure(msg)
   }
   const resolved = resolvePublishRoot({
