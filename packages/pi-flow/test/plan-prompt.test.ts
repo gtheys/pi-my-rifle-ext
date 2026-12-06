@@ -373,6 +373,50 @@ test('oneshotRouting=on composes the route gate with the PMR-4ANM journal wordin
   assert.match(prompt, /If confirmed as oneshot:/)
 })
 
+// --- PMR-M9D8: the avenDirectRead=on + oneshotRouting=false combo.
+// The ticket-context steps (part 3) compose on avenDirectRead ALONE — the
+// route gate (part 4) must not be required for the agent to be told to
+// read the ticket it is about to plan.
+
+test('avenDirectRead=on + oneshotRouting=false keeps the fetch step ahead of the skill plan branch', () => {
+  const prompt = buildPlanPrompt({
+    mode: 'personal',
+    ref: 'PMR-F7YM',
+    features: { ...PERSONAL_FEATURES, oneshotRouting: false },
+  })
+  // the fetch step composes (numbered step 1) even with no route steps
+  assert.match(prompt, /1\. Fetch ticket PMR-F7YM and any aven notes on it/)
+  assert.match(
+    prompt,
+    /"aven show PMR-F7YM" and "aven context PMR-F7YM --full"/,
+  )
+  // no route machinery — there is no gate to confirm a verdict against
+  assert.ok(!prompt.includes('classifySize'), 'no size check')
+  assert.ok(!prompt.includes('ask_user_question'), 'no route confirmation')
+  assert.ok(!prompt.includes('If confirmed as'), 'no route presupposition')
+  // the plan branch keeps the unnumbered (no presupposition) text, numbered
+  // as the step after the fetch
+  assert.match(prompt, /2\. Invoke the user's existing feature-plan-aven skill/)
+  // standard receipt-gated approval prose stays
+  assert.match(prompt, /Approval is recorded by the HUMAN/)
+})
+
+test('avenDirectRead=on + oneshotRouting=false with epicCreation=off keeps the fetch step ahead of the write-it-yourself branch', () => {
+  const prompt = buildPlanPrompt({
+    mode: 'personal',
+    ref: 'PMR-F7YM',
+    features: {
+      ...PERSONAL_FEATURES,
+      oneshotRouting: false,
+      epicCreation: false,
+    },
+  })
+  assert.match(prompt, /1\. Fetch ticket PMR-F7YM and any aven notes on it/)
+  assert.match(prompt, /2\. Write the plan yourself/)
+  assert.match(prompt, /resolve_feature_path/)
+  assert.ok(!prompt.includes('If confirmed as'), 'no route presupposition')
+})
+
 // --- epicCreation on/off (plan branch section)
 
 test('epicCreation=off writes the plan artifact with no aven tree', () => {
