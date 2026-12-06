@@ -191,7 +191,7 @@ Subagent-side (auto-injected, never deniable):
 | `fork` | boolean | `false` | Force full-context fork for this spawn |
 | `worktree` | boolean \| `{base?}` | `false` | Spawn in a fresh git worktree (`~/.herdr/worktrees/<repo>/<branch>`); removal is manual |
 | `interactive` | boolean | derived | Don't wake the parent on stall/recovery (default: inverse of `auto-exit`) |
-| `model` | string | — | Override agent's default model |
+| `model` | string | — | Override agent's default model. Ignored when an active model-set entry covers the agent (user sets via `/subagent-model`) |
 | `systemPrompt` | string | — | Append to system prompt |
 | `skills` | string | — | Comma-separated skill names |
 | `tools` | string | — | Comma-separated tool names |
@@ -459,6 +459,8 @@ Config lives at `~/.pi/agent/pi-subagents/config.json` (created with defaults on
 - **Project replaces global:** `modelSets` follows the existing config override rule — a project config's `modelSets` fully replaces the global block, so a set only resolves in sessions whose effective config defines it.
 - **Global pointer:** the active set is stored per-user at `~/.pi/agent/pi-subagents/model-sets/active.json`, not per-project. The command never writes any config file.
 - **Stale degrade:** if the active set no longer exists in the effective config, spawns silently use their normal models and each new session start posts one warning (run `/subagent-model off` or re-add the set). Sets with invalid entries (empty or whitespace-containing model ids) refuse activation; insane entries in an already-active set keep their agent's own model while the sane entries still remap.
+
+**Unknown model ids fail in the child, not the spawn.** The entry sanity check only rejects empty and whitespace-containing ids, so an unknown or typo'd model id activates normally and remaps the spawn exactly like a valid one. It then fails where an unknown explicit `model` parameter fails today: the child exits non-zero at startup and the spawn surfaces the existing ~30s soft-fallback error. The parent never validates the id against the child's model registry.
 
 ### Data retention policy
 
