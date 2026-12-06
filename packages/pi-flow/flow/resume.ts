@@ -9,18 +9,13 @@
 // PMR-M4D5: the LAST run-start's plan-feature snapshot is seeded too, so a
 // restart of a live run re-journals the FROZEN set instead of re-resolving
 // edited config.
+import type { ModeFeatures } from '../mode-registry.ts'
 import {
-  isFeedbackFeatureSnapshot,
-  isImplementFeatureSnapshot,
-  isPlanFeatureSnapshot,
-  isValidateFeatureSnapshot,
-  type ModeFeatures,
-} from '../mode-registry.ts'
-import type {
-  FlowRunEvent,
-  LoopRunStatus,
-  LoopStateRecord,
-  RunInputRecord,
+  type FlowRunEvent,
+  type LoopRunStatus,
+  type LoopStateRecord,
+  type RunInputRecord,
+  runPhaseFeaturesFromEvents,
 } from '../run-state.ts'
 
 export interface FlowResumeSeed {
@@ -35,18 +30,22 @@ export interface FlowResumeSeed {
   input?: RunInputRecord
   /**
    * AIDEV-NOTE: PMR-M4D5 — the LAST run-start's plan-feature snapshot,
-   * carried only when it is VALID (isPlanFeatureSnapshot): an absent key
-   * (defaults journal) and an invalid snapshot (corrupt journal) both leave
-   * it unset so the fresh resolution applies — the freeze rule for a corrupt
-   * snapshot is enforced at the reader (readRunFeatures fail-closed), not by
-   * seeding garbage forward.
+   * carried when it is VALID (isPlanFeatureSnapshot); a corrupt snapshot
+   * never seeds garbage forward (the freeze rule for a corrupt snapshot is
+   * enforced at the reader (readRunFeatures fail-closed), and the fresh
+   * resolution applies for that phase).
    * AIDEV-NOTE: PMR-E3HC — widened to the PER-PHASE record: each phase's
-   * snapshot is captured independently and only when VALID
-   * (is<Phase>FeatureSnapshot) — an absent record, an absent phase key
-   * (defaults journal for that phase) and an invalid slice (corrupt journal)
-   * all leave that phase unset so the fresh resolution applies; the freeze
-   * rule for a corrupt snapshot is enforced at the reader
-   * (readRunPhaseFeatures fail-closed), not by seeding garbage forward.
+   * snapshot is captured independently — an invalid slice (corrupt journal)
+   * leaves that phase unset so the fresh resolution applies
+   * (readRunPhaseFeatures fail-closed mirror).
+   * AIDEV-NOTE: PMR-6YGF — an ABSENT record (default-config journal, the
+   * omit-when-default write seam) and an absent slice inside a partial
+   * record no longer leave the phase unset: the seed re-derives the
+   * JOURNALED MODE's built-in defaults for it (the same derivation
+   * readRunFeatures/readRunPhaseFeatures perform via phaseFeaturesOf), so a
+   * restart of a default-config run cannot flip gates/prompts onto a
+   * mid-flow config edit. A journal with no run-start at all (fresh run)
+   * still leaves features unset — the fresh resolution applies.
    */
   features?: Partial<ModeFeatures>
 }
@@ -65,35 +64,34 @@ export function resumeSeedFromEvents(
     for (const event of events) {
       if (event.kind === 'loop-state') loop = event.loop
       if (event.kind === 'run-input') input = event.input
-      // AIDEV-NOTE: PMR-M4D5 — last run-start wins (the freeze carrier);
-      // valid snapshots only, see FlowResumeSeed.features. PMR-E3HC — the
-      // capture is PER PHASE: a valid slice is carried for its own phase, an
-      // absent/invalid slice never clears prior captures of other phases,
-      // and a corrupt record (features not an object — parsing is lenient)
-      // captures nothing.
+      // AIDEV-NOTE: PMR-M4D5 — last run-start wins (the freeze carrier).
+      // PMR-E3HC — the capture is PER PHASE. PMR-6YGF — the capture MIRRORS
+      // the reader (runPhaseFeaturesFromEvents → phaseFeaturesOf), so the
+      // seed always answers what readRunPhaseFeatures answers: a valid slice
+      // carries the journaled snapshot; an absent record (default-config
+      // journal) or an absent slice re-derives the JOURNALED MODE's built-in
+      // defaults (a restart must not re-resolve them from edited config);
+      // an invalid slice or a corrupt record (features not an object —
+      // parsing is lenient) stays fail-closed — nothing is carried for that
+      // phase, the fresh resolution applies (the corrupt-seed reset is
+      // PMR-28FP's, kept separable).
       if (event.kind === 'run-start') {
-        const record = event.features
-        if (
-          record !== undefined &&
-          typeof record === 'object' &&
-          record !== null
-        ) {
-          if (isPlanFeatureSnapshot(record.plan)) {
-            if (features === null) features = {}
-            features.plan = record.plan
-          }
-          if (isImplementFeatureSnapshot(record.implement)) {
-            if (features === null) features = {}
-            features.implement = record.implement
-          }
-          if (isValidateFeatureSnapshot(record.validate)) {
-            if (features === null) features = {}
-            features.validate = record.validate
-          }
-          if (isFeedbackFeatureSnapshot(record.feedback)) {
-            if (features === null) features = {}
-            features.feedback = record.feedback
-          }
+        const frozen = runPhaseFeaturesFromEvents([event])
+        if (frozen.plan !== null) {
+          if (features === null) features = {}
+          features.plan = frozen.plan
+        }
+        if (frozen.implement !== null) {
+          if (features === null) features = {}
+          features.implement = frozen.implement
+        }
+        if (frozen.validate !== null) {
+          if (features === null) features = {}
+          features.validate = frozen.validate
+        }
+        if (frozen.feedback !== null) {
+          if (features === null) features = {}
+          features.feedback = frozen.feedback
         }
       }
     }
@@ -186,14 +184,16 @@ export function mergeSeedInput<T extends JournalablePromptInput>(
  * AIDEV-NOTE: PMR-M4D5 — the /flow handler's feature-freeze override at the
  * run-start write: the JOURNALED snapshot (seed.features, extracted by
  * resumeSeedFromEvents) wins over the freshly resolved set, mirroring the
- * journaled-mode-wins rule in mergeSeedInput. No journaled snapshot (fresh
- * run, defaults journal, or corrupt snapshot) → the fresh resolution applies.
- * Extracted pure so tests exercise exactly what the handler merges before it
- * journals run-start.
+ * journaled-mode-wins rule in mergeSeedInput. Extracted pure so tests
+ * exercise exactly what the handler merges before it journals run-start.
  * AIDEV-NOTE: PMR-E3HC — widened to the PER-PHASE record: the override is
- * decided per phase, so a phase absent from the seed (defaults journal for
- * that phase, or an invalid slice) keeps the fresh resolution while a
- * captured phase wins.
+ * decided per phase, so a phase absent from the seed keeps the fresh
+ * resolution while a captured phase wins.
+ * AIDEV-NOTE: PMR-6YGF — since the seed re-derives built-in defaults for an
+ * absent record/slice (mirroring readRunFeatures), a default-config run's
+ * restart now merges the journaled mode's built-ins over fresh config, and
+ * the phases that still fall through to fresh are exactly the fail-closed
+ * ones (invalid slice / corrupt record) plus the no-run-start fresh run.
  */
 export function mergeSeedFeatures(
   fresh: ModeFeatures,
