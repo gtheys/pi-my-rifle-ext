@@ -565,7 +565,8 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   out from under a still-running scout.
 - **ocr delegate preset:** "Review with ocr delegate rules" — the reviewer subagent
   itself runs `ocr delegate preview` + `ocr delegate rule` (LLM-free) and applies
-  the resolved rules to the diff; no ocr LLM configuration needed.
+  the resolved rules to the diff; no ocr LLM configuration needed. Offered only
+  while the `ocrScout` feature flag is true (PMR-D5R5; off hides the preset).
 - Injects semantic-tool guidance (`buildSemReviewGuidance` from `sem-guidance.mjs`)
   so the review prompt tells the agent to prefer `sem_diff`/`sem_impact` when
   `pi-sem` is available.
