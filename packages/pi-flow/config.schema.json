@@ -32,7 +32,7 @@
             },
             "autonomous": {
               "type": "boolean",
-              "description": "Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Personal mode must not set this (config error); personal ungated runs use --yolo"
+              "description": "Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Work-scoped read (PMR-ZNDM): the /flow entry gate reads it only for work-mode runs; personal runs never gate on it. Personal mode must not set this (config error); personal ungated runs use --yolo"
             },
             "features": {
               "type": "object",
@@ -191,7 +191,7 @@
             },
             "autonomous": {
               "type": "boolean",
-              "description": "Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Personal mode must not set this (config error); personal ungated runs use --yolo"
+              "description": "Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Work-scoped read (PMR-ZNDM): the /flow entry gate reads it only for work-mode runs; personal runs never gate on it. Personal mode must not set this (config error); personal ungated runs use --yolo"
             },
             "features": {
               "type": "object",

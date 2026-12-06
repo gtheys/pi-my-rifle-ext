@@ -146,7 +146,7 @@ flowchart LR
 | `workRoots` | `string[]` (optional legacy alias) | seeded `[]` (`config.ts:839`) | Fills `modes.work.roots` when that block omits `roots`; both set with different values is a config error naming both paths. First entry is also the devctl-scripts parent | **defines** mode (alias) |
 | `modes` | `object` — `work` / `personal` blocks | built-in defaults (`BUILTIN_MODES`, `mode-registry.ts:280`) | Per mode: `roots` (detection prefixes), `artifactRoot` (external flow-doc root), `features` (per-phase: `plan` five flags, `implement` one, `validate` six, `feedback` two). Strict: unknown mode/phase/feature keys are config errors naming the key path | **defines** mode + all four phases' behavior |
 | `modes.<mode>.artifactRoot` | `string` | unset = repo-local fallback | External root for the mode's flow documents: `<artifactRoot>/<repo>/…` | resolvers + brainstorm + publish |
-| `modes.<mode>.autonomous` | `boolean` | unset = gated runs | Always-on autonomy (PMR-CPZK): `modes.work.autonomous: true` makes **every** work run autonomous — no `--autonomous` flag needed; the flag is the per-run alternative and either alone enables (`resolveAutonomy`, `flow/args.ts:35` — the yolo `flag` OR `config` shape). `modes.personal.autonomous: true` is a **config error** at the `readConfigFile` boundary (`config.ts:675`) — personal mode stays gated; ungated personal runs use `--yolo`. The resolved bit is journaled at run start and epoch-read by the gates (`isAutonomousRunCurrent`, `run-state.ts:1881`) | **work only** — a personal+autonomous start refuses (`flow/loop.ts:266`) |
+| `modes.<mode>.autonomous` | `boolean` | unset = gated runs | Always-on autonomy (PMR-CPZK): `modes.work.autonomous: true` makes **every** work run autonomous — no `--autonomous` flag needed; the flag is the per-run alternative and either alone enables (`resolveAutonomy`, `flow/args.ts:35` — the yolo `flag` OR `config` shape). Mode-scoped read (PMR-ZNDM): the `/flow` entry gate (`index.ts`) reads the scalar only when the resolved mode is `work` — personal runs are **never** gated by it; a plain gated personal `/flow` in a repo with the key set proceeds normally. `modes.personal.autonomous: true` is a **config error** at the `readConfigFile` boundary (`config.ts:675`) — personal mode stays gated; ungated personal runs use `--yolo`. The resolved bit is journaled at run start and epoch-read by the gates (`isAutonomousRunCurrent`, `run-state.ts:1881`) | **work only** — the config arms work runs; the personal `--autonomous` flag refuses (`flow/loop.ts:266`) |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` (`mode-registry.ts:340`) | Fallback mode when no configured roots match the git toplevel | **defines** mode fallback |
 | `avenWorkspace` | `string` | unset | Forces the workspace on every aven call | personal + work |
 | `yolo` | `boolean` | unset | Runs without confirmation gates | **personal only** — `--yolo` in work mode refuses the run (`loop.ts:251`) |
@@ -162,7 +162,7 @@ Precedence per setting:
 | Any config key | worktree project > main checkout > global |
 | Aven workspace | explicit `--workspace` flag > config `avenWorkspace` > per-ref memoized resolution |
 | Yolo | explicit `--yolo` flag > config `yolo` (work mode refuses both) |
-| Autonomy | `--autonomous` flag OR config `modes.work.autonomous` — either alone enables the work run; personal mode refuses both (`flow/loop.ts:266`) |
+| Autonomy | `--autonomous` flag OR config `modes.work.autonomous` — either alone enables the work run; the config is read work-scoped only (PMR-ZNDM: personal runs ignore it), and a personal `--autonomous` flag refuses (`flow/loop.ts:266`) |
 | Artifact root | the current mode's configured `artifactRoot` (live config read); absent = repo-local fallback |
 | Gate mode | the flow worktree toplevel, never the model-supplied param |
 | Ref kind | `aven:` / `jira:` prefix > registered aven project prefix > letter-digit heuristic |
@@ -510,7 +510,8 @@ work-only and keeps every gate but answers them itself, logging each self-made d
 ```mermaid
 flowchart TD
     A["/flow ref --autonomous<br/>or config modes.work.autonomous true"] --> B{"mode"}
-    B -- personal --> C["refuse to start<br/>loop.ts:266"]
+    B -- "personal: flag or seed" --> C["refuse to start<br/>loop.ts:266"]
+    B -- "personal: config alone" --> C2["normal gated run — the config<br/>never arms a personal gate (PMR-ZNDM)"]
     B -- work --> D["autonomy journaled at run start<br/>resolveAutonomy: flag OR config, flow/args.ts:35<br/>never agent-writable — epoch-read, run-state.ts:1881"]
     D --> E["plan: decisions log beside the artifact,<br/>self-approved-at audit note, then spec_approve +<br/>flow_phase_complete plan receipt-free, same turn"]
     E --> F["implement: normal, worktree,<br/>PI_FLOW_AUTONOMOUS stamped for workers"]
@@ -525,7 +526,11 @@ flowchart TD
 - **Enablement is flag OR config, work mode only.** `resolveAutonomy(flag, mode, configEnabled)`
   (`flow/args.ts:35`) returns `refused` for personal mode (the message names `--yolo` as the
   personal alternative), `enabled` when the `--autonomous` flag or the `modes.work.autonomous`
-  config is set, `off` otherwise. The loop re-checks at start (`flow/loop.ts:266`), and a work
+  config is set, `off` otherwise. Since PMR-ZNDM the entry gate reads the config work-scoped:
+  the scalar arms the gate only on work runs, so a personal `/flow` in a repo with
+  `modes.work.autonomous: true` proceeds as a normal gated run (the flag still refuses, and
+  `modes.personal.autonomous: true` stays a config error — nothing silently inert without
+  notice). The loop re-checks at start (`flow/loop.ts:266`), and a work
   config whose validate `humanGate` is `'human'` conflicts with autonomy — the run refuses at
   start (`index.ts:2921`): an autonomous run answers no human test gate.
 - **The bit is journaled, never agent-writable.** The gates read epoch currency, not the live

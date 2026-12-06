@@ -2688,7 +2688,18 @@ export default function (
       // /flow (nothing requested) must fall through as a normal gated run.
       // `configAutonomous`/`parsed.autonomous` are re-read in the hoisted
       // block below — pure field reads, no drift.
-      const configAutonomous = config.modes?.work?.autonomous === true
+      // AIDEV-NOTE: PMR-ZNDM — the config read is MODE-SCOPED:
+      // modes.work.autonomous arms the gate only on WORK-mode runs. The
+      // PMR-CPZK global read made the work-scoped key gate EVERY personal
+      // /flow (plain gated runs included); personal runs now ignore it —
+      // the key stays load-bearing in the mode it names (config.ts keeps
+      // modes.personal.autonomous a load error, so a personal user is told
+      // at the config boundary, never silently). Pinned by the flow handler
+      // PMR-ZNDM tests in test/flow.test.ts; the loop-start personal
+      // autonomous refusal (flow/loop.ts) stays as the journaled-seed
+      // safety net.
+      const configAutonomous =
+        mode === 'work' && config.modes?.work?.autonomous === true
       if (parsed.autonomous || configAutonomous) {
         const resolution = resolveAutonomy(
           parsed.autonomous,
