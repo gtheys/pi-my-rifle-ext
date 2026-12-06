@@ -15,6 +15,7 @@ export type SubagentsDataDirName =
   | 'retired'
   | 'tool-effects'
   | 'peer-bindings'
+  | 'model-sets'
 
 export const SUBAGENTS_DATA_DIR_NAMES: readonly SubagentsDataDirName[] = [
   'results',
@@ -29,6 +30,7 @@ export const SUBAGENTS_DATA_DIR_NAMES: readonly SubagentsDataDirName[] = [
   'retired',
   'tool-effects',
   'peer-bindings',
+  'model-sets',
 ]
 
 /** Durable data root for pi-interactive-subagents: <agentDir>/pi-subagents/. */
