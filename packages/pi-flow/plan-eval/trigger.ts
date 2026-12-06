@@ -24,6 +24,13 @@
 // the mode-aware writer, so no direct recordRunEvent fallback is needed —
 // unlike the tool, which keeps one for bare-deps callers). Decision support
 // only: no gate, no routing — the pause lands regardless of the outcome.
+// PMR-VVG8: the auto half is also TIME-BOUNDED — the exec seam handed to
+// the core is wrapped in budgetCappedExec (total command-clean wall time
+// ≤ AUTO_COMMAND_BUDGET_MS unless overridden), so a custom command-clean
+// rubric cannot hold the spec-approval pause open for the eval-core 600 s
+// per-command default; capped checks fail their own dimension with a
+// budget reason and the pause note lands promptly. The manual plan_eval
+// tool keeps the plain seams (a human invoked it and is watching).
 import { readFile as fsReadFile } from 'node:fs/promises'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
@@ -35,6 +42,7 @@ import type {
 } from '../run-state.ts'
 import { readLatestPlanEvalRecord, readRunPhaseFeatures } from '../run-state.ts'
 import type { Exec } from '../shared/diff-base.ts'
+import { productionEvalExec } from '../tools/flow-eval.ts'
 import { sha256Hex } from '../validate/gate-target.ts'
 import type { PlanEvalOutcome } from './run.ts'
 import { runPlanEvalCore } from './run.ts'
@@ -72,6 +80,61 @@ interface ResolvedSeams {
   readFile?: (p: string) => Promise<string>
   writeNote?: (ref: string, text: string) => Promise<boolean>
   record?: (event: FlowRunEvent) => Promise<void>
+  commandBudgetMs: number
+}
+
+/**
+ * AIDEV-NOTE: PMR-VVG8 — the total command-clean wall time the AUTO
+ * trigger's eval may spend before the remaining commands are refused.
+ * The shipped default plan rubric has no command-clean checks (pinned in
+ * test/plan-eval-run.test.ts), so this only bounds the opt-in case: a
+ * custom command-clean override rubric at the spec-approval pause. The
+ * manual plan_eval tool is deliberately NOT capped.
+ */
+export const AUTO_COMMAND_BUDGET_MS = 300_000
+
+/**
+ * AIDEV-NOTE: PMR-VVG8 — the auto-half command-time bound. Wraps the exec
+ * seam the auto trigger hands to runPlanEvalCore so the TOTAL wall time of
+ * the eval's command-clean checks stays within `budgetMs`. Three legs, all
+ * measured against the cumulative time actually spent inside awaited exec
+ * calls:
+ * 1. budget spent → the next command is REFUSED without running (a thrown
+ *    Error; runCommandClean words it `command failed to run: …` and the
+ *    check fails its own dimension — the eval still scores and the pause
+ *    note lands promptly);
+ * 2. an explicit per-call timeoutMs larger than the remaining budget is
+ *    shrunk to it, so the in-flight command cannot extend the total past
+ *    the cap (productionEvalExec translates the seam's timeoutMs into Pi's
+ *    `timeout` key, whose kill runCommandClean words as a timeout);
+ * 3. a call without an explicit timeoutMs gets the remaining budget, so
+ *    "unbounded" can never slip through the seam.
+ */
+export function budgetCappedExec(exec: Exec, budgetMs: number): Exec {
+  let spentMs = 0
+  return async (cmd, args, options) => {
+    if (spentMs >= budgetMs) {
+      throw new Error(
+        `plan-eval auto command budget exhausted (${spentMs} ms spent of the ${budgetMs} ms total cap) — the remaining command-clean checks were skipped so the spec-approval pause is not held open`,
+      )
+    }
+    const remainingMs = budgetMs - spentMs
+    let boundedOptions: { cwd?: string; timeoutMs?: number } | undefined =
+      options
+    if (
+      options === undefined ||
+      options.timeoutMs === undefined ||
+      options.timeoutMs > remainingMs
+    ) {
+      boundedOptions = { ...options, timeoutMs: remainingMs }
+    }
+    const startedAt = Date.now()
+    try {
+      return await exec(cmd, args, boundedOptions)
+    } finally {
+      spentMs += Date.now() - startedAt
+    }
+  }
 }
 
 function reasonOf(error: unknown): string {
@@ -226,8 +289,25 @@ async function runPlanEvalForRef(
     }
   }
 
+  // AIDEV-NOTE: PMR-VVG8 — the command-time bound rides THIS seam hand-off
+  // only: whichever exec the core would use (the injected test seam or the
+  // production productionEvalExec bridge) is wrapped in budgetCappedExec,
+  // so the auto half is bounded on BOTH paths while the manual plan_eval
+  // tool keeps the plain seams. Uniform wrapping is safe: the seam only
+  // ever carries command-clean calls (the rubric resolver probes git
+  // through pi.exec directly), and with no command checks in the rubric it
+  // is a pass-through.
+  let boundedExec: Exec
+  if (seams.exec !== undefined) {
+    boundedExec = budgetCappedExec(seams.exec, seams.commandBudgetMs)
+  } else {
+    boundedExec = budgetCappedExec(
+      productionEvalExec(pi),
+      seams.commandBudgetMs,
+    )
+  }
   const outcome = await runPlanEvalCore(pi, ref, planPath, {
-    exec: seams.exec,
+    exec: boundedExec,
     readFile: seams.readFile,
     writeNote: seams.writeNote,
   })
@@ -261,6 +341,9 @@ export function createPlanEvalTrigger(
     readFile?: (p: string) => Promise<string>
     writeNote?: (ref: string, text: string) => Promise<boolean>
     record?: (event: FlowRunEvent) => Promise<void>
+    // AIDEV-NOTE: PMR-VVG8 — total command-clean wall time the auto eval
+    // may spend (budgetCappedExec above); default AUTO_COMMAND_BUDGET_MS.
+    commandBudgetMs?: number
   } = {},
 ): (ref: string) => Promise<PlanEvalRunOutcome> {
   const seams: ResolvedSeams = {
@@ -273,6 +356,7 @@ export function createPlanEvalTrigger(
     readFile: deps.readFile,
     writeNote: deps.writeNote,
     record: deps.record,
+    commandBudgetMs: deps.commandBudgetMs ?? AUTO_COMMAND_BUDGET_MS,
   }
   // AIDEV-NOTE: PMR-8W15 — belt and braces: ANY throw above collapses to a
   // 'failed' outcome (the loop-settle caller wraps a throwing dep again —
