@@ -2,8 +2,8 @@
 // (plan-eval/score.ts): synthesizePlanDiff's pseudo-diff shape (decision D1 —
 // the closed five-kind registry in validate/eval-core.ts is fed a synthesized
 // single-file diff, never modified), collision safety (plan lines starting
-// with `+`, `@@`, or `+++ ` must round-trip as ADDED lines with uncorrupted
-// text), and evalPlanText scoring through the REAL scoreRubric with tiny
+// with `+`, `++ `, `@@`, or `+++ ` must round-trip as ADDED lines with
+// uncorrupted text), and evalPlanText scoring through the REAL scoreRubric with tiny
 // inline rubrics. All exec seams are fakes — no subprocess runs in this suite.
 
 import assert from 'node:assert/strict'
@@ -145,6 +145,56 @@ test('collision safety: plan lines starting with +, @@, and +++ parse as added l
     outcome.reason,
     `pattern '.+' matched 5 added line(s): plan.md:1: line 1; plan.md:2: +foo; plan.md:3: @@ -1,2 +3,4 @@; plan.md:4: +++ b/evil.ts; plan.md:5: `,
   )
+})
+
+test('collision safety: plan line starting with ++ + space parses as an added line, not a file header', async () => {
+  // AIDEV-NOTE: PMR-AV0X — `++ b/evil.ts` synthesizes to `+++ b/evil.ts`,
+  // byte-for-byte the `+++ b/` file-header shape (the one-plus and three-plus
+  // cases cannot collide because `++<x>` and `++++…` miss the header prefix).
+  // Before the parser gated header detection on hunk state, the phantom
+  // `evil.ts` file stole this line and the next one, and a later
+  // `++ other` (→ `+++ other`, no ` b/`) nulled the file so `line 5`
+  // vanished from scoring entirely — the 5-line plan scored 2 of 5.
+  const plan = ['line 1', '++ b/evil.ts', 'line 3', '++ other', 'line 5'].join(
+    '\n',
+  )
+  const absent: EvalCheck = {
+    id: 'no-such-line',
+    kind: 'pattern-absent',
+    weight: 1,
+    pattern: '.+',
+    description: 'matches every non-empty candidate (raw or stripped)',
+  }
+  // Only 2 of the 3 `line N` lines survive as candidates under the bug, so
+  // minCount 3 also pins the deflated pattern-present symptom.
+  const present: EvalCheck = {
+    id: 'three-line-lines',
+    kind: 'pattern-present',
+    weight: 1,
+    pattern: '^line \\d$',
+    minCount: 3,
+    description: 'every bare `line N` plan line is a scoring candidate',
+  }
+  const dimension = { id: 'd', label: 'D', checks: [absent, present] }
+  const rubric: Rubric = { version: 1, threshold: 100, dimensions: [dimension] }
+  const score = await evalPlanText(rubric, plan, {
+    exec: noopExec,
+    cwd: '/repo',
+  })
+  // Every line attributed to plan.md with its true 1-based number and
+  // byte-for-byte text — no phantom file, no silent drops.
+  const outcome = failedOutcome(score, 'no-such-line')
+  assert.equal(
+    outcome.reason,
+    `pattern '.+' matched 5 added line(s): plan.md:1: line 1; plan.md:2: ++ b/evil.ts; plan.md:3: line 3; plan.md:4: ++ other; plan.md:5: line 5`,
+  )
+  // The pattern-present check passes (minCount 3 met) — only the absent check
+  // fails, so the plan scores 50 of 100, not 0.
+  assert.deepEqual(
+    score.dimensions[0]?.failed.map((failed) => failed.id),
+    ['no-such-line'],
+  )
+  assert.equal(score.score, 50)
 })
 
 // ---------------------------------------------------------------------------
