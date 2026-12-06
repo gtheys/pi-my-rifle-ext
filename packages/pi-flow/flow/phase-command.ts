@@ -99,7 +99,16 @@ export async function commandPhaseInput(
     // the same source the plan-tool resolvers use, so /brainstorm writes to
     // <artifactRoot>/<origin-name>/… instead of a per-worktree junk dir.
     repoName: await getRepoName(pi),
-    workRoots: config.workRoots ?? [],
+    // AIDEV-NOTE: PMR-JC49 — the devctl scripts parent resolves from the
+    // MERGED mode registry, not the raw legacy alias: resolveModeRegistry
+    // applies the alias (top-level workRoots fills modes.work.roots when
+    // that block omits roots), so a modes-only work config keeps the
+    // scripts dir too. The WORK mode's roots — never
+    // registry.modes[input.mode].roots — because the personal cluster
+    // ladder embeds the devctl scripts as well (PMR-P6X1). The field keeps
+    // its name and the ISC-9 rule: scripts live at
+    // <workRoot>/sh-devctl/scripts.
+    workRoots: registry.modes.work.roots,
     // AIDEV-NOTE: PMR-M4D5 — the CURRENT mode's artifactRoot from the mode
     // registry (modes.<mode>.artifactRoot): brainstormPrompt sources the
     // artifact dir from it. Live-config read at input-build time (resolver

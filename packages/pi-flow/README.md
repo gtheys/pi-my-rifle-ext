@@ -171,9 +171,9 @@ checkout) instead of machine-wide.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is `work` mode. Legacy alias: fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence. The first entry is also the parent of the sh-devctl repo (the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts`) |
+| `workRoots` | `string[]` (optional legacy alias) | absent unless a config layer declares it | Absolute path prefixes; a git toplevel under any prefix is `work` mode. Legacy alias: fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence. The first entry is also the parent of the sh-devctl repo (the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts`) |
 | `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5). Per mode: `roots`, `artifactRoot`, `features` (per-phase blocks `plan` / `implement` / `validate` / `feedback`, PMR-E3HC) — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad `specPath`/`humanGate`/`deviationGate`/`basePin`/`defaultMode` value is a config error naming the key path |
-| `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins |
+| `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins. For `work`, the first root is also the sh-devctl scripts parent — the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts` from the merged roots (PMR-JC49), so a modes-only config needs no `workRoots` alias |
 | `modes.<mode>.artifactRoot` | `string` | unset (repo-local fallback) | External root for this mode's flow documents (plans/specs/notes/brainstorm): `<artifactRoot>/<repo>/…`; absent = repo-local `<git-toplevel>/…` fallback. Read live by the resolver tools (they serve standalone use outside flows); `/flow` gates and prompts read the journaled feature snapshot instead, so a mid-flow edit can move only where the next file lands |
 | `modes.work.autonomous` | `boolean` (work mode only) | unset (= `false`) | Always-on work autonomy (PMR-CPZK): `true` makes every work run autonomous — no `--autonomous` flag needed (the flag is the per-run alternative; either alone enables, `resolveAutonomy` in `flow/args.ts`). Mode-scoped read (PMR-ZNDM): the `/flow` entry gate reads the key only when the resolved mode is `work` — personal runs are never gated by it (plain gated personal `/flow` proceeds normally). `modes.personal.autonomous: true` is a config error (`readConfigFile`) — personal mode stays gated; ungated personal runs use `--yolo`. The resolved bit is journaled at run start and epoch-read by the gates (fail-closed), and a work config whose validate `humanGate` is `"human"` conflicts with autonomy — the run refuses at start |
 | `modes.<mode>.features.plan.jiraRefs` | `boolean` | work `true`, personal `false` | `/flow` accepts Jira IDs (with the local-epic pull-in) and brainstorm classifies Jira-shaped topics as tickets |
@@ -313,7 +313,8 @@ The `modes` block above spells out the built-in defaults explicitly — omit
 the whole block (and `defaultMode`) and behavior is identical. Absent
 `modes.<mode>.artifactRoot` = repo-local fallback and `modes.work.autonomous`
 is unset by default (gated runs), so neither has a value to show here;
-`workRoots` seeds `[]` when absent and fills
+`workRoots` appears in the merged config only when some layer declares it
+(the load merge fabricates no default — PMR-JC49) and fills
 `modes.work.roots` only when that block omits `roots`.
 
 ### Durable run server
