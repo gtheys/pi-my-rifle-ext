@@ -23,7 +23,7 @@
  *   - Output truncated to 50 KB / 2000 lines.
  */
 
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { basename } from 'node:path'
 import type {
   ExtensionAPI,
@@ -37,6 +37,16 @@ import {
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui'
 import { Type } from 'typebox'
+import {
+  buildIdentityLine,
+  gatherIdentity,
+} from '../desktop-notify/identity.ts'
+import {
+  type DesktopNotifyConfig,
+  dispatchNotification,
+  loadConfig,
+} from '../desktop-notify/notify.ts'
+import { loadState } from '../desktop-notify/state.ts'
 import { withUILock } from '../shared/ui-lock.ts'
 
 const ROOT_PROMPT_TIMEOUT_MS = 60_000
@@ -322,39 +332,52 @@ function showSudoPrompt(
 }
 
 // ── Attention notifications ─────────────────────────────────────────────────
-// AIDEV-NOTE: fired when the prompt starts waiting on the user — desktop
-// (notify-send) + herdr (when inside a herdr session). Best-effort and
-// fire-and-forget: a missing daemon/server must never block the prompt.
-function notifyAttention(command: string, cwd: string): void {
-  const summary = `pi needs attention — ${basename(cwd)}`
-  const firstLine = command.split('\n')[0] ?? ''
-  const body =
-    firstLine.length > 120 ? `${firstLine.slice(0, 120)}…` : firstLine
-  execFile(
-    'notify-send',
-    [
-      '--app-name=pi',
-      '--icon=utilities-terminal',
-      '--urgency=critical',
-      summary,
-      `Root approval: ${body}`,
-    ],
-    () => {},
-  ).unref()
-  if (process.env.HERDR_ENV === '1') {
-    execFile(
-      'herdr',
-      [
-        'notification',
-        'show',
-        summary,
-        '--body',
-        `Root approval: ${body}`,
-        '--sound',
-        'request',
-      ],
-      () => {},
-    ).unref()
+// AIDEV-NOTE: PMR-DNF3 — sudo approvals ride the shared desktop-notify
+// funnel: dispatchNotification honors the master /notify toggle (state.ts,
+// read fresh from the session entry log via loadState per D6 — no shared
+// mutable module state) and the user's channel config (config.ts), so
+// `/notify off` and a disabled channel silence this ping too. Important
+// class: no verbosity gate and no notifyOnPrompt check. The critical urgency
+// (--urgency=critical for notify-send) and herdr request sound survive via
+// DispatchOptions. Fire-and-forget: the call site uses `void` and every
+// failure is swallowed here — a notification must never block or fail
+// sudo_run.
+export async function notifyAttention(
+  command: string,
+  ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>,
+): Promise<void> {
+  try {
+    const state = loadState(ctx.sessionManager.getEntries())
+    if (!state.enabled) return
+    let config: DesktopNotifyConfig = {}
+    try {
+      config = await loadConfig(ctx.cwd)
+    } catch {
+      // desktop-notify already reported the malformed config at its session
+      // start; keep {} so the approval still pages on default channels.
+    }
+    const summary = `pi needs attention — ${basename(ctx.cwd)}`
+    const firstLine = command.split('\n')[0] ?? ''
+    let truncated = firstLine
+    if (firstLine.length > 120) {
+      truncated = `${firstLine.slice(0, 120)}…`
+    }
+    const parts = await gatherIdentity({
+      cwd: ctx.cwd,
+      sessionName: ctx.sessionManager.getSessionName(),
+      env: process.env,
+    })
+    const line = buildIdentityLine(parts)
+    let body = `Root approval: ${truncated}`
+    if (line !== '') {
+      body = `${body}\n${line}`
+    }
+    await dispatchNotification(config, summary, body, {
+      urgency: 'critical',
+      sound: 'request',
+    })
+  } catch {
+    // best-effort: a notification failure must never break sudo_run
   }
 }
 
@@ -441,7 +464,7 @@ export default function (pi: ExtensionAPI): void {
         details: makeDetails(command, reason, { outcome: 'awaiting-approval' }),
       })
 
-      notifyAttention(command, ctx.cwd)
+      void notifyAttention(command, ctx)
 
       const overlay = await withUILock(() =>
         showSudoPrompt(ctx, command, reason),

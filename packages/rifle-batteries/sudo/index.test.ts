@@ -1,4 +1,16 @@
 import { describe, expect, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import path, { basename } from 'node:path'
 import type {
   ExtensionAPI,
   ExtensionToolContext,
@@ -11,6 +23,7 @@ import sudoRun, {
   isSubagentSession,
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
+  notifyAttention,
   truncate,
 } from './index.ts'
 
@@ -292,6 +305,316 @@ describe('sudo_run subagent guard', () => {
       restoreEnv('PI_SUBAGENT_SESSION', savedSession)
       restoreEnv('PI_SUBAGENT_ID', savedId)
       restoreEnv('PATH', savedPath)
+    }
+  })
+})
+
+// AIDEV-NOTE: PMR-DNF3 2.3 — end-to-end ledger harness for the rerouted
+// notifyAttention. Real fake binaries on a tmpdir PATH (NOT mock.module): a
+// `notify-send` and a `herdr` node script append `{channel, args}` JSON lines
+// to a shared ledger file so the test pins the EXACT argv the shared funnel
+// produces. PI_CODING_AGENT_DIR is isolated (empty) so loadConfig returns {}
+// (desktop + herdr default-enabled, ntfy absent); HERDR_ENV=1 arms the herdr
+// channel. gatherIdentity's git call is real — a plain tmpdir has no .git so
+// branch degrades to undefined (the "repo + session only" AC case); a
+// git-init'd tmpdir shows the branch. HERDR_PANE_ID is controlled per case.
+// Env mutations are saved/restored in finally (bun isolates each file's env,
+// but within this file a leaked PATH/HERDR_ENV would poison sibling cases).
+function makeBinLedger(): {
+  binDir: string
+  ledger: string
+  cleanup: () => void
+} {
+  const root = mkdtempSync(path.join(tmpdir(), 'sudo-ledger-'))
+  const binDir = path.join(root, 'bin')
+  mkdirSync(binDir)
+  const ledger = path.join(root, 'ledger.jsonl')
+  writeFileSync(ledger, '', 'utf8')
+  for (const channel of ['notify-send', 'herdr']) {
+    const script = [
+      '#!/usr/bin/env node',
+      'const fs = require("node:fs");',
+      'const ledger = process.env.PMR_DNF3_LEDGER;',
+      'const channel = process.argv[1].split("/").pop();',
+      'const args = process.argv.slice(2);',
+      'fs.appendFileSync(ledger, JSON.stringify({ channel, args }) + "\\n");',
+      '',
+    ].join('\n')
+    const bin = path.join(binDir, channel)
+    writeFileSync(bin, script, 'utf8')
+    // node scripts are executable via their shebang; chmod keeps the kernel
+    // happy across umask settings.
+    chmodSync(bin, 0o755)
+  }
+  return {
+    binDir,
+    ledger,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  }
+}
+
+function readLedger(
+  ledger: string,
+): Array<{ channel: string; args: string[] }> {
+  if (!existsSync(ledger)) return []
+  return readFileSync(ledger, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+    .map((l) => JSON.parse(l) as { channel: string; args: string[] })
+}
+
+// Real git on this machine: init a repo and make one commit on `branch` so
+// gatherIdentity's currentBranch resolves it (an empty HEAD prints the
+// literal 'HEAD' which identity.ts treats as no branch).
+function gitInitWithCommit(cwd: string, branch: string): void {
+  const git = (args: string[]) =>
+    execFileSync('git', args, { cwd, stdio: 'ignore' })
+  git(['init', '-q'])
+  git(['config', 'user.email', 'test@example.com'])
+  git(['config', 'user.name', 'test'])
+  writeFileSync(path.join(cwd, 'a.txt'), 'a\n', 'utf8')
+  git(['add', 'a.txt'])
+  git(['commit', '-q', '-m', 'init'])
+  git(['checkout', '-q', '-b', branch])
+}
+
+function makeNotifyCtx(
+  cwd: string,
+  entries: Array<Record<string, unknown>>,
+  sessionName: string,
+) {
+  return {
+    cwd,
+    sessionManager: {
+      getEntries: () => entries,
+      getSessionName: () => sessionName,
+    },
+  } as unknown as Parameters<typeof notifyAttention>[1]
+}
+
+async function withLedgerEnv(
+  binDir: string,
+  ledger: string,
+  extra: Record<string, string | undefined>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const saved: Record<string, string | undefined> = {
+    PATH: process.env.PATH,
+    HERDR_ENV: process.env.HERDR_ENV,
+    HERDR_PANE_ID: process.env.HERDR_PANE_ID,
+    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
+    PMR_DNF3_LEDGER: process.env.PMR_DNF3_LEDGER,
+  }
+  const agentDir = mkdtempSync(path.join(tmpdir(), 'sudo-agent-'))
+  process.env.PATH = `${binDir}:${saved.PATH ?? ''}`
+  process.env.HERDR_ENV = '1'
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  process.env.PMR_DNF3_LEDGER = ledger
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+  try {
+    await run()
+  } finally {
+    for (const [k, v] of Object.entries(saved)) restoreEnv(k, v)
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+}
+
+describe('notifyAttention shared-funnel reroute (PMR-DNF3 2.3)', () => {
+  test('master toggle off → no ledger writes', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    try {
+      await withLedgerEnv(
+        binDir,
+        ledger,
+        { HERDR_PANE_ID: undefined },
+        async () => {
+          const ctx = makeNotifyCtx(
+            mkdtempSync(path.join(tmpdir(), 'sudo-cwd-')),
+            [
+              {
+                type: 'custom',
+                customType: 'desktop-notify-state',
+                data: { enabled: false },
+              },
+            ],
+            'sess',
+          )
+          await notifyAttention('echo hi', ctx)
+        },
+      )
+      expect(readLedger(ledger)).toEqual([])
+    } finally {
+      cleanup()
+    }
+  })
+
+  test('enabled → critical notify-send + herdr request argv with exact shape', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    const cwd = mkdtempSync(path.join(tmpdir(), 'sudo-cwd-'))
+    try {
+      await withLedgerEnv(binDir, ledger, { HERDR_PANE_ID: 'p1' }, async () => {
+        const ctx = makeNotifyCtx(cwd, [], 'unit-sess')
+        await notifyAttention('apt-get install foo', ctx)
+      })
+      const rows = readLedger(ledger)
+      const summary = `pi needs attention — ${basename(cwd)}`
+      const body = `Root approval: apt-get install foo\nrepo ${basename(cwd)} · session unit-sess · pane p1`
+      const desktop = rows.find((r) => r.channel === 'notify-send')
+      const herdr = rows.find((r) => r.channel === 'herdr')
+      expect(desktop?.args).toEqual([
+        '--app-name=pi',
+        '--icon=utilities-terminal',
+        '--urgency=critical',
+        summary,
+        body,
+      ])
+      expect(herdr?.args).toEqual([
+        'notification',
+        'show',
+        summary,
+        '--body',
+        body,
+        '--sound',
+        'request',
+      ])
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      cleanup()
+    }
+  })
+
+  test('git repo in tmpdir → branch shown in the identity line', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    const cwd = mkdtempSync(path.join(tmpdir(), 'sudo-git-'))
+    try {
+      gitInitWithCommit(cwd, 'feature/dnf3')
+      await withLedgerEnv(
+        binDir,
+        ledger,
+        { HERDR_PANE_ID: undefined },
+        async () => {
+          const ctx = makeNotifyCtx(cwd, [], 'git-sess')
+          await notifyAttention('true', ctx)
+        },
+      )
+      const desktop = readLedger(ledger).find(
+        (r) => r.channel === 'notify-send',
+      )
+      const body = desktop?.args[4] ?? ''
+      expect(body).toContain('branch feature/dnf3')
+      expect(body).toContain(`repo ${basename(cwd)}`)
+      expect(body).toContain('session git-sess')
+      expect(body).not.toContain('pane')
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      cleanup()
+    }
+  })
+
+  test('plain tmpdir → repo + session only (no branch, no pane)', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    const cwd = mkdtempSync(path.join(tmpdir(), 'sudo-plain-'))
+    try {
+      await withLedgerEnv(
+        binDir,
+        ledger,
+        { HERDR_PANE_ID: undefined },
+        async () => {
+          const ctx = makeNotifyCtx(cwd, [], 'plain-sess')
+          await notifyAttention('ls', ctx)
+        },
+      )
+      const desktop = readLedger(ledger).find(
+        (r) => r.channel === 'notify-send',
+      )
+      const body = desktop?.args[4] ?? ''
+      expect(body).toBe(
+        `Root approval: ls\nrepo ${basename(cwd)} · session plain-sess`,
+      )
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      cleanup()
+    }
+  })
+
+  test('long first command line truncated at 120 with ellipsis', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    const cwd = mkdtempSync(path.join(tmpdir(), 'sudo-long-'))
+    const long = 'x'.repeat(200)
+    try {
+      await withLedgerEnv(
+        binDir,
+        ledger,
+        { HERDR_PANE_ID: undefined },
+        async () => {
+          const ctx = makeNotifyCtx(cwd, [], 's')
+          await notifyAttention(long, ctx)
+        },
+      )
+      const desktop = readLedger(ledger).find(
+        (r) => r.channel === 'notify-send',
+      )
+      const body = desktop?.args[4] ?? ''
+      const first = `Root approval: ${'x'.repeat(120)}…`
+      expect(body.startsWith(first)).toBe(true)
+      expect(body).not.toContain('x'.repeat(121))
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      cleanup()
+    }
+  })
+
+  test('broken config → still dispatches on default channels', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    const cwd = mkdtempSync(path.join(tmpdir(), 'sudo-badcfg-'))
+    try {
+      const bad = path.join(cwd, '.pi', 'pi-rifle-batteries', 'desktop-notify')
+      mkdirSync(bad, { recursive: true })
+      writeFileSync(path.join(bad, 'config.json'), '{ not json', 'utf8')
+      await withLedgerEnv(
+        binDir,
+        ledger,
+        { HERDR_PANE_ID: undefined },
+        async () => {
+          const ctx = makeNotifyCtx(cwd, [], 's')
+          await notifyAttention('id', ctx)
+        },
+      )
+      const rows = readLedger(ledger)
+      expect(rows.some((r) => r.channel === 'notify-send')).toBe(true)
+      expect(rows.some((r) => r.channel === 'herdr')).toBe(true)
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      cleanup()
+    }
+  })
+
+  test('never rejects when a dependency throws (sessionManager.getEntries)', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    try {
+      await withLedgerEnv(
+        binDir,
+        ledger,
+        { HERDR_PANE_ID: undefined },
+        async () => {
+          const ctx = {
+            cwd: '/nope',
+            sessionManager: {
+              getEntries: () => {
+                throw new Error('boom')
+              },
+              getSessionName: () => 's',
+            },
+          } as unknown as Parameters<typeof notifyAttention>[1]
+          await expect(notifyAttention('x', ctx)).resolves.toBeUndefined()
+        },
+      )
+      expect(readLedger(ledger)).toEqual([])
+    } finally {
+      cleanup()
     }
   })
 })
