@@ -71,6 +71,19 @@
     "notifyOnPrompt": {
       "type": "boolean",
       "description": "Also notify (all enabled channels, ignoring the idle threshold) when Pi shows a blocking user prompt — select/confirm/input/editor/custom via ui_prompt_start. Default true"
+    },
+    "verbosity": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "quiet"
+        },
+        {
+          "type": "string",
+          "const": "all"
+        }
+      ],
+      "description": "Notification verbosity: quiet = important only (blocking prompts, sudo approvals, pi-flow stops); all = also ping on every finished run. Default quiet"
     }
   }
 }

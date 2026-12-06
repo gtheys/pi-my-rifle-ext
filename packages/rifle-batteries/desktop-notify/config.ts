@@ -97,6 +97,15 @@ export const DesktopNotifyConfigSchema = Type.Object({
         'Also notify (all enabled channels, ignoring the idle threshold) when Pi shows a blocking user prompt — select/confirm/input/editor/custom via ui_prompt_start. Default true',
     }),
   ),
+  // AIDEV-NOTE: PMR-DNF3 1.4 — the member stays Optional (no schema default)
+  // so existing configs load unchanged; the quiet default is enforced in
+  // code via resolveVerbosity (state.ts) — same notifyOnPrompt pattern.
+  verbosity: Type.Optional(
+    Type.Union([Type.Literal('quiet'), Type.Literal('all')], {
+      description:
+        'Notification verbosity: quiet = important only (blocking prompts, sudo approvals, pi-flow stops); all = also ping on every finished run. Default quiet',
+    }),
+  ),
 })
 
 export type DesktopNotifyConfig = Static<typeof DesktopNotifyConfigSchema>
