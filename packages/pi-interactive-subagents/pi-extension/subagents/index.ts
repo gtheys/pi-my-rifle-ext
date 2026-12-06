@@ -624,9 +624,11 @@ function resolveLaunchBehavior(
  *      driven by the user in their own pane (planner, iterate/fork) and
  *      stall pings are noise.
  *
- * When no agent defs exist at all (bare `subagent({ name, task })` call,
- * typical for `/iterate` with `fork: true`), `autoExit` is undefined and the
- * subagent is treated as interactive — matching the intent of iterate.
+ * When no agent defs exist (`fork: true` with no `agent` — the `/iterate`
+ * call), `autoExit` is undefined and the subagent is treated as
+ * interactive — matching the intent of iterate. Bare non-fork spawns no
+ * longer reach this null-defs case: `resolveBareSpawnAgent` defaults them
+ * to the bundled worker agent before defs are loaded.
  */
 function resolveEffectiveInteractive(
   params: Static<typeof SubagentParams>,
@@ -635,6 +637,29 @@ function resolveEffectiveInteractive(
   if (params.interactive != null) return params.interactive
   if (agentDefs?.interactive != null) return agentDefs.interactive
   return !(agentDefs?.autoExit ?? false)
+}
+
+// AIDEV-NOTE (bare-spawn-worker-default): a `subagent()` spawn with no
+// `agent` and no `fork` used to resolve null defs — no auto-exit, no
+// worker conventions — so the child stranded idle after its turn and the
+// parent was never woken (incident: assignment fb4332d0). Bare non-fork
+// spawns now default to the bundled `worker` agent. `fork: true` with no
+// agent is deliberately exempt — that is the `/iterate` flow, which wants
+// the parent conversation with no role defs. Callers MUST apply this
+// default AFTER the rolePrefixWithoutAgent refusal (PMR-SBJC/C0WG):
+// defaulting first would fill in `agent` and silently silence the hard
+// refusal for role-prefixed names like "scout: X".
+export function resolveBareSpawnAgent(params: {
+  agent?: string
+  fork?: boolean
+}): string | undefined {
+  if (params.agent != null) {
+    return params.agent
+  }
+  if (params.fork) {
+    return undefined
+  }
+  return 'worker'
 }
 
 function loadAgentDefaults(agentName: string): AgentDefaults | null {
@@ -2280,6 +2305,7 @@ export function decideResumeReattach(input: {
 
 export const __test__ = {
   loadAgentDefaults,
+  resolveBareSpawnAgent,
   discoverAgentDefinitions,
   resolveEffectiveSessionMode,
   resolveLaunchBehavior,
@@ -2592,6 +2618,14 @@ async function launchSubagent(
     )
   }
 
+  // AIDEV-NOTE (bare-spawn-worker-default): the resolved agent for this
+  // spawn — bare non-fork spawns default to the bundled worker agent.
+  // Applied AFTER the role-prefix refusal above and BEFORE
+  // loadAgentDefaults below; spawnAgent (not params.agent) must flow to
+  // the defs load, PI_SUBAGENT_AGENT, and both assignment-record writes so
+  // future diagnosis sees agent: "worker" in the durable assignment.
+  const spawnAgent = resolveBareSpawnAgent(params)
+
   // AIDEV-NOTE (PMR-YKAC): replay-safe spawn — lookup BEFORE any side
   // effect. A 'starting' assignment record from this parent session with the
   // same name+task is a spawn that crashed after its record write but before
@@ -2606,7 +2640,7 @@ async function launchSubagent(
   const id = spawnIdentity.childId
   const replayed = spawnIdentity.replay
 
-  const agentDefs = params.agent ? loadAgentDefaults(params.agent) : null
+  const agentDefs = spawnAgent ? loadAgentDefaults(spawnAgent) : null
   const effectiveModel = params.model ?? agentDefs?.model
   const effectiveTools = params.tools ?? agentDefs?.tools
   const effectiveSkills = params.skills ?? agentDefs?.skills
@@ -2696,7 +2730,7 @@ async function launchSubagent(
         childId: id,
         name: params.name,
         task: params.task,
-        agent: params.agent,
+        agent: spawnAgent,
         ...(params.subtask !== undefined ? { subtask: params.subtask } : {}),
         sessionFile: subagentSessionFile,
         activityFile,
@@ -2760,8 +2794,8 @@ async function launchSubagent(
   // ~/.local/bin/epimetheus-clean-orphans).
   env.EPIMETHEUS_ENABLED = 'false'
   env.PI_SUBAGENT_NAME = params.name
-  if (params.agent) {
-    env.PI_SUBAGENT_AGENT = params.agent
+  if (spawnAgent) {
+    env.PI_SUBAGENT_AGENT = spawnAgent
   }
   if (agentDefs?.autoExit) {
     env.PI_SUBAGENT_AUTO_EXIT = '1'
@@ -2883,7 +2917,7 @@ async function launchSubagent(
     id,
     name: params.name,
     task: params.task,
-    agent: params.agent,
+    agent: spawnAgent,
     surface: '',
     startTime,
     sessionFile: subagentSessionFile,
