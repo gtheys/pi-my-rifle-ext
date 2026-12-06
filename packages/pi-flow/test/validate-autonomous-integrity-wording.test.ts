@@ -53,7 +53,7 @@ test('work+autonomous: D3 base-integrity failure routes back, never asks the hum
   // route-back wording: reviewed-at marker note + STOP; the loop re-injects
   // implement (bounded retry)
   assert.ok(d3.includes('record the mismatch as an aven note on DP-71'))
-  assert.ok(d3.includes('reviewed-at: <git rev-parse HEAD>'))
+  assert.ok(d3.includes('reviewed-at: <ISO 8601 UTC now>'))
   assert.ok(d3.includes('routes back to implement via the blocker-retry loop'))
   // the tool-call mechanics are untouched
   assert.ok(d3.includes('Compare that base SHA to BASE_SHA (6a); if it'))
@@ -66,7 +66,7 @@ test('work+autonomous: 6a recorded-sha pin failures route back, never ask the hu
   assertNeverAsks(sixA, '6a')
   assert.ok(
     sixA.includes(
-      'record the mismatch as an aven note on DP-71 (append "reviewed-at: <git rev-parse HEAD>") and STOP',
+      'record the mismatch as an aven note on DP-71 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP',
     ),
   )
   assert.ok(
@@ -91,7 +91,7 @@ test('work+autonomous: 6a recorded-sha-integrity cross-check failures route back
   assert.ok(sixA.includes('must EQUAL BASE_SHA'))
   assert.ok(
     sixA.includes(
-      'record that as an aven note on DP-71 (append "reviewed-at: <git rev-parse HEAD>") and STOP',
+      'record that as an aven note on DP-71 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP',
     ),
   )
   assert.ok(

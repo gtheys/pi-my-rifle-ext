@@ -62,8 +62,17 @@ export interface FlowLoopDeps {
    * PMR-69V8: true when an aven review-blockers note ("reviewed-at:") was
    * written at/after sinceIso. Optional + fail-closed: absent or false keeps
    * the plain halt, so a validate failure without blockers never retries.
+   * PMR-4R5W: 'unreadable' = a marker note EXISTS but none of its stamps
+   * parse (neither the reviewed-at field as ISO 8601 / resolvable commit
+   * SHA, nor the note's created= header) — the settle then halts with a
+   * reason naming the note-format problem instead of falling through to the
+   * generic label_miss halt. Booleans keep their old meaning so existing
+   * harnesses and consumers need no changes.
    */
-  hasFreshBlockers?(ref: string, sinceIso: string): Promise<boolean>
+  hasFreshBlockers?(
+    ref: string,
+    sinceIso: string,
+  ): Promise<boolean | 'unreadable'>
   /**
    * AIDEV-NOTE: PMR-CPZK 3.4 — true when the ref's CURRENT run epoch ends in
    * a journaled autonomy pause: the flow_decision_pause tool's

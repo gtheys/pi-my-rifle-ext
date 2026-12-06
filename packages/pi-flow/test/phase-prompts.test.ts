@@ -1031,7 +1031,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
    "validated by human, <today's date>" and report validation complete (the
    review gate runs next).
 5. On "fail": ask the human for a short failure description, record it as an
-   aven note on TP-1 (append "reviewed-at: <git rev-parse HEAD>") and
+   aven note on TP-1 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and
    STOP — the flow loop re-runs implement automatically.
 
 Review gate — run ONLY after validation has fully passed:
@@ -1077,7 +1077,7 @@ Review gate — run ONLY after validation has fully passed:
 8. Read the count. NEVER treat a missing or malformed count as 0 — a
    malformed artifact means call the review tool again, not silent landing.
    On blockers_count > 0: record each blocker as an aven note on TP-1
-   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — the
+   (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — the
    flow loop re-runs implement automatically (retry budget applies); do not
    run implement yourself. When blockers_count is 0, the deviation gate
    below runs next. Journal the verdict with the flow_submit tool using
@@ -1122,8 +1122,7 @@ D5. Route on the returned deviations_count:
      either way. On "accept": call the flow_phase_complete tool with
      ref=TP-1 and phase="validate" — the loop then advances to the
      feedback phase, which owns the PR delivery. On "fix": record the deviation
-     report as an aven note on TP-1 (append "reviewed-at: <git rev-parse
-     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     report as an aven note on TP-1 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — do not land. The flow loop re-runs implement
      automatically and points the agent at that note.`
 
 test('validate: non-yolo personal prompt is byte-identical to the post-PMR-V31Z-1.2 text (yolo 4.2)', async () => {
@@ -1373,7 +1372,7 @@ Review gate — run ONLY after validation has fully passed:
    and output.phase="validate" (registered evidence-only name for the
    flow_land authorization plus the landing command; advisory only).
 10. If blockers_count > 0: record each blocker as an aven note on TP-1
-   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — do
+   (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — do
    not land. The flow loop re-runs implement automatically (retry budget
    applies); do not run implement yourself.
 
@@ -1408,8 +1407,7 @@ D5. Route on the returned deviations_count:
      for the answer. Record the human decision as an aven note on TP-1
      either way. On "accept": proceed to flow_phase_complete with ref=TP-1
      and phase="validate", then flow_land. On "fix": record the deviation
-     report as an aven note on TP-1 (append "reviewed-at: <git rev-parse
-     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     report as an aven note on TP-1 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — do not land. The flow loop re-runs implement
      automatically and points the agent at that note.`
 
 const PERSONAL_VALIDATE_EXPECTED = `Validate phase (PIV flow). Mode: personal. Ref: TP-1.
@@ -1436,7 +1434,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
    "validated by human, <today's date>" and report validation complete (the
    review gate runs next).
 5. On "fail": ask the human for a short failure description, record it as an
-   aven note on TP-1 (append "reviewed-at: <git rev-parse HEAD>") and
+   aven note on TP-1 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and
    STOP — the flow loop re-runs implement automatically.
 
 Review gate — run ONLY after validation has fully passed:
@@ -1482,7 +1480,7 @@ Review gate — run ONLY after validation has fully passed:
 8. Read the count. NEVER treat a missing or malformed count as 0 — a
    malformed artifact means call the review tool again, not silent landing.
    On blockers_count > 0: record each blocker as an aven note on TP-1
-   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — the
+   (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — the
    flow loop re-runs implement automatically (retry budget applies); do not
    run implement yourself. When blockers_count is 0, the deviation gate
    below runs next. Journal the verdict with the flow_submit tool using
@@ -1527,8 +1525,7 @@ D5. Route on the returned deviations_count:
      either way. On "accept": call the flow_phase_complete tool with
      ref=TP-1 and phase="validate" — the loop then advances to the
      feedback phase, which owns the PR delivery. On "fix": record the deviation
-     report as an aven note on TP-1 (append "reviewed-at: <git rev-parse
-     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     report as an aven note on TP-1 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — do not land. The flow loop re-runs implement
      automatically and points the agent at that note.`
 
 const workValidateWith = (

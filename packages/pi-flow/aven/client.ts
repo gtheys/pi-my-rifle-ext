@@ -824,31 +824,139 @@ export async function readJiraRef(ref: string): Promise<string | null> {
 // AIDEV-NOTE: PMR-69V8 — pure parser for the flow loop's blockers signal.
 // `aven show --full` prints notes as `note id=… created=<iso>` followed by a
 // `body<<EOF … EOF` block. A note counts as a review-blockers note when its
-// body carries the "reviewed-at:" marker the validate prompt tells the agent
-// to append. Only notes created at/after sinceIso count, so a blockers note
-// from an earlier round never retriggers a retry.
+// body carries the "reviewed-at:" marker the validate prompt's boxed
+// template ships. Only notes fresh at/after sinceIso count, so a blockers
+// note from an earlier round never retriggers a retry.
+// AIDEV-NOTE: PMR-4R5W — lenient stamp resolution: replays proved agents
+// format the field however the old prose suggested it (the placeholder
+// literally showed `git rev-parse HEAD`, so notes carry commit SHAs). A
+// marker note's freshness is decided from EVERY stamp it exposes — the note
+// header's created= time AND the reviewed-at field when it parses as ISO
+// 8601, or, for a SHA-shaped value, the commit time resolved through git
+// (`readFreshBlockers` pre-resolves them; the pure scan stays injectable).
+// Fresh = ANY candidate at/after sinceIso, fail-safe toward MORE review.
+// A marker note with NO parseable candidate at all is 'unreadable' rather
+// than silently skipped: the settle then halts with a reason naming the
+// note format, never the generic label_miss.
+export type BlockersNoteStatus = 'fresh' | 'none' | 'unreadable'
+
+// Anchored heredoc shape (same as parseWorktreeNotes): a pasted
+// "note id=" line inside a body cannot start a new note.
+const NOTE_BLOCK_RE =
+  /^note id=\S+ created=(\S+).*$\n^body<<EOF$\n([\s\S]*?)\n^EOF$/gm
+// The marker line; group 1 is the first non-space token after it.
+const REVIEWED_AT_RE = /^reviewed-at:[ \t]*(\S*)/m
+// Lenient ISO 8601: a date, optionally followed by a time and zone.
+const ISO_8601_RE =
+  /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
+// git short- and full-SHA shape.
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i
+
+function reviewedAtStampMs(
+  value: string,
+  resolveCommitTime: ((sha: string) => string | null) | undefined,
+): number | null {
+  if (ISO_8601_RE.test(value)) {
+    const ms = Date.parse(value)
+    if (!Number.isNaN(ms)) return ms
+  }
+  if (COMMIT_SHA_RE.test(value) && resolveCommitTime !== undefined) {
+    const iso = resolveCommitTime(value)
+    if (iso !== null) {
+      const ms = Date.parse(iso)
+      if (!Number.isNaN(ms)) return ms
+    }
+  }
+  return null
+}
+
+// Pure tri-state scan over `aven show --full` stdout; resolveCommitTime
+// maps a SHA-shaped reviewed-at value to an ISO commit time (null =
+// unresolved, e.g. the git lookup failed or was not attempted).
+export function scanBlockersNote(
+  showFullOutput: string,
+  sinceIso: string,
+  resolveCommitTime?: (sha: string) => string | null,
+): BlockersNoteStatus {
+  const since = Date.parse(sinceIso)
+  if (Number.isNaN(since)) return 'none'
+  let sawUnreadable = false
+  for (const match of showFullOutput.matchAll(NOTE_BLOCK_RE)) {
+    const marker = REVIEWED_AT_RE.exec(match[2] ?? '')
+    if (marker === null) continue
+    let fresh = false
+    let readable = false
+    const created = Date.parse(match[1] ?? '')
+    if (!Number.isNaN(created)) {
+      readable = true
+      if (created >= since) fresh = true
+    }
+    const stamp = reviewedAtStampMs(marker[1] ?? '', resolveCommitTime)
+    if (stamp !== null) {
+      readable = true
+      if (stamp >= since) fresh = true
+    }
+    if (fresh) return 'fresh'
+    if (!readable) sawUnreadable = true
+  }
+  if (sawUnreadable) return 'unreadable'
+  return 'none'
+}
+
+// Boolean convenience over scanBlockersNote: true = a fresh
+// review-blockers note exists. 'unreadable' reads as false here — only
+// scanBlockersNote/readFreshBlockers surface the format problem.
 export function hasBlockersNoteSince(
   showFullOutput: string,
   sinceIso: string,
+  resolveCommitTime?: (sha: string) => string | null,
 ): boolean {
-  const since = Date.parse(sinceIso)
-  if (Number.isNaN(since)) return false
-  // Anchored heredoc shape (same as parseWorktreeNotes): a pasted
-  // "note id=" line inside a body cannot start a new note.
-  const re = /^note id=\S+ created=(\S+).*$\n^body<<EOF$\n([\s\S]*?)\n^EOF$/gm
-  for (const match of showFullOutput.matchAll(re)) {
-    const created = Date.parse(match[1] ?? '')
-    if (Number.isNaN(created) || created < since) continue
-    if (/^reviewed-at:/m.test(match[2] ?? '')) return true
-  }
-  return false
+  return (
+    scanBlockersNote(showFullOutput, sinceIso, resolveCommitTime) === 'fresh'
+  )
 }
 
-// Fail-closed: any aven failure -> false (no retry, the loop halts as before).
+// PMR-4R5W — resolve SHA-shaped reviewed-at values to their commit time,
+// bounded (a ticket with dozens of junk notes must not fan out unbounded
+// git calls). Worktree commits share the main checkout's object database,
+// so the session cwd resolves them. Unresolvable values are simply absent
+// from the map; the created= fallback still decides the note. Exported for
+// the real-git test seam.
+const REVIEWED_AT_SHA_BUDGET = 8
+
+export async function resolveReviewedAtCommitTimes(
+  showFullOutput: string,
+): Promise<Map<string, string>> {
+  const times = new Map<string, string>()
+  const tried = new Set<string>()
+  for (const match of showFullOutput.matchAll(NOTE_BLOCK_RE)) {
+    const value = REVIEWED_AT_RE.exec(match[2] ?? '')?.[1] ?? ''
+    if (!COMMIT_SHA_RE.test(value)) continue
+    if (tried.has(value) || tried.size >= REVIEWED_AT_SHA_BUDGET) continue
+    tried.add(value)
+    try {
+      const { stdout } = await execFileAsync(
+        'git',
+        ['show', '-s', '--format=%cI', value],
+        { timeout: AVEN_TIMEOUT_MS, cwd: avenSessionCwd ?? process.cwd() },
+      )
+      const iso = stdout.trim()
+      if (iso.length > 0) times.set(value, iso)
+    } catch {
+      // wrong repo / GC'd object: leave it unresolved (created= fallback)
+    }
+  }
+  return times
+}
+
+// Fail-closed: any aven failure -> false (no retry, the loop halts as
+// before). PMR-4R5W: 'unreadable' = a marker note exists but NONE of its
+// timestamps parse — the settle halts with a note-format reason instead of
+// falling through to the generic label_miss halt.
 export async function readFreshBlockers(
   ref: string,
   sinceIso: string,
-): Promise<boolean> {
+): Promise<boolean | 'unreadable'> {
   try {
     const args = await avenArgsWithWorkspace(['show', ref, '--full'], ref)
     const { stdout, stderr } = await execFileAsync('aven', args, {
@@ -857,7 +965,15 @@ export async function readFreshBlockers(
     // AIDEV-NOTE: PMR-69V8 — check stderr ONLY: note bodies quote failing
     // tests ("Error: ...") and must not be mistaken for an aven failure.
     if (avenErrorText('', stderr) !== null) return false
-    return hasBlockersNoteSince(stdout, sinceIso)
+    const commitTimes = await resolveReviewedAtCommitTimes(stdout)
+    const status = scanBlockersNote(
+      stdout,
+      sinceIso,
+      (sha) => commitTimes.get(sha) ?? null,
+    )
+    if (status === 'fresh') return true
+    if (status === 'unreadable') return 'unreadable'
+    return false
   } catch {
     return false
   }
