@@ -63,14 +63,14 @@ export function loadState(
 
 /**
  * Effective verbosity: persisted runtime state wins over the config default;
- * with neither, quiet (important-only). The config parameter is typed as an
- * intersection because the `verbosity` schema key lands in subtask 1.4 —
- * until then DesktopNotifyConfig does not carry it, and after 1.4 the extra
- * member is simply redundant (same optional type).
+ * with neither, quiet (important-only). The config layer carries the
+ * optional `verbosity` key since PMR-DNF3 1.4 (config.ts schema); the
+ * code-side default lives here because the schema stays optional for
+ * back-compat.
  */
 export function resolveVerbosity(
   state: NotifyState,
-  config: DesktopNotifyConfig & { verbosity?: Verbosity },
+  config: DesktopNotifyConfig,
 ): Verbosity {
   if (state.verbosity !== undefined) return state.verbosity
   if (config.verbosity !== undefined) return config.verbosity
