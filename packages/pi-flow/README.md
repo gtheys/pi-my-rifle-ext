@@ -195,6 +195,7 @@ checkout) instead of machine-wide.
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no mode's `roots` match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 | `yolo` | `boolean` | `false` | Run `/flow` phases without confirmation gates. Only applies when the `--yolo` flag is absent on the invocation — an explicit flag wins over config |
+| `viewerPlacement` | `"right" \| "below" \| "left" \| "above" \| "tab"` | unset (`/flow-view` prompts) | Default Herdr pane placement for `/flow-view` when no placement argument is given (PMR-JP37); unset = the command asks instead |
 | `landTestCommand` | `string[]` | detected, else `["bun","run","test"]` | Argv of the test command `flow_land` runs itself before authorizing a landing — the gate never trusts a claimed-green suite. When unset, the command is detected from repo signals in a fixed order: `bun.lock`/`bunfig.toml` → `bun run test`, `Cargo.toml` → `cargo test`, `package-lock.json` → `npm test`, `pnpm-lock.yaml` → `pnpm test`. The summary of every run names the command and its source (config / detection / default) |
 | `telemetry.enabled` | `boolean` | `false` | Master switch for OTLP telemetry. `false` or a missing `telemetry` block = the session probe subscribes to nothing, allocates nothing, makes no network calls |
 | `telemetry.otlpEndpoint` | `string` | unset (required when `telemetry.enabled` is `true`) | OTLP/HTTP base URL (e.g. `https://host:4478`); spans POST to `<endpoint>/v1/traces`. May be omitted when OTLP export is off — a Loki-only setup (`telemetry.enabled: false` + `telemetry.loki.enabled: true`) needs no OTLP base |
@@ -227,6 +228,7 @@ checkout) instead of machine-wide.
           "avenDirectRead": false,
           "epicCreation": true,
           "oneshotRouting": false,
+          "planEval": false,
           "specPath": "jira-spec"
         },
         "implement": {
@@ -236,6 +238,7 @@ checkout) instead of machine-wide.
           "evidenceComment": true,
           "ocrScout": true,
           "landingRoute": true,
+          "flowEval": false,
           "humanGate": "cluster",
           "deviationGate": "jira-spec",
           "basePin": "recorded-sha"
@@ -254,6 +257,7 @@ checkout) instead of machine-wide.
           "avenDirectRead": true,
           "epicCreation": true,
           "oneshotRouting": true,
+          "planEval": false,
           "specPath": "feature-plan"
         },
         "implement": {
@@ -263,6 +267,7 @@ checkout) instead of machine-wide.
           "evidenceComment": false,
           "ocrScout": false,
           "landingRoute": false,
+          "flowEval": false,
           "humanGate": "human",
           "deviationGate": "feature-plan",
           "basePin": "recorded-sha-integrity"
@@ -277,12 +282,14 @@ checkout) instead of machine-wide.
   "defaultMode": "personal",
   "avenWorkspace": "personal",
   "yolo": false,
+  "viewerPlacement": "right",
   "landTestCommand": ["bun", "run", "test"],
   "telemetry": {
     "enabled": false,
     "otlpEndpoint": "https://tempo.example.com:4478",
     "headers": {},
     "captureContent": "off",
+    "jiraBaseUrl": "https://example.atlassian.net/browse/",
     "maxContentChars": 2000,
     "loki": {
       "enabled": false,
