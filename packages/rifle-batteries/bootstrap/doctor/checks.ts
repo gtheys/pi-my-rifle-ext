@@ -405,7 +405,7 @@ export function checkConfigs(env: DoctorEnv): CheckResult[] {
 // piConstraintOrExit — subprocess-only integration, pi-lock has zero
 // exports); keep both in sync; intentional redundancy with the lock-verify
 // check. This doctor version emits fail rows instead of exiting 1.
-export function checkPi(env: DoctorEnv): CheckResult[] {
+export async function checkPi(env: DoctorEnv): Promise<CheckResult[]> {
   const lockRead = readRifleLock(env.repoRoot)
   if (!lockRead.ok) {
     return [failRow('pi', lockRead.error)]
@@ -419,7 +419,7 @@ export function checkPi(env: DoctorEnv): CheckResult[] {
       ),
     ]
   }
-  const proc = env.spawn('pi', ['--version'])
+  const proc = await env.spawn('pi', ['--version'])
   if (proc.error !== undefined) {
     return [
       failRow(
@@ -465,14 +465,14 @@ export function checkPi(env: DoctorEnv): CheckResult[] {
 // check. Three-way agreement is required: `bun --version` = lock
 // toolchain.bun = mise.toml [tools] bun; the single fail row names every
 // disagreeing value.
-export function checkBun(env: DoctorEnv): CheckResult[] {
+export async function checkBun(env: DoctorEnv): Promise<CheckResult[]> {
   const lockRead = readRifleLock(env.repoRoot)
   if (!lockRead.ok) {
     return [failRow('bun', lockRead.error)]
   }
   const lockPin = lockRead.lock.toolchain.bun
   const misePin = miseBunPin(env.repoRoot)
-  const proc = env.spawn('bun', ['--version'])
+  const proc = await env.spawn('bun', ['--version'])
 
   const problems: string[] = []
   let bunVersion = ''
@@ -531,9 +531,9 @@ export function checkBun(env: DoctorEnv): CheckResult[] {
 // with checkPi/checkBun: pi-lock verify is the authoritative full-machine
 // sweep (settings strings, npm versions, git HEADs), those checks add
 // per-binary detail pi-lock does not provide.
-export function checkLockVerify(env: DoctorEnv): CheckResult[] {
+export async function checkLockVerify(env: DoctorEnv): Promise<CheckResult[]> {
   const script = join(env.repoRoot, 'scripts', 'pi-lock.mjs')
-  const proc = env.spawn('node', [script, 'verify'])
+  const proc = await env.spawn('node', [script, 'verify'])
   if (proc.error !== undefined) {
     return [
       failRow(
@@ -758,17 +758,19 @@ const DRIFT_UP_TO_DATE = 'up to date'
 // fail row or change the doctor's exitCode (hard lock breakage already
 // surfaces via checkLockVerify; warns never flip the exit code per
 // engine.ts). Skipped entirely (zero rows) when env.runDrift is false.
-// Otherwise: one aggregate row over scripts/pi-lock.mjs check's stdout —
-// every verdict other than "up to date" becomes a warn contributor named
-// "<subject>: <verdict>" in report order; a non-zero exit (malformed lock /
-// bun-pin internal inconsistency) or a spawn error is itself a warn row
-// carrying the stderr tail / error message.
-export function checkDrift(env: DoctorEnv): CheckResult[] {
+// PMR-A7KB: the pi-lock check subprocess (12 sequential upstream network
+// lookups) now runs via the async spawn seam, so awaiting it never blocks
+// pi's event loop. Otherwise: one aggregate row over scripts/pi-lock.mjs
+// check's stdout — every verdict other than "up to date" becomes a warn
+// contributor named "<subject>: <verdict>" in report order; a non-zero exit
+// (malformed lock / bun-pin internal inconsistency) or a spawn error is
+// itself a warn row carrying the stderr tail / error message.
+export async function checkDrift(env: DoctorEnv): Promise<CheckResult[]> {
   if (env.runDrift === false) {
     return []
   }
   const script = join(env.repoRoot, 'scripts', 'pi-lock.mjs')
-  const proc = env.spawn('node', [script, 'check'])
+  const proc = await env.spawn('node', [script, 'check'])
   if (proc.error !== undefined) {
     return [
       warnRow(
