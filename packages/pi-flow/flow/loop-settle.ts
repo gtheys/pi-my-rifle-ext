@@ -172,6 +172,12 @@ export class FlowSettleEngine {
       return
     }
     const label = PHASE_LABEL[phase]
+    // AIDEV-NOTE: PMR-4R5W — the blockers read is tri-state now: 'unreadable'
+    // (a reviewed-at marker note whose stamps all fail to parse) must NOT
+    // silently fall through to the generic label_miss halt; it is recorded
+    // here and consumed at the label-missing halt below. A readable-false or
+    // absent read keeps the existing fall-through byte-for-byte.
+    let blockersUnreadable = false
     // AIDEV-NOTE: PMR-5THZ — hoisted validate guards: the in-flight wait and
     // the fresh-blocker route-back run BEFORE the label-present/missing
     // split, so a stale 'review-passed' can no longer skip them (the
@@ -201,13 +207,16 @@ export class FlowSettleEngine {
       // when a stale 'review-passed' is present — the two-label reset
       // (retryAfterBlockers) consumes it instead of letting it advance.
       if (this.deps.hasFreshBlockers !== undefined) {
-        const retried = await this.retryAfterBlockers(
-          await this.deps.hasFreshBlockers(
-            this.runState.ref,
-            this.runState.validateStartedAt,
-          ),
+        const blockers = await this.deps.hasFreshBlockers(
+          this.runState.ref,
+          this.runState.validateStartedAt,
         )
-        if (retried) return
+        if (blockers === 'unreadable') {
+          blockersUnreadable = true
+        } else {
+          const retried = await this.retryAfterBlockers(blockers)
+          if (retried) return
+        }
       }
       // AIDEV-NOTE: PMR-XAS2 — graded eval gate: runs AFTER the blockers guard
       // (review blockers are the harder signal; the eval is re-scored after the
@@ -339,6 +348,23 @@ export class FlowSettleEngine {
           this.deps.onRunEnd?.(ref)
           return
         }
+      }
+      // AIDEV-NOTE: PMR-4R5W — an unreadable review-blockers note is the
+      // one label-missing case that must not report the generic
+      // "phase completed without landing" wording: the agent DID record
+      // blockers, the loop just could not read the stamp. Halt with a
+      // reason naming the note format (recovery: rewrite the note with the
+      // boxed template line the validate prompt ships, then rerun /flow).
+      // v2 reuses `aven_read_failed` (machine): the signal read succeeded
+      // but produced no decidable value — same fail-closed shape as the
+      // labels read above. A readable-false read keeps label_miss exactly.
+      if (blockersUnreadable) {
+        await this.host.halt(
+          phase,
+          `a review-blockers note on ${this.runState.ref} carries the "reviewed-at:" marker but its timestamp is unreadable (neither the field as ISO 8601 / a resolvable commit SHA, nor the note's created= stamp) — rewrite the note ending with the exact line \`reviewed-at: <ISO 8601 UTC now>\` (real UTC time) and rerun /flow ${this.runState.ref}`,
+          'aven_read_failed',
+        )
+        return
       }
       await this.host.halt(
         phase,

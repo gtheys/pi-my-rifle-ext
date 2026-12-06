@@ -40,6 +40,20 @@ import {
 import { DEFAULT_POLL_CONFIG } from './gate.ts'
 import { REVIEW_CONTRACT_PROMPT } from './review-gate.ts'
 
+// AIDEV-NOTE: PMR-4R5W — machine-exact boxed template for the
+// review-blockers marker, replacing the old prose placeholder
+// `(append "reviewed-at: <git rev-parse HEAD>")` which LITERALLY told the
+// agent to put a commit SHA into the field the loop's route-back reads as a
+// timestamp (the PMR-4R5W replay failure: the flow halted label_miss
+// instead of routing back). Every validate fail route now quotes this
+// exact single line — the agent substitutes the real UTC time
+// (`date -u +%Y-%m-%dT%H:%M:%SZ`). The parser (aven/client.ts
+// scanBlockersNote) stays lenient for notes written the old way — SHA
+// values resolve through git, unparseable values fall back to the note's
+// created= stamp — but ISO-8601-UTC is THE contract from here on.
+export const BLOCKERS_NOTE_TEMPLATE =
+  '(end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>")'
+
 // AIDEV-NOTE: PMR-PKSS — delta re-review on fix rounds. Detection is
 // prompt-level (no run-state): a prior blockers aven note carrying
 // "reviewed-at: <sha>" marks a fix round. Fail-closed toward MORE review: a
@@ -111,7 +125,7 @@ function buildBasePinStep(
   }
   let mismatchRoute: string
   if (auto) {
-    mismatchRoute = `record the mismatch as an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop (never call it a reviewer or tool error, never present the mismatch to the human and WAIT). If <base> cannot be resolved unambiguously, record that the same way and STOP — never proceed on an unpinned base.`
+    mismatchRoute = `record the mismatch as an aven note on ${ref} ${BLOCKERS_NOTE_TEMPLATE} and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop (never call it a reviewer or tool error, never present the mismatch to the human and WAIT). If <base> cannot be resolved unambiguously, record that the same way and STOP — never proceed on an unpinned base.`
   } else {
     mismatchRoute = `ASK the human
    — never call it a reviewer or tool error. If <base> cannot be resolved
@@ -125,7 +139,7 @@ function buildBasePinStep(
   if (basePin === 'recorded-sha-integrity') {
     let integrityRoute: string
     if (auto) {
-      integrityRoute = `record that as an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop; never present the mismatch to the human and WAIT, never treat the merge-base as the new base, never review upstream commits as flow work. If flowbasesha is missing or unresolvable, record that the same way and STOP.`
+      integrityRoute = `record that as an aven note on ${ref} ${BLOCKERS_NOTE_TEMPLATE} and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop; never present the mismatch to the human and WAIT, never treat the merge-base as the new base, never review upstream commits as flow work. If flowbasesha is missing or unresolvable, record that the same way and STOP.`
     } else {
       integrityRoute = `STOP and ask the human — never treat the merge-base as
    the new base, never review upstream commits as flow work. If flowbasesha is
@@ -234,7 +248,7 @@ ${buildDeltaReviewStep(ref)}
 8. Read the count. NEVER treat a missing or malformed count as 0 — a
    malformed artifact means call the review tool again, not silent landing.
    On blockers_count > 0: record each blocker as an aven note on ${ref}
-   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — the
+   ${BLOCKERS_NOTE_TEMPLATE} and STOP — the
    flow loop re-runs implement automatically (retry budget applies); do not
    run implement yourself. When blockers_count is 0, the deviation gate
    below runs next. Journal the verdict with the flow_submit tool using
@@ -288,7 +302,7 @@ ${buildDeltaReviewStep(ref)}
    and output.phase="validate" (registered evidence-only name for the
    flow_land authorization plus the landing command; advisory only).
 10. If blockers_count > 0: record each blocker as an aven note on ${ref}
-   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — do
+   ${BLOCKERS_NOTE_TEMPLATE} and STOP — do
    not land. The flow loop re-runs implement automatically (retry budget
    applies); do not run implement yourself.`
 }
@@ -405,7 +419,7 @@ ends the validate phase`
   let d5MoreRoute: string
   if (autonomousRoute) {
     d5MoreRoute = `   - more than 0: record the full deviation report as an aven note on
-     ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — do not
+     ${ref} ${BLOCKERS_NOTE_TEMPLATE} and STOP — do not
      land. In an autonomous run deviations ALWAYS route back to implement
      via the blocker-retry loop; never auto-accept, never present the
      report to the human and WAIT (there is no human gate in an autonomous
@@ -415,8 +429,7 @@ ends the validate phase`
      ask_user_question with exactly two options: "accept" and "fix". WAIT
      for the answer. Record the human decision as an aven note on ${ref}
      either way. ${acceptTarget} On "fix": record the deviation
-     report as an aven note on ${ref} (append "reviewed-at: <git rev-parse
-     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     report as an aven note on ${ref} ${BLOCKERS_NOTE_TEMPLATE} and STOP — do not land. The flow loop re-runs implement
      automatically and points the agent at that note.`
   }
   // AIDEV-NOTE: PMR-TC1G — D3's base-integrity failure route is composed
@@ -430,7 +443,7 @@ ends the validate phase`
   // test/validate-autonomous-integrity-wording.test.ts.
   let d3IntegrityRoute: string
   if (autonomousRoute) {
-    d3IntegrityRoute = `if it differs, or the tool errors on a missing base / empty range, record the mismatch as an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop; never present the mismatch to the human and WAIT (there is no human gate in an autonomous run)`
+    d3IntegrityRoute = `if it differs, or the tool errors on a missing base / empty range, record the mismatch as an aven note on ${ref} ${BLOCKERS_NOTE_TEMPLATE} and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop; never present the mismatch to the human and WAIT (there is no human gate in an autonomous run)`
   } else {
     d3IntegrityRoute = `if it
    differs, or the tool errors on a missing base / empty range, STOP and ask
@@ -658,7 +671,7 @@ no acli). There is NO human code-review gate in a yolo run.
    human pass/fail question. A run_tests error ⇒ zero evidence ⇒ run
    \`cd packages/<pkg> && bun run test\` directly; never record a pass.
    On failure: record the failing output as
-   an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and
+   an aven note on ${ref} ${BLOCKERS_NOTE_TEMPLATE} and
    STOP — the flow loop re-runs implement automatically. On pass: record an
    aven note on ${ref} reading "validated by agent (yolo), <today's date>"
    and continue to the review gate.
@@ -678,7 +691,7 @@ ${buildDeltaReviewStep(ref)}
 8. Read the count. NEVER treat a missing or malformed count as 0 — a
    malformed artifact means call the review tool again, not silent landing.
    On blockers_count > 0: record each blocker as an aven note on ${ref}
-   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — the
+   ${BLOCKERS_NOTE_TEMPLATE} and STOP — the
    flow loop re-runs implement automatically (retry budget applies); do not
    run implement yourself. When blockers_count is 0, the deviation gate
    below runs next. Journal the verdict with the flow_submit tool using
@@ -715,7 +728,7 @@ D5. Route on the returned deviations_count:
      its delivery — there is NO local merge into main and no human
      review-tool step in a yolo run.
    - more than 0: record the full deviation report as an aven note on
-     ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — do not
+     ${ref} ${BLOCKERS_NOTE_TEMPLATE} and STOP — do not
      land. In a yolo run deviations ALWAYS route back to implement via the
      blocker-retry loop; never auto-accept, never ask a human (there is no
      human gate in yolo).`
@@ -821,7 +834,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli
    "validated by human, <today's date>" and report validation complete (the
    review gate runs next).
 5. On "fail": ask the human for a short failure description, record it as an
-   aven note on ${input.ref} (append "reviewed-at: <git rev-parse HEAD>") and
+   aven note on ${input.ref} ${BLOCKERS_NOTE_TEMPLATE} and
    STOP — the flow loop re-runs implement automatically.
 ${evidenceBlock}${evalBlock}${buildReviewGateSection(features.basePin, input.ref, features.landingRoute)}
 ${buildDeviationGateSection(
@@ -919,3 +932,8 @@ ${buildDeviationGateSection(
 // sees the fresh marker note on the unlabelled validate settle and re-injects
 // the implement prompt (bounded by MAX_ATTEMPTS). Keep the marker in any new
 // fail path or the loop will plain-halt instead.
+// AIDEV-NOTE: PMR-4R5W — the marker ships as BLOCKERS_NOTE_TEMPLATE (the
+// boxed single-line ISO-8601 contract above), never as per-site prose: the
+// old `<git rev-parse HEAD>` placeholder produced SHA-valued notes, the
+// loop could not date them, and validate halted label_miss. Keep every new
+// fail route interpolating BLOCKERS_NOTE_TEMPLATE verbatim.

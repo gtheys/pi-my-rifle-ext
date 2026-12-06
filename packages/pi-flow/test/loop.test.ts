@@ -1468,6 +1468,165 @@ test('hasBlockersNoteSince: error text and pasted note ids in bodies do not brea
   assert.equal(hasBlockersNoteSince(out, '2025-12-31T00:00:00Z'), true)
 })
 
+// --- PMR-4R5W: the blockers route-back is robust to how agents format the
+// reviewed-at field. In replays agents wrote `reviewed-at: <commit-sha>`
+// (the old validate prose showed exactly that placeholder); the lenient
+// parser resolves a SHA field through git and falls back to the note's own
+// created= stamp, so a validate review that found blockers always routes
+// back instead of halting label_miss. ---
+
+test('hasBlockersNoteSince: an ISO reviewed-at value is a fresh review stamp', async () => {
+  const { hasBlockersNoteSince } = await import('../aven/client.ts')
+  const out = [
+    'note id=A created=2026-01-02T00:00:00Z',
+    'body<<EOF',
+    'blocker x',
+    'reviewed-at: 2026-01-05T00:00:00Z',
+    'EOF',
+  ].join('\n')
+  assert.equal(hasBlockersNoteSince(out, '2026-01-01T00:00:00Z'), true)
+  assert.equal(hasBlockersNoteSince(out, '2026-01-06T00:00:00Z'), false)
+})
+
+test('hasBlockersNoteSince: a SHA reviewed-at compares the resolved commit time', async () => {
+  const { hasBlockersNoteSince } = await import('../aven/client.ts')
+  const sha = 'a'.repeat(40)
+  const out = [
+    'note id=A created=2026-01-01T00:00:00Z',
+    'body<<EOF',
+    'blocker x',
+    `reviewed-at: ${sha}`,
+    'EOF',
+  ].join('\n')
+  // created= precedes the cutoff but the commit itself is fresh: the
+  // git-resolved commit time decides, so the route-back fires.
+  assert.equal(
+    hasBlockersNoteSince(
+      out,
+      '2026-01-02T00:00:00Z',
+      () => '2026-01-03T00:00:00Z',
+    ),
+    true,
+  )
+  // An old commit stays stale: a prior round's note never retriggers.
+  assert.equal(
+    hasBlockersNoteSince(
+      out,
+      '2026-01-02T00:00:00Z',
+      () => '2025-12-01T00:00:00Z',
+    ),
+    false,
+  )
+})
+
+test('hasBlockersNoteSince: an unresolvable SHA falls back to created=', async () => {
+  const { hasBlockersNoteSince } = await import('../aven/client.ts')
+  const sha = 'b'.repeat(40)
+  const out = [
+    'note id=A created=2026-01-02T00:00:00Z',
+    'body<<EOF',
+    `reviewed-at: ${sha}`,
+    'EOF',
+  ].join('\n')
+  assert.equal(
+    hasBlockersNoteSince(out, '2026-01-01T00:00:00Z', () => null),
+    true,
+  )
+  assert.equal(
+    hasBlockersNoteSince(out, '2026-01-03T00:00:00Z', () => null),
+    false,
+  )
+})
+
+test('scanBlockersNote: unreadable only when NO stamp of the note parses', async () => {
+  const { scanBlockersNote } = await import('../aven/client.ts')
+  const stale = [
+    'note id=A created=2026-01-01T00:00:00Z',
+    'body<<EOF',
+    'reviewed-at: 2025-12-01T00:00:00Z',
+    'EOF',
+  ].join('\n')
+  // Both stamps readable, both before the cutoff: none, never unreadable.
+  assert.equal(scanBlockersNote(stale, '2026-01-02T00:00:00Z'), 'none')
+  const unreadable = [
+    'note id=A created=not-a-stamp',
+    'body<<EOF',
+    'reviewed-at: last tuesday',
+    'EOF',
+  ].join('\n')
+  // Field garbage AND the note header unreadable: the format problem is
+  // reported instead of the note being silently skipped.
+  assert.equal(
+    scanBlockersNote(unreadable, '2026-01-02T00:00:00Z'),
+    'unreadable',
+  )
+  // No marker at all: none (plain notes never count).
+  const plain = [
+    'note id=A created=not-a-stamp',
+    'body<<EOF',
+    'plain note',
+    'EOF',
+  ].join('\n')
+  assert.equal(scanBlockersNote(plain, '2026-01-02T00:00:00Z'), 'none')
+})
+
+test('resolveReviewedAtCommitTimes: a SHA field resolves through real git (PMR-4R5W)', async () => {
+  const { resolveReviewedAtCommitTimes, scanBlockersNote } = await import(
+    '../aven/client.ts'
+  )
+  const { execFileSync } = await import('node:child_process')
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim()
+  const out = [
+    'note id=A created=not-a-stamp',
+    'body<<EOF',
+    `reviewed-at: ${sha}`,
+    'EOF',
+  ].join('\n')
+  const times = await resolveReviewedAtCommitTimes(out)
+  assert.equal(typeof times.get(sha), 'string')
+  // The resolved commit time makes the otherwise-undatable note fresh.
+  assert.equal(
+    scanBlockersNote(out, '2000-01-01T00:00:00Z', (s) => times.get(s) ?? null),
+    'fresh',
+  )
+  assert.equal(
+    scanBlockersNote(out, '2999-01-01T00:00:00Z', (s) => times.get(s) ?? null),
+    'none',
+  )
+})
+
+test('PMR-4R5W: unreadable blockers note halts with a note-format reason, not label_miss', async () => {
+  const h = makeHarness(['planned', 'active'])
+  h.deps.hasFreshBlockers = async () => 'unreadable'
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  assert.equal(
+    h.sent.length,
+    1,
+    'an unreadable note must not re-inject implement',
+  )
+  assert.equal(loop.isActive(), false)
+  assert.match(h.notes[0].text, /review-blockers note/)
+  assert.match(h.notes[0].text, /reviewed-at: <ISO 8601 UTC now>/)
+  assert.doesNotMatch(h.notes[0].text, /without landing/)
+})
+
+test('PMR-4R5W: an unreadable blockers note never blocks a labelled pass', async () => {
+  const h = makeHarness(['planned', 'active', 'review-passed'])
+  h.deps.hasFreshBlockers = async () => 'unreadable'
+  const loop = createFlowLoop(h.deps)
+  await loop.start({ ...startInput(), phase: 'validate' })
+  await loop.onSettled()
+  // Label present + undatable marker note: advance to feedback (a stale
+  // prior-round note must not poison a passing validate settle).
+  assert.equal(loop.isActive(), true)
+  assert.match(h.sent[1], /Feedback phase/)
+  assert.equal(h.notes.length, 0)
+})
+
 // --- PMR-CPZK: selfApprovedRevisionFromNotes — the autonomous-run
 // self-approval audit-note parser. Same anchored heredoc note shape as
 // hasBlockersNoteSince; the latest note whose body pins

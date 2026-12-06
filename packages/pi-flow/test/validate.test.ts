@@ -377,7 +377,7 @@ test('buildValidatePrompt: personal fail routes keep the reviewed-at marker and 
     scriptsDir: null,
   })
   assert.ok(!p.includes('code_review'))
-  assert.match(p, /reviewed-at: <git rev-parse HEAD>/)
+  assert.match(p, /reviewed-at: <ISO 8601 UTC now>/)
   assert.ok(p.includes('flow loop'))
   assert.ok(!p.includes('/implement'))
 })
@@ -469,7 +469,7 @@ Review gate — run ONLY after validation has fully passed:
    and output.phase="validate" (registered evidence-only name for the
    flow_land authorization plus the landing command; advisory only).
 10. If blockers_count > 0: record each blocker as an aven note on DP-71
-   (append "reviewed-at: <git rev-parse HEAD>" to the note) and STOP — do
+   (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — do
    not land. The flow loop re-runs implement automatically (retry budget
    applies); do not run implement yourself.
 
@@ -504,8 +504,7 @@ D5. Route on the returned deviations_count:
      for the answer. Record the human decision as an aven note on DP-71
      either way. On "accept": proceed to flow_phase_complete with ref=DP-71
      and phase="validate", then flow_land. On "fix": record the deviation
-     report as an aven note on DP-71 (append "reviewed-at: <git rev-parse
-     HEAD>") and STOP — do not land. The flow loop re-runs implement
+     report as an aven note on DP-71 (end the note with EXACTLY this machine-readable line, real UTC time — not a commit SHA: "reviewed-at: <ISO 8601 UTC now>") and STOP — do not land. The flow loop re-runs implement
      automatically and points the agent at that note.`
   assert.equal(p, expected)
 })
@@ -521,7 +520,7 @@ for (const mode of ['personal', 'work'] as const) {
     })
     assert.ok(p.includes('7a. Fix round?'))
     assert.ok(p.includes('git diff <sha>..HEAD'))
-    assert.ok(p.includes('reviewed-at: <git rev-parse HEAD>'))
+    assert.ok(p.includes('reviewed-at: <ISO 8601 UTC now>'))
     assert.ok(p.includes('unresolved one counts as a blocker'))
     assert.ok(p.includes('run the full review'))
     // verdict contract and later gates stay put, after the delta step
@@ -818,7 +817,7 @@ test('buildValidatePrompt: work+autonomous composes the autonomy sections over t
   assert.ok(p.includes('report to the human and WAIT'))
   assert.ok(p.includes('route back to implement'))
   assert.ok(p.includes('record the full deviation report as an aven note'))
-  assert.ok(p.includes('append "reviewed-at: <git rev-parse HEAD>"'))
+  assert.ok(p.includes('reviewed-at: <ISO 8601 UTC now>'))
   // ...and never instructs waiting on a human decision in D5
   assert.ok(!p.includes('ask_user_question with exactly two options'))
   assert.ok(baseline.includes('ask_user_question with exactly two options'))
@@ -867,4 +866,39 @@ test('buildValidatePrompt: personal+autonomous composes no autonomy sections (lo
   assert.ok(!p.includes('flow_decision_pause'))
   // the human ladder stays untouched: it still asks the human
   assert.ok(p.includes('ask_user_question'))
+})
+
+// --- PMR-4R5W: the boxed blockers-note template is the shipped contract ---
+
+test('buildValidatePrompt: every fail route ships the boxed ISO reviewed-at template (PMR-4R5W)', () => {
+  const bodies = [
+    buildValidatePrompt({ mode: 'personal', ref: 'TP-1', scriptsDir: null }),
+    buildValidatePrompt({
+      mode: 'personal',
+      ref: 'TP-1',
+      scriptsDir: null,
+      yolo: true,
+    }),
+    buildValidatePrompt({
+      mode: 'work',
+      ref: 'DP-71',
+      scriptsDir: '/x/sh-devctl/scripts',
+    }),
+    buildValidatePrompt({
+      mode: 'work',
+      ref: 'DP-71',
+      scriptsDir: '/x/sh-devctl/scripts',
+      autonomous: true,
+    }),
+  ]
+  for (const p of bodies) {
+    assert.ok(
+      p.includes('reviewed-at: <ISO 8601 UTC now>'),
+      'the boxed template line must be quoted verbatim',
+    )
+    assert.ok(
+      !p.includes('reviewed-at: <git rev-parse HEAD>'),
+      'the SHA placeholder must never re-enter the validate prompt',
+    )
+  }
 })
