@@ -53,6 +53,15 @@ const SubagentsConfigSchema = Type.Object(
     // AIDEV-NOTE (PMR-KT90): opt-IN retention — absent config = legacy
     // no-pruning behavior; setting a positive integer age enables pruning.
     retentionDays: Type.Optional(Type.Integer({ minimum: 1 })),
+    // AIDEV-NOTE (PMR-ACWT): pre-defined model sets — named per-agent model
+    // remaps switched by the user via /subagent-model. Absent = feature off.
+    // Inner record: agent name → model id. Project config fully replaces
+    // global (loadSubagentsConfig semantics); the ACTIVE set is a global
+    // data-root pointer resolved against the effective config at
+    // spawn/session start.
+    modelSets: Type.Optional(
+      Type.Record(Type.String(), Type.Record(Type.String(), Type.String())),
+    ),
     watchdog: Type.Optional(
       Type.Object(
         {
@@ -120,6 +129,9 @@ export function validateSubagentsConfig(
   }
   if (raw.watchdog !== undefined) {
     config.watchdog = raw.watchdog
+  }
+  if (raw.modelSets !== undefined) {
+    config.modelSets = raw.modelSets
   }
   return config
 }

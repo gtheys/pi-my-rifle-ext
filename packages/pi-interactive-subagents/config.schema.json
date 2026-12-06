@@ -66,6 +66,15 @@
       "type": "integer",
       "minimum": 1,
       "description": "Opt-in (PMR-KT90): prune inactive subagent data-root records (results, retired payloads, dead assignments/presence, drained markers) whose newest activity is older than this many days. Live, current, and resumable state is never pruned. Absent = legacy no-pruning behavior. Runs automatically at session start and via /subagent prune."
+    },
+    "modelSets": {
+      "type": "object",
+      "description": "Pre-defined model sets (PMR-ACWT): named sets of per-agent model remaps, switched by the user with /subagent-model. Top-level keys are set names; inner keys are agent names; values are model ids (non-empty, no whitespace). Absent = feature off. Project config fully replaces global. The active set is a global per-user pointer — a set only resolves in sessions whose effective config defines it.",
+      "additionalProperties": {
+        "type": "object",
+        "description": "Agent name → model id. Agents not listed keep their normal model.",
+        "additionalProperties": { "type": "string" }
+      }
     }
   }
 }

@@ -407,6 +407,7 @@ Config lives at `~/.pi/agent/pi-subagents/config.json` (created with defaults on
 | `watchdog.streamStallAfterMs` | number | `150000` | Deadline (ms) for the frozen `streaming` scope — silence there means the model turn died mid-generation |
 | `watchdog.quietStallAfterMs` | number | `1800000` | Deadline (ms) for `provider`/`tool`/`turn`/unknown scopes and sustained snapshot loss. `provider` is deliberately long-bucket: pre-first-token silence (large prompt processing, 429/529 retry backoff) emits no events, so a short provider deadline false-kills healthy children mid-request |
 | `retentionDays` | integer | unset (no pruning) | Opt-in: prune inactive subagent data-root records whose newest activity is older than this many days. Live, current, and resumable state is never pruned. Runs automatically at session start and on demand via `/subagent prune` |
+| `modelSets` | object of objects | unset (off) | Named model sets of per-agent model remaps, switched with `/subagent-model`. Top-level keys are set names, inner keys are agent names, values are model ids. Agents not listed keep their normal model; project config fully replaces global |
 
 ```json
 {
@@ -432,6 +433,17 @@ Config lives at `~/.pi/agent/pi-subagents/config.json` (created with defaults on
 {
   "$schema": "https://json-schema.org/schema",
   "retentionDays": 30
+}
+```
+
+`modelSets` is opt-in and intentionally absent from the shipped defaults — add named sets to enable `/subagent-model` switching:
+
+```json
+{
+  "$schema": "https://json-schema.org/schema",
+  "modelSets": {
+    "cheap": { "scout": "claude-haiku", "worker": "claude-haiku" }
+  }
 }
 ```
 

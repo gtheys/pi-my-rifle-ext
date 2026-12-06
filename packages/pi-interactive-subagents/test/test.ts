@@ -3467,6 +3467,86 @@ describe('config.ts', () => {
     assert.equal('retentionDays' in onDisk, false)
   })
 
+  it('accepts optional modelSets, opt-IN (PMR-ACWT)', () => {
+    // Absent ⇒ absent in the typed config (feature off).
+    const absent = validateSubagentsConfig({ status: { enabled: true } }, 't')
+    assert.equal(absent.modelSets, undefined)
+    assert.equal('modelSets' in DEFAULT_SUBAGENTS_CONFIG, false)
+    // Present ⇒ nested records pass through reconstruction untouched.
+    const modelSets = {
+      cheap: { scout: 'claude-haiku', worker: 'claude-haiku' },
+      smart: { scout: 'claude-opus', worker: 'claude-opus' },
+    }
+    assert.deepEqual(
+      validateSubagentsConfig({ status: { enabled: true }, modelSets }, 't'),
+      { status: { enabled: true }, modelSets },
+    )
+    // An empty set (remaps nobody) is a valid nested record.
+    const emptySet = validateSubagentsConfig(
+      { status: { enabled: true }, modelSets: { cheap: {} } },
+      't',
+    )
+    assert.deepEqual(emptySet.modelSets, { cheap: {} })
+    // $schema still never leaks alongside modelSets.
+    const withSchema = validateSubagentsConfig(
+      {
+        $schema: 'https://json-schema.org/schema',
+        status: { enabled: true },
+        modelSets: { cheap: { scout: 'claude-haiku' } },
+      },
+      't',
+    )
+    assert.equal('$schema' in withSchema, false)
+    // Inner non-string model values reject with an error naming modelSets.
+    assert.throws(
+      () =>
+        validateSubagentsConfig(
+          { status: { enabled: true }, modelSets: { cheap: { scout: 1 } } },
+          't',
+        ),
+      /Invalid subagents config in t: .*modelSets/,
+    )
+    // Non-object inner values reject likewise.
+    assert.throws(
+      () =>
+        validateSubagentsConfig(
+          { status: { enabled: true }, modelSets: { cheap: 'all' } },
+          't',
+        ),
+      /Invalid subagents config in t: .*modelSets/,
+    )
+    // Unknown top-level siblings still throw (additionalProperties pin).
+    assert.throws(
+      () =>
+        validateSubagentsConfig(
+          { status: { enabled: true }, modelSets: { cheap: {} }, nope: 1 },
+          't',
+        ),
+      /Invalid subagents config in t/,
+    )
+    // Scaffold never writes the key into new configs.
+    const agentDir = mkTmpDir('subagents-agentdir-')
+    scaffoldGlobalSubagentsConfig(agentDir)
+    const onDisk = JSON.parse(
+      readFileSync(globalSubagentsConfigPath(agentDir), 'utf8'),
+    )
+    assert.equal('modelSets' in onDisk, false)
+  })
+
+  it('config.schema.json parses and mirrors modelSets (PMR-ACWT)', () => {
+    const schemaPath = fileURLToPath(
+      new URL('../config.schema.json', import.meta.url),
+    )
+    const schema = JSON.parse(readFileSync(schemaPath, 'utf8'))
+    assert.ok(schema.properties.modelSets, 'modelSets property missing')
+    assert.equal(schema.properties.modelSets.type, 'object')
+    assert.equal(
+      schema.properties.modelSets.additionalProperties.additionalProperties
+        .type,
+      'string',
+    )
+  })
+
   it('scaffolds the global config only when missing and never overwrites', () => {
     const agentDir = mkTmpDir('subagents-agentdir-')
     const path = globalSubagentsConfigPath(agentDir)
