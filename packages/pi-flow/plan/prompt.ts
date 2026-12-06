@@ -189,10 +189,34 @@ const AVEN_CWD_RULE =
 // PLAN_FEATURE_KEYS).
 function featureSummary(features: PlanFeatureSet): string {
   const parts: string[] = []
-  parts.push(`jiraRefs=${features.jiraRefs ? 'on' : 'off'}`)
-  parts.push(`avenDirectRead=${features.avenDirectRead ? 'on' : 'off'}`)
-  parts.push(`epicCreation=${features.epicCreation ? 'on' : 'off'}`)
-  parts.push(`oneshotRouting=${features.oneshotRouting ? 'on' : 'off'}`)
+  let jiraRefs: string
+  if (features.jiraRefs) {
+    jiraRefs = 'on'
+  } else {
+    jiraRefs = 'off'
+  }
+  parts.push(`jiraRefs=${jiraRefs}`)
+  let avenDirectRead: string
+  if (features.avenDirectRead) {
+    avenDirectRead = 'on'
+  } else {
+    avenDirectRead = 'off'
+  }
+  parts.push(`avenDirectRead=${avenDirectRead}`)
+  let epicCreation: string
+  if (features.epicCreation) {
+    epicCreation = 'on'
+  } else {
+    epicCreation = 'off'
+  }
+  parts.push(`epicCreation=${epicCreation}`)
+  let oneshotRouting: string
+  if (features.oneshotRouting) {
+    oneshotRouting = 'on'
+  } else {
+    oneshotRouting = 'off'
+  }
+  parts.push(`oneshotRouting=${oneshotRouting}`)
   parts.push(`specPath=${features.specPath}`)
   return `Features(plan): ${parts.join(' ')}`
 }
