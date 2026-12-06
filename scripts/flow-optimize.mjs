@@ -421,8 +421,12 @@ function seedReplayTicket(runner, { kase, arm, sourceRef, dryRun }) {
 		ref = created[1];
 	}
 
-	// 3. Seed plan-path metadata, the planned label, and status todo.
-	runner.run(step, ['aven', 'edit', ref, '--metadata', `plan-path=${kase.planPath}`, ...ws]);
+	// 3. Seed plan-path metadata (only when the case actually has one — a
+	// missing plan cell must not become plan-path=undefined in metadata),
+	// the planned label, and status todo.
+	if (kase.planPath) {
+		runner.run(step, ['aven', 'edit', ref, '--metadata', `plan-path=${kase.planPath}`, ...ws]);
+	}
 	runner.run(step, ['aven', 'edit', ref, '--label', 'planned', ...ws]);
 	runner.run(step, ['aven', 'edit', ref, '--status', 'todo', ...ws]);
 	return ref;
@@ -752,18 +756,31 @@ function superviseReplay(ledger, entry, { arm, timeoutMin, attachPane }) {
 	let pane = attachPane ?? null;
 	if (pane !== null) {
 		console.log(`flow-optimize: ${step}: attaching to existing pane ${pane} for ${entry.ref} — arm ${arm}, timeout ${timeoutMin}min`);
+		if (arm === 'B') {
+			console.log(`flow-optimize: ${step}: WARNING — --attach cannot inject ${ARM_B_ENV_KEY} into an existing pane; the run is only arm B if that pane was created with --env ${ARM_B_ENV_KEY}=${ARM_B_ENV_VALUE} (verify the journal's run-start.variant)`);
+		}
 	} else {
 		pane = launchReplayPane(entry, arm, step);
 	}
 	if (pane === null) return;
 
 	let timedOut = false;
+	let finished = false;
 	let closeTimer = null;
+	// AIDEV-NOTE: PMR-CQ35 review P1 — the timeout path MUST terminate the
+	// supervisor: interrupting the pane does not guarantee the journal reaches
+	// a terminal state (a run parked in waiting_human stays running when the
+	// pane closes), and the poll loop would spin forever with the timed-out
+	// outcome never recorded. After the interrupt+close settle, finish()
+	// records the verdict deterministically (double-finish guarded below).
 	const timeoutTimer = setTimeout(() => {
 		timedOut = true;
 		console.log(`flow-optimize: ${step}: timeout (${timeoutMin}min) — interrupting pi in pane ${pane} (ctrl+c, then close)`);
 		herdrPane(['send-keys', pane, 'ctrl+c'], step);
-		closeTimer = setTimeout(() => herdrPane(['close', pane], step), KILL_GRACE_MS);
+		closeTimer = setTimeout(() => {
+			herdrPane(['close', pane], step);
+			setTimeout(() => finish(), KILL_GRACE_MS);
+		}, KILL_GRACE_MS);
 	}, timeoutMin * 60_000);
 	const clearTimers = () => {
 		clearTimeout(timeoutTimer);
@@ -782,6 +799,8 @@ function superviseReplay(ledger, entry, { arm, timeoutMin, attachPane }) {
 	let pagedKey = '';
 
 	const finish = () => {
+		if (finished) return;
+		finished = true;
 		clearTimers();
 		const outcome = recordOutcome(ledger, entry, { timedOut, startedAt });
 		process.exit(outcome === 'done' && violations.length === 0 ? 0 : 1);
@@ -856,8 +875,8 @@ function cmdCleanup({ caseId, all, dryRun }) {
 				['gh', 'pr', 'close', closeTarget, '--delete-branch'],
 				{ capture: true },
 			);
-			if (close && !close.skipped && /already closed/i.test(`${close.stdout}${close.stderr}`)) {
-				console.log(`flow-optimize: ${step}: PR already closed — nothing to do`);
+			if (close && !close.skipped && /already (closed|merged)/i.test(`${close.stdout}${close.stderr}`)) {
+				console.log(`flow-optimize: ${step}: PR already closed/merged — nothing to do`);
 			}
 		}
 		// (2) remove the scratch clone; (3) tickets + journals stay as
@@ -1002,6 +1021,60 @@ function nullMetrics(reason) {
 		evalAttempts: null,
 		prLanded: null,
 		prDetail: reason ?? 'no PR evidence in journal',
+	};
+}
+
+// AIDEV-NOTE: PMR-CQ35 review P2 — metrics aggregate ACROSS a replay's
+// epochs, never last-epoch-only. Halt-then-retry replays re-enter mid-flow,
+// so their last epoch legitimately lacks earlier-phase windows (n/a walls)
+// and records zero halts — last-epoch-only made the verdict table compare
+// unequal samples (arm A's four ledger-recorded halts rendered as 0.2).
+// Rules: haltCount/routeBacks/escalations SUM over epochs with numeric
+// values (all-unknown degrades to null); walls take the FIRST non-null per
+// phase (the epoch where that phase actually ran); every other field is
+// last-non-null-wins (the replay's final state). Nothing is invented: a
+// signal absent from every epoch stays null → n/a downstream.
+function aggregateReplayMetrics(epochMetrics) {
+	const last = epochMetrics[epochMetrics.length - 1] ?? nullMetrics('no epochs');
+	const walls = {};
+	for (const p of REPORT_PHASES) {
+		let v = null;
+		for (const m of epochMetrics) {
+			if (m.walls && typeof m.walls[p] === 'number') {
+				v = m.walls[p];
+				break;
+			}
+		}
+		walls[p] = v;
+	}
+	const sumNumeric = (fields) => {
+		const values = epochMetrics.map((m) => m[fields]).filter((x) => typeof x === 'number');
+		return values.length === 0 ? null : values.reduce((a, b) => a + b, 0);
+	};
+	const lastNonNull = (fields) => {
+		let v = null;
+		for (const m of epochMetrics) {
+			if (m[fields] !== null && m[fields] !== undefined) v = m[fields];
+		}
+		return v;
+	};
+	const haltReasons = [...new Set(epochMetrics.flatMap((m) => m.haltReasons ?? []))];
+	const haltNotes = [...new Set(epochMetrics.flatMap((m) => m.haltNotes ?? []))].slice(0, 3);
+	return {
+		walls,
+		routeBacks: sumNumeric('routeBacks'),
+		firstPassValidate: lastNonNull('firstPassValidate'),
+		firstPassDetail: last.firstPassDetail ?? [],
+		escalations: sumNumeric('escalations'),
+		haltCount: sumNumeric('haltCount'),
+		haltReasons,
+		haltNotes,
+		evalOutcome: lastNonNull('evalOutcome'),
+		evalScore: lastNonNull('evalScore'),
+		evalThreshold: lastNonNull('evalThreshold'),
+		evalAttempts: lastNonNull('evalAttempts'),
+		prLanded: lastNonNull('prLanded'),
+		prDetail: lastNonNull('prDetail') ?? last.prDetail,
 	};
 }
 
@@ -1361,8 +1434,8 @@ async function cmdReport({ caseId: refArg, dryRun }) {
 				violation(step, `${entry.ref}: replays.json arm ${entry.arm} ≠ journal attribution ${a.derived} (run-start.variant ${a.variant})`);
 			}
 		}
-		if (epochs.length > 1) gaps.push(`${entry.ref}: ${epochs.length} run-start epochs — metrics from the last one`);
-		a.metrics = computeEpochMetrics(epochs[epochs.length - 1] ?? { runStart: null, events: [] });
+		if (epochs.length > 1) gaps.push(`${entry.ref}: ${epochs.length} run-start epochs — metrics aggregated across all of them`);
+		a.metrics = aggregateReplayMetrics(epochs.map((e) => computeEpochMetrics(e ?? { runStart: null, events: [] })));
 	}
 
 	// ---- original-run context per case (journals have no retention, so
@@ -1384,8 +1457,8 @@ async function cmdReport({ caseId: refArg, dryRun }) {
 				originals.set(caseRef, { metrics: nullMetrics('original journal missing'), epochs: 0 });
 				continue;
 			}
-			if (epochs.length > 1) gaps.push(`${caseRef} (original): ${epochs.length} run-start epochs — context from the last one`);
-			originals.set(caseRef, { metrics: computeEpochMetrics(epochs[epochs.length - 1]), epochs: epochs.length });
+			if (epochs.length > 1) gaps.push(`${caseRef} (original): ${epochs.length} run-start epochs — context aggregated across all of them`);
+			originals.set(caseRef, { metrics: aggregateReplayMetrics(epochs.map((e) => computeEpochMetrics(e))), epochs: epochs.length });
 		}
 	}
 
@@ -1510,9 +1583,38 @@ async function cmdReport({ caseId: refArg, dryRun }) {
 		return;
 	}
 	const reportPath = join(ARTIFACT_DIR, 'report.md');
-	runner.write(`${step}:report`, reportPath, `${md}\n`);
+	// AIDEV-NOTE: PMR-CQ35 review round — human-authored analysis between the
+	// human-sections markers survives regeneration. The generated tables are
+	// rewritten wholesale; analysis written after a previous generation must
+	// not be silently dropped (it was, once — the 4.2 regen ate the pilot
+	// findings and the learnings block).
+	const humanBlock = extractHumanSections(reportPath);
+	const fullReport = humanBlock ? insertHumanSections(md, humanBlock) : md;
+	runner.write(`${step}:report`, reportPath, `${fullReport}\n`);
 	if (!dryRun) console.log(`flow-optimize: ${step}: wrote ${reportPath}`);
 	exitOnViolations(step);
+}
+
+// Human-authored sections of report.md live between these markers; the
+// report generator preserves the whole block across regenerations.
+const HUMAN_START = '<!-- human-sections:start — content below survives regeneration; edit here, not the generated tables -->';
+const HUMAN_END = '<!-- human-sections:end -->';
+function extractHumanSections(reportPath) {
+	try {
+		const text = readFileSync(reportPath, 'utf8');
+		const start = text.indexOf(HUMAN_START);
+		const end = text.indexOf(HUMAN_END);
+		if (start === -1 || end === -1 || end < start) return null;
+		return text.slice(start, end + HUMAN_END.length);
+	} catch {
+		return null;
+	}
+}
+function insertHumanSections(md, block) {
+	const anchor = '## Placeholders';
+	const at = md.indexOf(anchor);
+	if (at === -1) return `${md}\n\n${block}\n`;
+	return `${md.slice(0, at)}${block}\n\n${md.slice(at)}`;
 }
 
 // ---------------------------------------------------------------------------
