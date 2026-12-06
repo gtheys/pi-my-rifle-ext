@@ -572,12 +572,15 @@ subagent still working, a deviation gate re-run — is a Grafana/Loki concern,
 never a notification, and `running` / `done` are silent. A subagent that is in
 flight **but parked on an `ask_owner` question** is the exception that used to
 be mislabelled: it pages as `waiting_human` / `subagent_ask_pending`, because
-nothing moves until you answer it. The message is the journal event, nothing
-else:
+nothing moves until you answer it. The message is the journal event, plus the
+identity line the desktop-notify module appends so you know WHERE the page came
+from (PMR-DNF3 — composed from the session cwd/label/pane, absent members
+omitted):
 
 ```
 pi-flow PMR-ZV9Y: waiting_human
 /flow answer PMR-ZV9Y approve — reason: spec_approval_pending
+repo pi-my-rifle-ext · branch feat/PMR-DNF3 · session triage · pane 3
 ```
 
 ```
@@ -607,6 +610,13 @@ Semantics (test-gated, see `telemetry/dispatch.ts` and `test/notify-hook.test.ts
 - **Opt-out.** `notify.desktop.enabled` defaults to `true`: a fresh install
   pages. Set it to `false` (global or per-project config) for silence, no Pi
   restart needed beyond the next config read (`session_start` / `/flow` start).
+- **Identity line (PMR-DNF3).** The sink composes `repo · branch · session ·
+  pane` through the rifle-batteries `./notify` subpath (`gatherIdentity` +
+  `buildIdentityLine`) and appends it to the body; the summary/action/reason
+  format above stays byte-identical. The members are feature-checked, so an
+  older rifle-batteries without the identity exports degrades to no line, and
+  the session segment follows the session label captured at `session_start`
+  (an unlabeled session just omits it).
 - **One page per event, not per state.** The loop already suppresses
   same-state repeats inside a process, so a duplicate only happens when a gate
   genuinely re-asks (you declined a review, the run re-parked) — that earns a

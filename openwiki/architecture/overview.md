@@ -119,7 +119,7 @@ for 3 exec calls).
 | `pi-pr-digest` | `gh` CLI | PR author/comment/review status across an org |
 | `pi-flow` | `aven`, `herdr`, `git`/`gh` (via gate tools), optional OTLP/HTTP + Pushgateway + Loki | PIV phases; aven labels as run state; herdr panes for flow-view/flow-view-replay/spec-review; the v2 state vocabulary (PMR-ZV9Y) renders to Prometheus/Loki/Tempo; telemetry + cost metrics are opt-in |
 | `pi-flow/worktree` | `herdr`, `git`, optional `acli`/`gh`/`git-town` + package manager | create/list/bind/remove/prune worktree workspaces |
-| `rifle-batteries/desktop-notify` | `notify-send`, herdr, ntfy | desktop notification on idle-after-work; also exports the node-only `./notify` subpath (`dispatchNotification`) consumed by pi-flow's flow-state pages |
+| `rifle-batteries/desktop-notify` | `notify-send`, herdr, ntfy | desktop notifications, quiet by default — important events only (blocking prompts, sudo waits, pi-flow stops); the idle-after-work finished-run ping needs `/notify verbose`. Also exports the node-only `./notify` subpath (`dispatchNotification` + the identity-line helpers) consumed by pi-flow's flow-state pages |
 
 ## Next
 
