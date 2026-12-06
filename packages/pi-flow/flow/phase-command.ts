@@ -298,9 +298,10 @@ export function registerPhaseCommands(pi: ExtensionAPI): void {
     }),
   })
 
-  // AIDEV-NOTE: Work mode resolves the sh-devctl scripts dir from the first
-  // configured workRoot (validate/paths.ts) inside buildPhasePrompt; missing
-  // workRoots blocks loudly. Personal mode (PMR-8449) never hits the work gate.
+  // AIDEV-NOTE: phase-prompts resolves the sh-devctl scripts dir (first
+  // workRoot) whenever the humanGate row picks the cluster ladder — the
+  // feature row is the key since PMR-P6X1, not the mode; missing workRoots
+  // blocks loudly, the human ladder never touches the resolution.
   registerPhaseCommand(pi, {
     name: 'validate',
     description:

@@ -1789,11 +1789,15 @@ test('validate: humanGate=human composes the human-as-test-env ladder regardless
   assert.match(humanWorkEvidence.prompt, /6\. Jira evidence comment: via acli/)
 })
 
+// AIDEV-NOTE: PMR-P6X1 — the cluster ladder composes here, so the scripts
+// dir must resolve: workRoots feed phase-prompts' humanGate-keyed
+// resolution (empty workRoots blocks loudly instead of sending 'null/'
+// bytes — pinned below).
 test('validate: humanGate=cluster composes the devctl ladder regardless of mode (personal)', async () => {
-  const result = await buildPhasePrompt(
-    'validate',
-    personalValidateWith({ humanGate: 'cluster' }),
-  )
+  const result = await buildPhasePrompt('validate', {
+    ...personalValidateWith({ humanGate: 'cluster' }),
+    workRoots: ['/home/x/work'],
+  })
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   const p = result.prompt
@@ -1822,6 +1826,61 @@ test('validate: humanGate=cluster composes the devctl ladder regardless of mode 
   )
   assert.match(p, /flowbasesha/)
   assert.match(p, /mode="personal"/)
+})
+
+// AIDEV-NOTE: PMR-P6X1 — cross-mode composition baselines for the scripts
+// dir: phase-prompts must key resolveDevctlScriptsDir (and its null block)
+// on features.humanGate === 'cluster' — the same row validate/prompt.ts 3.2
+// selects the ladder body on — not on the mode. The cluster ladder is the
+// only scriptsDir consumer (its steps 2-3 embed it), so a personal cluster
+// run resolves from workRoots and a work human run sends without one.
+test('validate: personal + humanGate=cluster resolves the scripts dir — no null/ bytes, no false block (PMR-P6X1)', async () => {
+  const result = await buildPhasePrompt('validate', {
+    ...personalValidateWith({ humanGate: 'cluster' }),
+    workRoots: ['/home/x/work'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  // the resolved dir rides into the cluster ladder's steps 2-3; a null
+  // scriptsDir used to render literal 'null/' bytes into both commands
+  assert.doesNotMatch(p, /null\//)
+  assert.match(
+    p,
+    /\/home\/x\/work\/sh-devctl\/scripts\/test-services-connectivity\.sh/,
+  )
+  assert.match(p, /\/home\/x\/work\/sh-devctl\/scripts\/add-sqs-queues\.sh/)
+})
+
+test('validate: work + humanGate=human composes without workRoots — no loud block (PMR-P6X1)', async () => {
+  const result = await buildPhasePrompt('validate', {
+    ...workValidateWith({ humanGate: 'human', evidenceComment: false }),
+    workRoots: [],
+  })
+  // the human ladder never touches scriptsDir, so missing workRoots must
+  // not block the send (previously the mode-keyed resolution hard-blocked
+  // this composition before the ladder choice was even made)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  assert.match(p, /Personal-mode validation: there is no cluster/)
+  assert.match(p, /^Validate phase \(PIV flow\)\. Mode: work\. Ref: TP-1\.$/m)
+  assert.doesNotMatch(p, /null\//)
+  assert.doesNotMatch(p, /test-services-connectivity/)
+  assert.doesNotMatch(p, /1\. Minikube \(bounded\)/)
+})
+
+test('validate: personal + humanGate=cluster without workRoots still blocks loudly (PMR-P6X1)', async () => {
+  // the cluster ladder composes, so resolution is mandatory: empty
+  // workRoots blocks loudly instead of sending a null scriptsDir (the
+  // pre-fix behavior silently sent 'null/...' commands here)
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ humanGate: 'cluster' }),
+  )
+  assert.equal(result.kind, 'block')
+  if (result.kind !== 'block') return
+  assert.match(result.reason, /workRoots/)
 })
 
 test('validate: the cluster ladder body bytes are mode-independent when the other flags match', () => {
