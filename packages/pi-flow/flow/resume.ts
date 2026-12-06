@@ -31,9 +31,15 @@ export interface FlowResumeSeed {
   /**
    * AIDEV-NOTE: PMR-M4D5 — the LAST run-start's plan-feature snapshot,
    * carried when it is VALID (isPlanFeatureSnapshot); a corrupt snapshot
-   * never seeds garbage forward (the freeze rule for a corrupt snapshot is
-   * enforced at the reader (readRunFeatures fail-closed), and the fresh
-   * resolution applies for that phase).
+   * never seeds garbage forward.
+   * AIDEV-NOTE: PMR-28FP — fail-closed for real: the seed folds the WHOLE
+   * journal through runPhaseFeaturesFromEvents (the readers' own fold), so
+   * the LAST run-start wins per phase INCLUDING its nulls — a corrupt
+   * record or an invalid slice on the LAST run-start leaves that phase
+   * unset (NEVER an EARLIER run's snapshot), and a fully corrupt last
+   * record leaves features unset entirely: the fresh resolution applies,
+   * exactly what readRunFeatures/readRunPhaseFeatures answer for the same
+   * journal.
    * AIDEV-NOTE: PMR-E3HC — widened to the PER-PHASE record: each phase's
    * snapshot is captured independently — an invalid slice (corrupt journal)
    * leaves that phase unset so the fresh resolution applies
@@ -64,36 +70,40 @@ export function resumeSeedFromEvents(
     for (const event of events) {
       if (event.kind === 'loop-state') loop = event.loop
       if (event.kind === 'run-input') input = event.input
-      // AIDEV-NOTE: PMR-M4D5 — last run-start wins (the freeze carrier).
-      // PMR-E3HC — the capture is PER PHASE. PMR-6YGF — the capture MIRRORS
-      // the reader (runPhaseFeaturesFromEvents → phaseFeaturesOf), so the
-      // seed always answers what readRunPhaseFeatures answers: a valid slice
-      // carries the journaled snapshot; an absent record (default-config
-      // journal) or an absent slice re-derives the JOURNALED MODE's built-in
-      // defaults (a restart must not re-resolve them from edited config);
-      // an invalid slice or a corrupt record (features not an object —
-      // parsing is lenient) stays fail-closed — nothing is carried for that
-      // phase, the fresh resolution applies (the corrupt-seed reset is
-      // PMR-28FP's, kept separable).
-      if (event.kind === 'run-start') {
-        const frozen = runPhaseFeaturesFromEvents([event])
-        if (frozen.plan !== null) {
-          if (features === null) features = {}
-          features.plan = frozen.plan
-        }
-        if (frozen.implement !== null) {
-          if (features === null) features = {}
-          features.implement = frozen.implement
-        }
-        if (frozen.validate !== null) {
-          if (features === null) features = {}
-          features.validate = frozen.validate
-        }
-        if (frozen.feedback !== null) {
-          if (features === null) features = {}
-          features.feedback = frozen.feedback
-        }
-      }
+    }
+    // AIDEV-NOTE: PMR-M4D5 — the LAST run-start is the freeze carrier.
+    // PMR-E3HC — the capture is PER PHASE. PMR-6YGF — the capture MIRRORS
+    // the reader (runPhaseFeaturesFromEvents → phaseFeaturesOf), so the
+    // seed always answers what readRunPhaseFeatures answers: a valid slice
+    // carries the journaled snapshot; an absent record (default-config
+    // journal) or an absent slice re-derives the JOURNALED MODE's built-in
+    // defaults (a restart must not re-resolve them from edited config).
+    // AIDEV-NOTE: PMR-28FP — the seed folds the WHOLE journal through the
+    // readers' own fold (runPhaseFeaturesFromEvents) instead of merging
+    // per-event non-null slices: a per-event merge resurrected an EARLIER
+    // run's snapshot when the LAST run-start was corrupt (every slice null
+    // → nothing overwritten → the earlier record survived). The shared
+    // fold keeps last-wins-per-phase INCLUDING the nulls, so a corrupt
+    // record (features not an object — parsing is lenient) or an invalid
+    // slice on the LAST run-start leaves that phase unset — the fresh
+    // resolution applies, exactly what the readers answer (fail-closed
+    // parity; a fully corrupt last record seeds nothing at all).
+    const frozen = runPhaseFeaturesFromEvents(events)
+    if (frozen.plan !== null) {
+      if (features === null) features = {}
+      features.plan = frozen.plan
+    }
+    if (frozen.implement !== null) {
+      if (features === null) features = {}
+      features.implement = frozen.implement
+    }
+    if (frozen.validate !== null) {
+      if (features === null) features = {}
+      features.validate = frozen.validate
+    }
+    if (frozen.feedback !== null) {
+      if (features === null) features = {}
+      features.feedback = frozen.feedback
     }
   }
   if (features !== null) {

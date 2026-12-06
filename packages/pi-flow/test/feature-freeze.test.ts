@@ -541,6 +541,73 @@ test('resumeSeedFromEvents: a later default run-start resets the seed to the jou
   assert.deepEqual(seed.features, { ...BUILTIN_MODES.work.features })
 })
 
+// AIDEV-NOTE: PMR-28FP — the corrupt LAST run-start must yield a NULL seed,
+// matching the readers' fail-closed contract (readRunFeatures/
+// readRunPhaseFeatures answer null for a corrupt record; the reader-level
+// pin is PMR-RF29 in test/run-state-tracking.test.ts). The EARLIER valid
+// run-start's snapshot must NOT be resurrected: the seed docstring says
+// fail-closed and the code now agrees.
+test('resumeSeedFromEvents: a corrupt LAST run-start yields a null seed, not an earlier run snapshot', () => {
+  const seed = resumeSeedFromEvents(
+    [
+      {
+        kind: 'run-start',
+        at: '2026-12-03T07:00:00.000Z',
+        ref: 'PMR-FR13',
+        mode: 'work',
+        features: CUSTOM_SNAPSHOTS,
+      },
+      {
+        kind: 'run-start',
+        at: '2026-12-03T08:00:00.000Z',
+        ref: 'PMR-FR13',
+        mode: 'work',
+        // The corrupt-record fixture from the reader pin (features not an
+        // object — journal parsing is lenient and lets it survive).
+        features: 'nope' as unknown as PhaseFeatureSnapshots,
+      },
+    ],
+    () => true,
+  )
+  assert.equal(seed.features, undefined)
+})
+
+// AIDEV-NOTE: PMR-28FP — reader parity is PER PHASE: an invalid plan slice
+// on the LAST run-start drops the plan seed even when an EARLIER run-start
+// carried a valid plan slice; the other phases still freeze to the LAST
+// run-start's answers (last-wins-per-phase, exactly what
+// readRunPhaseFeatures answers for the same journal).
+test('resumeSeedFromEvents: an invalid LAST-run-start slice drops that phase from an earlier run too', () => {
+  const broken = {
+    ...CUSTOM_FEATURES,
+    mysteryKey: true,
+  } as unknown as PlanFeatureSet
+  const seed = resumeSeedFromEvents(
+    [
+      {
+        kind: 'run-start',
+        at: '2026-12-03T07:00:00.000Z',
+        ref: 'PMR-FR14',
+        mode: 'work',
+        features: CUSTOM_SNAPSHOTS,
+      },
+      {
+        kind: 'run-start',
+        at: '2026-12-03T08:00:00.000Z',
+        ref: 'PMR-FR14',
+        mode: 'work',
+        features: { plan: broken },
+      },
+    ],
+    () => true,
+  )
+  assert.deepEqual(seed.features, {
+    implement: { ...BUILTIN_MODES.work.features.implement },
+    validate: { ...BUILTIN_MODES.work.features.validate },
+    feedback: { ...BUILTIN_MODES.work.features.feedback },
+  })
+})
+
 test('mergeSeedFeatures: no journaled features → the fresh resolution passes through', () => {
   const emptySeed: FlowResumeSeed = {}
   assert.deepEqual(mergeSeedFeatures(EDITED_ALL_FEATURES, emptySeed), {
