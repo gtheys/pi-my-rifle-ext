@@ -2984,7 +2984,10 @@ export default function (
       // featuresSnapshotForJournal applies omit-when-default PER PHASE and
       // omits the whole key when every phase equals the built-in defaults
       // for the journaled mode, keeping default-config run-start lines
-      // byte-identical to the pre-M4D5 shape.
+      // byte-identical to the pre-M4D5 shape. PMR-6YGF — the seed re-derives
+      // the journaled mode's built-in defaults for an absent key/slice (the
+      // readRunFeatures derivation), so a default-config run's restart stays
+      // frozen too instead of merging the freshly resolved config.
       const runFeatures = mergeSeedFeatures(freshFeatures, seed)
       // AIDEV-NOTE: PMR-CPZK — autonomy conflicts with the human test gate.
       // An autonomous run answers no human validate ladder, so a config with
