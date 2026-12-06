@@ -177,6 +177,7 @@ Subagent-side (auto-injected, never deniable):
 | `/subagent <agent> <task>` | Spawn a named agent directly (user-initiated — bypasses `manager-approval` gates) |
 | `/subagents` | Open the subagent dashboard |
 | `/subagent prune` | Run the retention sweep on demand (requires `retentionDays` config; warns if unset) |
+| `/subagent-model <set\|off>` | Switch the active model set for subagent spawns (picker when bare) |
 
 > Note: a **bare** `/subagent prune` (no task text) is intercepted as the retention sweep. An agent literally named `prune` remains spawnable with an explicit task — `/subagent prune <task>` falls through to agent resolution.
 
@@ -446,6 +447,18 @@ Config lives at `~/.pi/agent/pi-subagents/config.json` (created with defaults on
   }
 }
 ```
+
+### Model sets
+
+`/subagent-model` is the **user-only** switch between the named sets above — slash commands never reach the model, so an agent cannot flip the fleet's models itself; it only sees the active set read-only (footer, widget, `subagents_list`).
+
+- **Switching:** `/subagent-model` (bare) opens a picker of the configured sets plus an `off` row; `/subagent-model cheap` activates a set directly; `/subagent-model off` disables the feature. Tab-completion lists the set names.
+- **Next-spawn timing:** the active set is a sticky pointer that applies from the **NEXT** subagent spawn — sessions and already-running children keep their models.
+- **Hard win:** when the active set has an entry for the spawned agent, that entry overrides **both** an explicit `model:` parameter and the agent's frontmatter model. Agents not listed in the set keep their normal model resolution.
+- **`off`:** removes the pointer; spawns fall back to the agent-configured model or the `model` parameter.
+- **Project replaces global:** `modelSets` follows the existing config override rule — a project config's `modelSets` fully replaces the global block, so a set only resolves in sessions whose effective config defines it.
+- **Global pointer:** the active set is stored per-user at `~/.pi/agent/pi-subagents/model-sets/active.json`, not per-project. The command never writes any config file.
+- **Stale degrade:** if the active set no longer exists in the effective config, spawns silently use their normal models and each new session start posts one warning (run `/subagent-model off` or re-add the set). Sets with invalid entries (empty or whitespace-containing model ids) refuse activation; insane entries in an already-active set keep their agent's own model while the sane entries still remap.
 
 ### Data retention policy
 

@@ -18,7 +18,13 @@ import type {
   ExtensionContext,
 } from '@mariozechner/pi-coding-agent'
 import { keyHint } from '@mariozechner/pi-coding-agent'
-import { Box, Text, truncateToWidth, visibleWidth } from '@mariozechner/pi-tui'
+import {
+  type AutocompleteItem,
+  Box,
+  Text,
+  truncateToWidth,
+  visibleWidth,
+} from '@mariozechner/pi-tui'
 import { type Static, Type } from '@sinclair/typebox'
 import {
   type ActivityReadResult,
@@ -51,7 +57,9 @@ import {
 } from './assignments.ts'
 import {
   DEFAULT_WATCHDOG_CONFIG,
+  globalSubagentsConfigPath,
   loadSubagentsConfig,
+  projectSubagentsConfigPath,
   type SubagentsConfig,
 } from './config.ts'
 import {
@@ -69,10 +77,12 @@ import { applyFlowEnv, emitFlowSpawn, isValidFlowValue } from './flow-env.ts'
 import { herdrAgentFocus, herdrAgentGet, herdrPreflight } from './herdr.ts'
 import { coalesceOwnerMessages, removeOwnerMessage } from './inbox.ts'
 import {
+  clearActiveModelSet,
   invalidModelSetEntries,
   type ModelSetRemap,
   readActiveModelSet,
   resolveModelSetRemap,
+  writeActiveModelSet,
 } from './model-sets.ts'
 import { sendPeerMessage } from './peers.ts'
 import { type PruneReport, pruneSubagentsData } from './retention.ts'
@@ -4771,6 +4781,162 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
       const toolCall = `Use subagent with agent: "${agentName}", name: "${displayName}", task: ${JSON.stringify(taskText)}`
       pi.sendUserMessage(toolCall)
+    },
+  })
+
+  // AIDEV-NOTE (PMR-ACWT): /subagent-model — the model-set switch is a
+  // USER-only surface: slash commands never reach the model, so the model
+  // cannot flip sets (it only sees the read-only visibility surfaces from
+  // Phase 4). The command writes ONLY the sticky active.json state file
+  // (model-sets.ts) — NEVER a config file, which is user-owned
+  // (config.ts scaffold rules). Handler is if/else only (repo rule: no
+  // ternaries); every failure path is a notify + return, and the picker
+  // dispatch fail-closes on any label that no longer matches a row (D7).
+  pi.registerCommand('subagent-model', {
+    description:
+      'Switch the active model set for subagent spawns: /subagent-model <set|off> (bare opens a picker)',
+    // AIDEV-NOTE (PMR-ACWT): tab-completion — set names + 'off' from the
+    // effective config; no ctx in the completions signature, so resolve via
+    // process.cwd(); any failure → null (completions are best-effort).
+    getArgumentCompletions: (argumentPrefix) => {
+      try {
+        const { config } = loadSubagentsConfig(process.cwd())
+        const names = Object.keys(config.modelSets ?? {})
+        const items: AutocompleteItem[] = [...names, 'off'].map((value) => ({
+          value,
+          label: value,
+        }))
+        return items.filter((item) => item.value.startsWith(argumentPrefix))
+      } catch {
+        return null
+      }
+    },
+    handler: async (args, ctx) => {
+      const trimmed = args.trim()
+      const errorText = (error: unknown): string => {
+        if (error instanceof Error) return error.message
+        return String(error)
+      }
+      let config: SubagentsConfig
+      try {
+        config = loadSubagentsConfig(ctx.cwd).config
+      } catch (error) {
+        ctx.ui.notify(
+          `Model set switch failed — the config could not be read: ${errorText(error)}`,
+          'error',
+        )
+        return
+      }
+      const modelSets = config.modelSets ?? {}
+      const setNames = Object.keys(modelSets)
+
+      const activateSet = (name: string) => {
+        if (!Object.hasOwn(modelSets, name)) {
+          let available = '(none)'
+          if (setNames.length > 0) {
+            available = setNames.join(', ')
+          }
+          ctx.ui.notify(
+            `Unknown model set "${name}". Available: ${available}`,
+            'error',
+          )
+          return
+        }
+        const invalid = invalidModelSetEntries(modelSets[name])
+        if (invalid.length > 0) {
+          ctx.ui.notify(
+            `Model set "${name}" has invalid entries for ${invalid.join(', ')} — model ids must be non-empty and contain no whitespace. Nothing activated.`,
+            'error',
+          )
+          return
+        }
+        try {
+          writeActiveModelSet(name)
+        } catch (error) {
+          ctx.ui.notify(
+            `Failed to activate model set "${name}": ${errorText(error)}`,
+            'error',
+          )
+          return
+        }
+        setActiveModelSetSlot(name)
+        ctx.ui.notify(
+          `Model set "${name}" active — applies from the NEXT subagent spawn (entries override agent models and the model parameter). /subagent-model off disables.`,
+          'info',
+        )
+      }
+
+      const deactivateSets = () => {
+        try {
+          clearActiveModelSet()
+        } catch (error) {
+          ctx.ui.notify(
+            `Failed to clear the active model set: ${errorText(error)}`,
+            'error',
+          )
+          return
+        }
+        setActiveModelSetSlot(undefined)
+        ctx.ui.notify(
+          'Model sets off — subagent spawns use the agent-configured model or the model parameter.',
+          'info',
+        )
+      }
+
+      if (trimmed === 'off') {
+        deactivateSets()
+        return
+      }
+
+      if (trimmed === '') {
+        if (setNames.length === 0) {
+          ctx.ui.notify(
+            `No model sets configured. Add a "modelSets" block, e.g. {"modelSets": {"cheap": {"worker": "claude-haiku"}}}, to the global config (${globalSubagentsConfigPath()}) or the project config (${projectSubagentsConfigPath(ctx.cwd)}).`,
+            'warning',
+          )
+          return
+        }
+        const rows = setNames.map((name) => {
+          const agents = Object.keys(modelSets[name])
+          let label = name
+          if (agents.length > 0) {
+            label = `${name} (${agents.join(', ')})`
+          }
+          return { label, value: name }
+        })
+        rows.push({ label: 'off', value: 'off' })
+        let title = 'Model set (none active)'
+        try {
+          const active = readActiveModelSet()
+          if (active !== null) {
+            title = `Model set (active: ${active.set})`
+          }
+        } catch {}
+        const labels = rows.map((row) => row.label)
+        let picked: string | undefined
+        try {
+          picked = await ctx.ui.select(title, labels)
+        } catch {
+          ctx.ui.notify(
+            'The model-set picker failed — use /subagent-model <set> or /subagent-model off.',
+            'error',
+          )
+          return
+        }
+        if (picked === undefined) return
+        const row = rows.find((entry) => entry.label === picked)
+        // Fail closed (D7): a label that no longer matches a row (stale
+        // pick) activates nothing and notifies nothing.
+        if (row === undefined) return
+        if (row.value === 'off') {
+          deactivateSets()
+          return
+        }
+        activateSet(row.value)
+        return
+      }
+
+      activateSet(trimmed)
     },
   })
 

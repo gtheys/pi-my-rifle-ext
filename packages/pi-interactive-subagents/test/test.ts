@@ -80,7 +80,12 @@ import {
   parseHerdrStatus,
 } from '../pi-extension/subagents/herdr.ts'
 import * as subagentsModule from '../pi-extension/subagents/index.ts'
-import { writeActiveModelSet } from '../pi-extension/subagents/model-sets.ts'
+import {
+  activeModelSetPath,
+  clearActiveModelSet,
+  readActiveModelSet,
+  writeActiveModelSet,
+} from '../pi-extension/subagents/model-sets.ts'
 import {
   buildRetirementStub,
   DEFAULT_RETIREMENT_KEEP_RECENT,
@@ -11432,6 +11437,426 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       // notify reached the UI.
       assert.equal(notifications.length, 0)
       clearLeakedSlots()
+    })
+  })
+})
+
+// AIDEV-NOTE (PMR-ACWT): the /subagent-model command seam. Tests drive the
+// REGISTERED command handler (the same getSubagentCommand(...).handler(...)
+// pattern as the PMR-KT90 prune suite) against a mock ctx whose ui.select is
+// scripted per case (picked label / Esc-undefined / throw). The command
+// writes ONLY the sticky active.json state file — never a config file — so
+// every state-mutating case also pins the config bytes unchanged
+// (ISC-A-1). Every case clears the display slot before and after (PMR-KT90
+// globalThis-leak rule) and clears active.json in cleanup so a leaked state
+// file can never bleed into the next suite.
+describe('/subagent-model command (PMR-ACWT)', () => {
+  interface NotifyCall {
+    message: string
+    level: string
+  }
+  interface SelectCall {
+    title: string
+    labels: string[]
+  }
+
+  const getActiveSlot = subagentsModule.__test__.getActiveModelSet
+  const clearSlot = () => {
+    subagentsModule.__test__.setActiveModelSetSlot(undefined)
+  }
+
+  function commandCtx(options: {
+    cwd: string
+    select?: (title: string, labels: string[]) => Promise<string | undefined>
+  }) {
+    const notifications: NotifyCall[] = []
+    const selectCalls: SelectCall[] = []
+    const ctx = {
+      hasUI: true,
+      cwd: options.cwd,
+      ui: {
+        notify(message: string, level: string) {
+          notifications.push({ message, level })
+        },
+        setWidget() {},
+        setStatus() {},
+        async select(title: string, labels: string[]) {
+          selectCalls.push({ title, labels })
+          if (options.select) {
+            return options.select(title, labels)
+          }
+          return undefined
+        },
+      },
+    }
+    return { ctx, notifications, selectCalls }
+  }
+
+  function registerModelCommand() {
+    const { api, registeredCommands } = createMockExtensionApi()
+    ;(subagentsModule as any).default(api)
+    const command = registeredCommands.find(
+      (entry: any) => entry.name === 'subagent-model',
+    )
+    assert.ok(command, '/subagent-model command registered')
+    return command
+  }
+
+  function writeModelSetsConfig(
+    projectDir: string,
+    modelSets: Record<string, Record<string, string>>,
+  ) {
+    const configDir = join(projectDir, '.pi', 'pi-subagents')
+    mkdirSync(configDir, { recursive: true })
+    const path = join(configDir, 'config.json')
+    writeFileSync(
+      path,
+      JSON.stringify({
+        status: { enabled: true, hideWhenIdle: true },
+        modelSets,
+      }),
+    )
+    return path
+  }
+
+  function writeNoModelSetsConfig(projectDir: string) {
+    const configDir = join(projectDir, '.pi', 'pi-subagents')
+    mkdirSync(configDir, { recursive: true })
+    const path = join(configDir, 'config.json')
+    writeFileSync(path, JSON.stringify({ status: { enabled: true } }))
+    return path
+  }
+
+  it('activation writes active.json { set, updatedAt }, sets the slot, notifies once, and leaves the config file bytes unchanged (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      const configPath = writeModelSetsConfig(projectDir, {
+        fast: { worker: 'eco/haiku', scout: 'eco/haiku' },
+      })
+      const configBefore = readFileSync(configPath, 'utf8')
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('fast', ctx)
+
+      const record = readActiveModelSet()
+      assert.ok(record)
+      assert.equal(record.set, 'fast')
+      assert.equal(typeof record.updatedAt, 'string')
+      assert.equal(getActiveSlot(), 'fast')
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      assert.match(
+        notifications[0].message,
+        /^Model set "fast" active — applies from the NEXT subagent spawn \(entries override agent models and the model parameter\)\. \/subagent-model off disables\.$/,
+      )
+      assert.equal(readFileSync(configPath, 'utf8'), configBefore)
+      clearActiveModelSet()
+      clearSlot()
+    })
+  })
+
+  it('off removes the state file, clears the slot, and posts the info notify (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      subagentsModule.__test__.setActiveModelSetSlot('fast')
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('off', ctx)
+
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      assert.equal(
+        notifications[0].message,
+        'Model sets off — subagent spawns use the agent-configured model or the model parameter.',
+      )
+      clearSlot()
+    })
+  })
+
+  it('off with NO active file is a clean no-op notify, not a throw (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('off', ctx)
+
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      clearSlot()
+    })
+  })
+
+  it('bare picker: rows carry the agent list per set (plain name when empty) plus a final off row; picking a set activates it (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'eco/haiku', scout: 'eco/haiku' },
+        plain: {},
+      })
+      const command = registerModelCommand()
+      const { ctx, notifications, selectCalls } = commandCtx({
+        cwd: projectDir,
+        select: async () => 'fast (worker, scout)',
+      })
+
+      await command.handler('', ctx)
+
+      assert.equal(selectCalls.length, 1)
+      assert.equal(selectCalls[0].title, 'Model set (none active)')
+      assert.deepEqual(selectCalls[0].labels, [
+        'fast (worker, scout)',
+        'plain',
+        'off',
+      ])
+      const record = readActiveModelSet()
+      assert.ok(record)
+      assert.equal(record.set, 'fast')
+      assert.equal(getActiveSlot(), 'fast')
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      clearActiveModelSet()
+      clearSlot()
+    })
+  })
+
+  it('bare picker: title shows the active set and picking off clears the state (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      const command = registerModelCommand()
+      const { ctx, notifications, selectCalls } = commandCtx({
+        cwd: projectDir,
+        select: async () => 'off',
+      })
+
+      await command.handler('', ctx)
+
+      assert.equal(selectCalls[0].title, 'Model set (active: fast)')
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      clearSlot()
+    })
+  })
+
+  it('bare picker: Esc (undefined) leaves state byte-identical and notifies nothing (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      const before = readFileSync(activeModelSetPath(), 'utf8')
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({
+        cwd: projectDir,
+        select: async () => undefined,
+      })
+
+      await command.handler('', ctx)
+
+      assert.equal(readFileSync(activeModelSetPath(), 'utf8'), before)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 0)
+      clearActiveModelSet()
+      clearSlot()
+    })
+  })
+
+  it('bare picker: a label that misses the rows (stale pick) is a SILENT no-op (PMR-ACWT D7)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({
+        cwd: projectDir,
+        select: async () => 'gone (worker)',
+      })
+
+      await command.handler('', ctx)
+
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 0)
+      clearSlot()
+    })
+  })
+
+  it('bare picker: a throwing ui.select posts an error notify naming both explicit forms, no state change (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({
+        cwd: projectDir,
+        select: async () => {
+          throw new Error('ui gone')
+        },
+      })
+
+      await command.handler('', ctx)
+
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'error')
+      assert.match(
+        notifications[0].message,
+        /use \/subagent-model <set> or \/subagent-model off/,
+      )
+      clearSlot()
+    })
+  })
+
+  it('bare with no sets configured posts ONE warning carrying the modelSets example and both config paths (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir, globalDir }) => {
+      clearSlot()
+      writeNoModelSetsConfig(projectDir)
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('', ctx)
+
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      const message = notifications[0].message
+      assert.match(message, /modelSets/)
+      assert.ok(
+        message.includes(join(globalDir, 'pi-subagents', 'config.json')),
+        `warning names the global config path: ${message}`,
+      )
+      assert.ok(
+        message.includes(
+          join(projectDir, '.pi', 'pi-subagents', 'config.json'),
+        ),
+        `warning names the project config path: ${message}`,
+      )
+      clearSlot()
+    })
+  })
+
+  it('unknown set: error notify listing the available sets, no state written (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'eco/haiku' },
+        cheap: { scout: 'eco/haiku' },
+      })
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('nope', ctx)
+
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'error')
+      assert.equal(
+        notifications[0].message,
+        'Unknown model set "nope". Available: fast, cheap',
+      )
+      clearSlot()
+    })
+  })
+
+  it('unknown set with none configured: Available: (none) (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeNoModelSetsConfig(projectDir)
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('nope', ctx)
+
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'error')
+      assert.match(notifications[0].message, /Available: \(none\)$/)
+      clearSlot()
+    })
+  })
+
+  it('insane-entry set: error notify names the offending agents and the rule; nothing activated (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'not a model id', scout: '' },
+      })
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('fast', ctx)
+
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'error')
+      const message = notifications[0].message
+      assert.match(message, /worker/)
+      assert.match(message, /scout/)
+      assert.match(message, /non-empty/)
+      assert.match(message, /whitespace/)
+      clearSlot()
+    })
+  })
+
+  it('invalid config (bad JSON): error notify, no throw out of the handler, no state change (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      const configDir = join(projectDir, '.pi', 'pi-subagents')
+      mkdirSync(configDir, { recursive: true })
+      writeFileSync(join(configDir, 'config.json'), '{not json')
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('fast', ctx)
+
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'error')
+      clearSlot()
+    })
+  })
+
+  it('getArgumentCompletions lists set names + off, filters by prefix, and degrades to null on a broken config (PMR-ACWT)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'eco/haiku' },
+        cheap: { scout: 'eco/haiku' },
+      })
+      const command = registerModelCommand()
+
+      const all = command.getArgumentCompletions('')
+      assert.deepEqual(
+        all.map((item: any) => item.value),
+        ['fast', 'cheap', 'off'],
+      )
+      const f = command.getArgumentCompletions('f')
+      assert.deepEqual(
+        f.map((item: any) => item.value),
+        ['fast'],
+      )
+      const o = command.getArgumentCompletions('of')
+      assert.deepEqual(
+        o.map((item: any) => item.value),
+        ['off'],
+      )
+
+      writeFileSync(
+        join(projectDir, '.pi', 'pi-subagents', 'config.json'),
+        '{not json',
+      )
+      assert.equal(command.getArgumentCompletions(''), null)
+      clearSlot()
     })
   })
 })
