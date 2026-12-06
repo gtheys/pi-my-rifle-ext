@@ -29,6 +29,17 @@
 # via git rev-parse --show-toplevel, matching how the doctor resolves
 # repoRoot from its module location
 # (packages/rifle-batteries/bootstrap/doctor/env.ts).
+#
+# AIDEV-NOTE: PMR-8QXD CASE — the doctor reads package.json packageManager
+# in-process (no shim-able subprocess), so the bun-pin mismatch case cannot
+# break the real repo. Instead it redirects ONLY the doctor's drift
+# subprocess (`node <REPO_ROOT>/scripts/pi-lock.mjs check`) to a fixture
+# copy of pi-lock.mjs via a node dispatcher shim on PATH: pi-lock
+# self-anchors every pin read to its own script dir, so the fixture copy
+# reads the fixture's rifle.lock.json/mise.toml/package.json (packageManager
+# bun@1.3.13 vs lock+mise at the real LOCK_BUN). The inconsistency exits
+# before any network lookup — deterministic under drift-on. State-safety
+# contract is unchanged: still only tmp workspace + PATH + PI_CODING_AGENT_DIR.
 
 set -euo pipefail
 
@@ -47,8 +58,20 @@ if ! REAL_BUN="$(command -v bun)"; then
 	echo "preflight: bun not on PATH" >&2
 	exit 1
 fi
+if ! REAL_NODE="$(command -v node)"; then
+	echo "preflight: node not on PATH" >&2
+	exit 1
+fi
 ORIGINAL_PATH="${PATH}"
 DOCTOR_PATH="${ORIGINAL_PATH}"
+
+# The real lock's bun pin — the fixture for the PMR-8QXD case pins lock+mise
+# at this value while its package.json packageManager stays at bun@1.3.13.
+LOCK_BUN="$(node -p "JSON.parse(require('fs').readFileSync('${REPO_ROOT}/rifle.lock.json','utf8')).toolchain.bun")"
+if [ -z "${LOCK_BUN}" ]; then
+	echo "preflight: cannot read toolchain.bun from ${REPO_ROOT}/rifle.lock.json" >&2
+	exit 1
+fi
 
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/rifle-doctor-walkthrough.XXXXXXXX")"
 trap 'rm -rf "$TMP_WORK"' EXIT
@@ -89,6 +112,18 @@ if [ "${#LOCK_SPECS[@]}" -eq 0 ]; then
 	echo "preflight: pi-lock.mjs specs returned no packages" >&2
 	exit 1
 fi
+
+# First git-pinned spec in the lock — the case_07 wrong-pinned-string break
+# needs a spec that EXISTS in the current lock (the lock was pruned to two
+# git pins in 453459d; deriving it keeps the case lock-content agnostic).
+FIRST_GIT_SPEC="$(node -p "const l = JSON.parse(require('fs').readFileSync('${REPO_ROOT}/rifle.lock.json', 'utf8')); const p = l.packages.find((x) => x.source.startsWith('git:')); p ? p.source + '@' + p.sha : ''")"
+if [ -z "${FIRST_GIT_SPEC}" ]; then
+	echo "preflight: no git: package in rifle.lock.json for the case_07 break" >&2
+	exit 1
+fi
+# Same length, wrong tail — stays 40-hex-shaped so verify fails on the
+# pinned-string mismatch, not on a malformed spec.
+WRONG_GIT_SPEC="${FIRST_GIT_SPEC%????}dead"
 
 settings_fingerprint() {
 	if [ -f "${REAL_SETTINGS}" ]; then
@@ -149,6 +184,41 @@ make_shim() {
 		printf 'exec "%s" "$@"\n' "${real}"
 	} > "${bin_dir}/${name}"
 	chmod +x "${bin_dir}/${name}"
+}
+
+# make_node_check_shim BIN_DIR FIXTURE — node dispatcher shim (PMR-8QXD):
+# redirects ONLY `node <REPO_ROOT>/scripts/pi-lock.mjs check` (the doctor's
+# drift subprocess) to the fixture copy; every other invocation execs the
+# real node unchanged, so pi-lock verify (lock-verify check) still audits
+# the real repo through the same PATH.
+make_node_check_shim() {
+	local bin_dir="$1" fixture="$2"
+	mkdir -p "${bin_dir}"
+	{
+		printf '#!/usr/bin/env bash\n'
+		printf '# dispatcher shim: fixture pi-lock check, otherwise exec the real node\n'
+		printf 'if [ "${1:-}" = "%s" ] && [ "${2:-}" = "check" ]; then\n' "${REPO_ROOT}/scripts/pi-lock.mjs"
+		printf '  exec "%s" "%s/scripts/pi-lock.mjs" check\n' "${REAL_NODE}" "${fixture}"
+		printf 'fi\n'
+		printf 'exec "%s" "$@"\n' "${REAL_NODE}"
+	} > "${bin_dir}/node"
+	chmod +x "${bin_dir}/node"
+}
+
+# make_pm_fixture DIR — repo-side pin fixture for the PMR-8QXD case (dropped
+# INTO a healthy agent-dir fixture, whose settings.json/AGENTS.md/npm/git it
+# leaves untouched): a byte-identical copy of scripts/pi-lock.mjs plus the
+# real rifle.lock.json, a mise.toml pinning the real LOCK_BUN, and a
+# package.json whose packageManager (bun@1.3.13) disagrees. pi-lock resolves
+# rifle.lock.json / mise.toml / package.json relative to its OWN script dir,
+# so the copied script reads exactly these fixture pins.
+make_pm_fixture() {
+	local fx="$1"
+	mkdir -p "${fx}/scripts"
+	cp "${REPO_ROOT}/scripts/pi-lock.mjs" "${fx}/scripts/pi-lock.mjs"
+	cp "${REPO_ROOT}/rifle.lock.json" "${fx}/rifle.lock.json"
+	printf '[tools]\nbun = "%s"\n' "${LOCK_BUN}" > "${fx}/mise.toml"
+	printf '{\n  "name": "pm-mismatch-fixture",\n  "packageManager": "bun@1.3.13"\n}\n' > "${fx}/package.json"
 }
 
 # ---------------------------------------------------------------------------
@@ -328,19 +398,21 @@ case_07_wrong_pinned_string() {
 	DOCTOR_PATH="${ORIGINAL_PATH}"
 	DRIFT_MODE="off"
 	make_fixture "${FIXTURE}"
-	# Swap one locked package's pinned string for a wrong version (0.4.0 vs
-	# the locked 0.4.1) — pi-lock verify must FAIL on assertions (a) and (b).
+	# Corrupt the first git pin's sha tail (...dead vs the locked sha) in the
+	# fixture settings — pi-lock verify must FAIL on assertions (a) and (b).
+	# (Derived from the live lock — the 453459d prune removed the npm pin
+	# this case used to swap, which left the case silently green.)
 	local specs=()
 	local spec
 	for spec in "${LOCK_SPECS[@]}"; do
-		specs+=("${spec/npm:@carter-mcalister\/pi-worktrunk@0.4.1/npm:@carter-mcalister/pi-worktrunk@0.4.0}")
+		specs+=("${spec/${FIRST_GIT_SPEC}/${WRONG_GIT_SPEC}}")
 	done
 	emit_settings "${FIXTURE}/settings.json" "${REPO_ROOT}" "${specs[@]}"
 	assert_doctor \
-		"wrong pinned string (pi-worktrunk@0.4.0) → pi-lock FAIL row, exit 1" 1 \
+		"wrong pinned string (${WRONG_GIT_SPEC##*@} tail) → pi-lock FAIL row, exit 1" 1 \
 		rows \
 		'✖  rifle.lock.json' \
-		'does not contain the pinned string "npm:@carter-mcalister/pi-worktrunk@0.4.1"'
+		"does not contain the pinned string \"${FIRST_GIT_SPEC}\""
 }
 
 case_08_config_malformed() {
@@ -379,10 +451,31 @@ case_09_config_schema_invalid() {
 		'/yolo: must be boolean'
 }
 
-case_10_final_healthy_rerun() {
+case_10_package_manager_inconsistency() {
+	# PMR-8QXD: pi-lock check's bun-pin inconsistency (here: fixture
+	# packageManager bun@1.3.13 vs lock+mise at LOCK_BUN) must surface as a
+	# hard ✖ drift row with exit 1 — not the old warn downgrade. Drift stays
+	# ON: the shim-redirected `pi-lock check` exits at its deterministic
+	# consistency gate, before any network lookup. checkBun/lock-verify stay
+	# green (real repo healthy), so the ONLY ✖ is the drift row.
+	FIXTURE="${TMP_WORK}/fx-10"
+	local shim_bin="${TMP_WORK}/shim-pm/bin"
+	DOCTOR_PATH="${shim_bin}:${ORIGINAL_PATH}"
+	DRIFT_MODE="on"
+	make_fixture "${FIXTURE}"
+	make_pm_fixture "${FIXTURE}"
+	make_node_check_shim "${shim_bin}" "${FIXTURE}"
+	assert_doctor \
+		"fixture packageManager bun@1.3.13 vs lock/mise ${LOCK_BUN} → ✖ drift row, exit 1" 1 \
+		rows \
+		'✖  drift' \
+		'does not equal package.json packageManager version "1.3.13"'
+}
+
+case_11_final_healthy_rerun() {
 	# Fresh pristine fixture (the "restore") + drift on — the doctor must be
 	# green again after every break above.
-	FIXTURE="${TMP_WORK}/fx-10"
+	FIXTURE="${TMP_WORK}/fx-11"
 	DOCTOR_PATH="${ORIGINAL_PATH}"
 	DRIFT_MODE="on"
 	make_fixture "${FIXTURE}"
@@ -407,7 +500,8 @@ case_06_agents_symlink_dangling
 case_07_wrong_pinned_string
 case_08_config_malformed
 case_09_config_schema_invalid
-case_10_final_healthy_rerun
+case_10_package_manager_inconsistency
+case_11_final_healthy_rerun
 
 # Mandatory state-safety guard: the real settings.json must be byte-identical
 # before and after the whole walkthrough.

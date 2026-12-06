@@ -18,8 +18,11 @@ Above these per-package suites sits the machine-level gate: `bun run doctor`
 (`packages/rifle-batteries/bootstrap/doctor/`) verifies the whole installation — toolchain pins,
 `rifle.lock.json`, settings registration, the `AGENTS.md` symlink, extension configs,
 and upstream drift — and exits non-zero on any hard failure. It runs as step 7/8 of
-`./install.sh` and can be run anytime; warnings (optional binaries, drift) never flip
-the exit code, and `scripts/doctor-walkthrough.sh` proves every hard check's failing
+`./install.sh` and can be run anytime; warnings (optional binaries, upstream drift)
+never flip the exit code, while a pi-lock check bun-pin inconsistency (lock vs
+mise.toml vs package.json packageManager — deterministic, exits before any network
+lookup) is a hard failure since PMR-8QXD, as is every deterministic check failure.
+`scripts/doctor-walkthrough.sh` proves every hard check's failing
 mode on the real machine. The doctor complements the suite gates: a green test suite
 on a broken installation is exactly what it exists to catch.
 
