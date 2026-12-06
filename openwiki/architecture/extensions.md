@@ -304,8 +304,11 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   (`resolvePlanRubricPath`: `<artifactRoot>/<repo>/rubrics/plan-eval-rubric.json`,
   else repo-local `plan-eval-rubric.json`, else the shipped
   `plan-eval/default-plan-rubric.json`; deterministic checks only), posts the
-  structured `plan-evaluated-at:` findings note (deliberately invisible to the
-  validate settle's `/^evaluated-at:/m` round grep) and journals a
+  structured `plan-eval-scored-at:` findings note (deliberately invisible to
+  the validate eval fix round — PMR-9N45: the evalRoundSuffix prose in
+  `flow/phase-prompts.ts` selects the MOST RECENT note containing the
+  substring "evaluated-at:", which the old `plan-evaluated-at:` marker
+  matched) and journals a
   `plan-eval-record` event; feature-gated `features.plan.planEval`, default
   off, journaled — the explicit tool works standalone while the spec sits at
   plan-state=review, and with the feature on the plan settle's spec-approval

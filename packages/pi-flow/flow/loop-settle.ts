@@ -297,7 +297,7 @@ export class FlowSettleEngine {
               }
             }
             if (outcome.kind === 'scored') {
-              let line = `\nplan eval: ${outcome.score}/${outcome.threshold} — findings posted on the ticket (plan-evaluated-at:); read them before approving (decision support — never gates approval).`
+              let line = `\nplan eval: ${outcome.score}/${outcome.threshold} — findings posted on the ticket (plan-eval-scored-at:); read them before approving (decision support — never gates approval).`
               if (!outcome.noteWritten) {
                 line = `\nplan eval: ${outcome.score}/${outcome.threshold} — aven note write FAILED; run plan_eval manually to see the findings.`
               }

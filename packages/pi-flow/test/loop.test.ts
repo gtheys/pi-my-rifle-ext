@@ -548,10 +548,10 @@ test('plan pause + runPlanEval scored: pointer suffix on the SAME pause note, jo
   // The suffix rides the SAME pause note, appended after the fixture body.
   assert.match(h.notes[0].text, /^flow paused at plan: awaiting spec approval/)
   assert.match(h.notes[0].text, /plan eval: 75\/80/)
-  assert.match(h.notes[0].text, /plan-evaluated-at:/)
+  assert.match(h.notes[0].text, /plan-eval-scored-at:/)
   assert.match(
     h.notes[0].text,
-    /findings posted on the ticket \(plan-evaluated-at:\); read them before approving \(decision support — never gates approval\)\.$/,
+    /findings posted on the ticket \(plan-eval-scored-at:\); read them before approving \(decision support — never gates approval\)\.$/,
   )
   assert.doesNotMatch(h.notes[0].text, /halted/)
   // The single existing notify now carries the suffix line.
@@ -585,7 +585,7 @@ test('plan pause + runPlanEval scored but the aven note write missed: FAILED-wri
     h.notes[0].text,
     /aven note write FAILED; run plan_eval manually to see the findings\.$/,
   )
-  assert.doesNotMatch(h.notes[0].text, /plan-evaluated-at:/)
+  assert.doesNotMatch(h.notes[0].text, /plan-eval-scored-at:/)
   assert.equal(loop.isActive(), false)
 })
 

@@ -430,7 +430,7 @@ test('happy path pins the exact scored text, the formatPlanEvalNote note, and th
   assert.equal(
     textOf(result),
     [
-      'plan_eval: 50/50 — decision support, never gates approval. Findings note posted on PMR-PLAN (plan-evaluated-at:).',
+      'plan_eval: 50/50 — decision support, never gates approval. Findings note posted on PMR-PLAN (plan-eval-scored-at:).',
       '',
       'dimensions:',
       '- judge-dim (judge-only): judge skipped (v1 deterministic-only; the LLM judge lands with PMR-XRPP)',
@@ -445,8 +445,8 @@ test('happy path pins the exact scored text, the formatPlanEvalNote note, and th
   const note = h.notes[0]
   assert.ok(note)
   const firstLine = note.split('\n')[0] ?? ''
-  assert.match(firstLine, /^plan-evaluated-at: \d{4}-\d{2}-\d{2}T/)
-  const at = firstLine.replace('plan-evaluated-at: ', '')
+  assert.match(firstLine, /^plan-eval-scored-at: \d{4}-\d{2}-\d{2}T/)
+  const at = firstLine.replace('plan-eval-scored-at: ', '')
   assert.equal(
     note,
     formatPlanEvalNote({
@@ -635,7 +635,7 @@ test('a failing score pins the FAILED-only dimension line', async () => {
   assert.equal(
     textOf(result),
     [
-      'plan_eval: 0/80 — decision support, never gates approval. Findings note posted on PMR-FAIL (plan-evaluated-at:).',
+      'plan_eval: 0/80 — decision support, never gates approval. Findings note posted on PMR-FAIL (plan-eval-scored-at:).',
       '',
       'dimensions:',
       "- bad-dim (0/10): FAILED never-matches — pattern '^\\+NEVER-IN-PLAN' matched 0 added line(s), minCount is 1",
@@ -707,7 +707,7 @@ test('default seams end to end: aven plan-path + aven note + journal fallback', 
     assert.equal(result.details?.status, 'scored')
 
     const noteBody = readFileSync(NOTE_FILE, 'utf8')
-    assert.match(noteBody, /^plan-evaluated-at: /m)
+    assert.match(noteBody, /^plan-eval-scored-at: /m)
     assert.match(noteBody, /plan-eval-score: 50\/50/)
     assert.match(noteBody, new RegExp(fixture.planPath.replaceAll('/', '\\/')))
 

@@ -532,13 +532,13 @@ test('scored: note posted via the writeNote fake; plan-eval-record (trigger auto
       planSha256: sha256Hex(GOOD_PLAN),
       noteWritten: true,
     })
-    // The note fake received the plan-evaluated-at note once.
+    // The note fake received the plan-eval-scored-at note once.
     assert.equal(h.notes.length, 1)
     const note = h.notes[0]
     assert.ok(note)
     assert.match(
       note.split('\n')[0] ?? '',
-      /^plan-evaluated-at: \d{4}-\d{2}-\d{2}T/,
+      /^plan-eval-scored-at: \d{4}-\d{2}-\d{2}T/,
     )
     // The record fake received the well-formed journal-only evidence event.
     assert.equal(h.records.length, 1)
