@@ -12,19 +12,24 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import type { FileFinder, GrepMatch } from '@ff-labs/fff-node'
-import { migratedDir } from '../shared/migrate.ts'
+import { freshDir } from '../shared/migrate.ts'
 
 type FffModule = typeof import('@ff-labs/fff-node')
 
-// AIDEV-NOTE: PMR-8YDK — the fff LMDB dir follows the shared migration
-// contract: legacy `pi-tool-pills/fff` is recursively copied to
-// `pi-rifle-batteries/tool-pills/fff` on first use (idempotent, never
-// destroyed — the legacy dir stays for manual rollback; copy failure falls
-// back to reading the legacy dir, next session retries). The copy runs in
-// FffService.init() BEFORE FileFinder.create() opens the DBs, so LMDB files
-// are never held open while they are copied.
+// AIDEV-NOTE: PMR-XX2P — the fff LMDB dir is a REBUILDABLE cache (frecency
+// + history rebuild through use), so it follows the no-copy freshDir
+// contract: resolveFffDbDir always returns the unified
+// `pi-rifle-batteries/tool-pills/fff` dir and never touches the legacy
+// `pi-tool-pills/fff`. The earlier copy migration was unsound: a
+// still-running OLD pi session holding the legacy DB open could race the
+// cpSync → a torn LMDB dir at the unified path, and the idempotent
+// never-fallback contract would keep it forever (fff init swallows the
+// failure → silently disabled in all future sessions). No copy → no race;
+// fresh frecency/history start at the unified dir and the legacy dir stays
+// for the old session. The dir itself is created on demand by init's
+// mkdirSync below.
 export function resolveFffDbDir(agentDir: string): string {
-  return migratedDir(
+  return freshDir(
     join(agentDir, 'pi-tool-pills', 'fff'),
     join(agentDir, 'pi-rifle-batteries', 'tool-pills', 'fff'),
   )

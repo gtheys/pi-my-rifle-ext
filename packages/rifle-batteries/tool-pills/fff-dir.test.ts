@@ -1,17 +1,21 @@
-// AIDEV-NOTE: PMR-8YDK — pins resolveFffDbDir (the fff LMDB dir migration
-// contract) over real mkdtemp agent dirs: a legacy `pi-tool-pills/fff` is
-// recursively copied to `pi-rifle-batteries/tool-pills/fff` (never
-// destroyed), a present unified dir wins untouched, neither → unified path
-// returned (the dir itself is created on demand by FffService.init's
-// mkdirSync, not by the resolver), and copy failure falls back to the
-// legacy path. Hermetic PI_CODING_AGENT_DIR (ask-user-question harness
-// pattern): the resolver is pure so tests pass the agent root explicitly,
-// but the file-scoped env override keeps any accidental getAgentDir()
-// resolution inside a throwaway dir — bun runs test files in separate
-// worker processes, so the override cannot leak into sibling suites, and it
-// is restored in afterAll for safety. Asserts on the resolved path +
-// filesystem effects only — @ff-labs/fff-node is never imported here
-// (type-only in fff.ts, erased at runtime).
+// AIDEV-NOTE: PMR-XX2P — pins resolveFffDbDir under the NO-COPY contract:
+// the fff LMDB dir is a rebuildable cache (frecency + history rebuild
+// through use), so the resolver never copies the legacy `pi-tool-pills/fff`
+// — it always returns the unified `pi-rifle-batteries/tool-pills/fff` path
+// and leaves the legacy dir untouched. Copying was the bug: a still-running
+// OLD pi session holding the legacy DB open could race a plain cpSync → a
+// torn LMDB dir at the unified path, and the idempotent never-fallback
+// contract would keep that torn DB forever, silently disabling fff in all
+// future sessions. Fresh frecency/history state starts at the unified dir
+// instead (created on demand by FffService.init's mkdirSync). Hermetic
+// PI_CODING_AGENT_DIR (ask-user-question harness pattern): the resolver is
+// pure so tests pass the agent root explicitly, but the file-scoped env
+// override keeps any accidental getAgentDir() resolution inside a throwaway
+// dir — bun runs test files in separate worker processes, so the override
+// cannot leak into sibling suites, and it is restored in afterAll for
+// safety. Asserts on the resolved path + filesystem effects only —
+// @ff-labs/fff-node is never imported here (type-only in fff.ts, erased at
+// runtime).
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import {
   existsSync,
@@ -74,7 +78,7 @@ function readDbFiles(dir: string): Record<string, string> {
 }
 
 describe('resolveFffDbDir', () => {
-  it('legacy present → recursive copy to unified, legacy byte-identical', () => {
+  it('legacy present → unified returned, nothing copied (fresh state), legacy byte-identical', () => {
     const root = makeAgentRoot()
     try {
       const legacy = legacyFffDir(root)
@@ -82,7 +86,9 @@ describe('resolveFffDbDir', () => {
       writeDbFiles(legacy, LEGACY_DB_FILES)
       const resolved = resolveFffDbDir(root)
       expect(resolved).toBe(unified)
-      expect(readDbFiles(unified)).toEqual(LEGACY_DB_FILES)
+      // No copy, no mkdir — the unified root stays nonexistent until
+      // FffService.init creates the db dir on demand.
+      expect(existsSync(path.join(root, 'pi-rifle-batteries'))).toBe(false)
       expect(readDbFiles(legacy)).toEqual(LEGACY_DB_FILES)
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -131,21 +137,17 @@ describe('resolveFffDbDir', () => {
     }
   })
 
-  it('copy failure → legacy path returned, legacy untouched', () => {
+  it('no-copy idempotent: repeated calls → unified every time, legacy never copied or modified', () => {
     const root = makeAgentRoot()
     try {
-      // A regular file blocks the directory the new parent needs (EEXIST on
-      // mkdirSync recursive) — deterministic regardless of the effective uid.
-      mkdirSync(path.join(root, 'pi-rifle-batteries'), { recursive: true })
-      writeFileSync(
-        path.join(root, 'pi-rifle-batteries', 'tool-pills'),
-        'blocker',
-        'utf8',
-      )
       const legacy = legacyFffDir(root)
+      const unified = unifiedFffDir(root)
       writeDbFiles(legacy, LEGACY_DB_FILES)
-      const resolved = resolveFffDbDir(root)
-      expect(resolved).toBe(legacy)
+      const first = resolveFffDbDir(root)
+      const second = resolveFffDbDir(root)
+      expect(first).toBe(unified)
+      expect(second).toBe(unified)
+      expect(existsSync(unified)).toBe(false)
       expect(readDbFiles(legacy)).toEqual(LEGACY_DB_FILES)
     } finally {
       rmSync(root, { recursive: true, force: true })
