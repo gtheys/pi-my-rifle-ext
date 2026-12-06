@@ -25,7 +25,7 @@ die() {
   exit 1
 }
 
-echo "==> 1/7 Checking prerequisites"
+echo "==> 1/8 Checking prerequisites"
 missing=0
 if ! command -v mise >/dev/null 2>&1; then
   echo "error: mise is not on PATH. Install it from https://mise.jdx.dev/getting-started.html" >&2
@@ -42,20 +42,20 @@ fi
 
 cd -- "$REPO_ROOT"
 
-echo "==> 2/7 Installing the pinned toolchain"
+echo "==> 2/8 Installing the pinned toolchain"
 mise install
 hash -r
 if ! command -v pi >/dev/null 2>&1; then
   die "pi is no longer on PATH after mise install. Add pi's bin directory to PATH and re-run ./install.sh."
 fi
 
-echo "==> 3/7 Installing repository dependencies and git hooks"
+echo "==> 3/8 Installing repository dependencies and git hooks"
 mise run setup
 
-echo "==> 4/7 Installing external pi packages"
+echo "==> 4/8 Installing external pi packages"
 mise run pi-install
 
-echo "==> 5/7 Registering this repository in $SETTINGS"
+echo "==> 5/8 Registering this repository in $SETTINGS"
 mkdir -p -- "$PI_AGENT_DIR"
 SETTINGS_TMP="$(mktemp "$PI_AGENT_DIR/.settings.json.install.XXXXXX")"
 settings_created=0
@@ -138,7 +138,7 @@ else
   settings_summary="unchanged; repository already registered"
 fi
 
-echo "==> 6/7 Linking agents/AGENTS.md"
+echo "==> 6/8 Linking agents/AGENTS.md"
 AGENTS_SOURCE="$REPO_ROOT/agents/AGENTS.md"
 AGENTS_TARGET="$PI_AGENT_DIR/AGENTS.md"
 [[ -f "$AGENTS_SOURCE" ]] || die "missing AGENTS source: $AGENTS_SOURCE"
