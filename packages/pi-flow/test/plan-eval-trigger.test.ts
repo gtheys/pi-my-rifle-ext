@@ -232,8 +232,12 @@ async function journalPlanEvalRecord(
   ref: string,
   at: string,
   planSha256: string,
+  noteWritten?: boolean,
 ): Promise<void> {
-  await recordRunEvent(agentDir, {
+  // AIDEV-NOTE: PMR-SVQK — the fixture omits noteWritten unless given, so
+  // fixtures without it keep the OLD record shape (old-reader-lenient);
+  // the dedupe pins below feed both shapes through the real fold.
+  const event: PlanEvalRecordEvent = {
     kind: 'plan-eval-record',
     at,
     ref,
@@ -244,7 +248,11 @@ async function journalPlanEvalRecord(
     planSha256,
     planPath: `/tmp/${ref}-plan.md`,
     rubricPath: '/tmp/plan-eval-rubric.json',
-  })
+  }
+  if (noteWritten !== undefined) {
+    event.noteWritten = noteWritten
+  }
+  await recordRunEvent(agentDir, event)
 }
 
 // --- harness ---
@@ -518,6 +526,107 @@ test('a different planSha256 in-epoch → re-scored', async () => {
   })
 })
 
+// --- noteWritten dedupe (PMR-SVQK): skip only on a delivered note ---
+
+test('same planSha256 with noteWritten:true still dedupes — the note landed (PMR-SVQK)', async () => {
+  await withAgentDir(async (agentDir) => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    await journalRunStart(
+      agentDir,
+      'PMR-SVQK-OK',
+      '2026-12-05T07:00:00.000Z',
+      true,
+    )
+    await journalPlanEvalRecord(
+      agentDir,
+      'PMR-SVQK-OK',
+      '2026-12-05T07:01:00.000Z',
+      sha256Hex(GOOD_PLAN),
+      true,
+    )
+    const h = buildHarness(fixture, { readFeatures: undefined })
+    const outcome = await h.run('PMR-SVQK-OK')
+    assert.equal(outcome.kind, 'skipped')
+    assert.match(
+      (outcome as { kind: 'skipped'; reason: string }).reason,
+      /unchanged/,
+    )
+    assert.deepEqual(h.notes, [])
+    assert.deepEqual(h.records, [])
+  })
+})
+
+test('a noteWritten:false record with the same sha does NOT dedupe — the core re-runs (PMR-SVQK)', async () => {
+  await withAgentDir(async (agentDir) => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    await journalRunStart(
+      agentDir,
+      'PMR-SVQK-MISS',
+      '2026-12-05T07:00:00.000Z',
+      true,
+    )
+    // The prior pause scored but the aven note write missed: the record
+    // says noteWritten:false with the SAME plan sha. The old behavior
+    // skipped here with "the findings note is already on <ref>" — a false
+    // claim — and the pause note carried no plan-eval line.
+    await journalPlanEvalRecord(
+      agentDir,
+      'PMR-SVQK-MISS',
+      '2026-12-05T07:01:00.000Z',
+      sha256Hex(GOOD_PLAN),
+      false,
+    )
+    const h = buildHarness(fixture, { readFeatures: undefined })
+    const outcome = await h.run('PMR-SVQK-MISS')
+    // Re-run, not skipped: a scored outcome with noteWritten:true is
+    // exactly the shape loop-settle renders the plan-eval pause line for.
+    assert.deepEqual(outcome, {
+      kind: 'scored',
+      score: OVERRIDE_SCORE.score,
+      threshold: OVERRIDE_SCORE.threshold,
+      planSha256: sha256Hex(GOOD_PLAN),
+      noteWritten: true,
+    })
+    assert.equal(h.notes.length, 1)
+    // The fresh record lands with the flag set (delivered this time).
+    assert.equal(h.records.length, 1)
+    const event = h.records[0]
+    assert.ok(event)
+    assert.equal(event.kind, 'plan-eval-record')
+    assert.equal(event.noteWritten, true)
+  })
+})
+
+test('an old record lacking noteWritten still dedupes on the same sha (old-reader-lenient, PMR-SVQK)', async () => {
+  await withAgentDir(async (agentDir) => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    await journalRunStart(
+      agentDir,
+      'PMR-SVQK-OLD',
+      '2026-12-05T07:00:00.000Z',
+      true,
+    )
+    // No noteWritten argument → the journal line has no noteWritten field
+    // (the pre-PMR-SVQK writer shape).
+    await journalPlanEvalRecord(
+      agentDir,
+      'PMR-SVQK-OLD',
+      '2026-12-05T07:01:00.000Z',
+      sha256Hex(GOOD_PLAN),
+    )
+    const events = await readRunEvents(agentDir, 'PMR-SVQK-OLD')
+    const record = events?.find((event) => event.kind === 'plan-eval-record')
+    assert.ok(record)
+    assert.equal('noteWritten' in record, false)
+    // Old records keep the old behavior: same sha → skipped, no re-run.
+    const h = buildHarness(fixture, { readFeatures: undefined })
+    const outcome = await h.run('PMR-SVQK-OLD')
+    assert.equal(outcome.kind, 'skipped')
+    assert.deepEqual(h.notes, [])
+    assert.deepEqual(h.records, [])
+  })
+})
+
 // --- scored path ---
 
 test('scored: note posted via the writeNote fake; plan-eval-record (trigger auto) via the record fake', async () => {
@@ -553,7 +662,33 @@ test('scored: note posted via the writeNote fake; plan-eval-record (trigger auto
     assert.equal(event.planSha256, sha256Hex(GOOD_PLAN))
     assert.equal(event.planPath, fixture.planPath)
     assert.equal(event.rubricPath, fixture.rubricPath)
+    // PMR-SVQK — the record pins whether the note actually landed, so the
+    // dedupe can tell delivered from undelivered.
+    assert.equal(event.noteWritten, true)
     assert.match(event.at, /^\d{4}-\d{2}-\d{2}T/)
+  })
+})
+
+test('scored with a failed note write: the outcome and record carry noteWritten:false (PMR-SVQK)', async () => {
+  await withAgentDir(async () => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    const h = buildHarness(fixture, {
+      writeNote: async () => false,
+    })
+    const outcome = await h.run('PMR-SVQK-NOTEFAIL')
+    assert.equal(outcome.kind, 'scored')
+    assert.equal(
+      (outcome as { kind: 'scored'; noteWritten: boolean }).noteWritten,
+      false,
+    )
+    assert.deepEqual(h.notes, [])
+    // The journal record is the ONLY place that remembers the miss — the
+    // field this ticket adds must carry false here, never be omitted.
+    assert.equal(h.records.length, 1)
+    const event = h.records[0]
+    assert.ok(event)
+    assert.equal(event.kind, 'plan-eval-record')
+    assert.equal(event.noteWritten, false)
   })
 })
 

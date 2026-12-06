@@ -11,8 +11,11 @@
 // the only path the human has; a throwing/corrupt journal degrades to "no
 // eval", never to "no pause"). THE DEDUPE (Risk 6 — note spam on repeated
 // pauses): the plan bytes are pre-read and hashed BEFORE the core runs, and
-// a latest-in-epoch plan-eval-record with the same sha skips the re-score —
-// the note is already on the ticket. The record fold (run-state.ts
+// a latest-in-epoch plan-eval-record with the same sha AND a delivered
+// note (noteWritten !== false, PMR-SVQK) skips the re-score — the note is
+// already on the ticket; a same-sha record whose note write MISSED
+// (noteWritten:false) re-runs so the findings reach the ticket. The record
+// fold (run-state.ts
 // latestPlanEvalSinceRunStart) resets on each run-start, so every new run
 // epoch re-evaluates fresh. The hash pre-read failing (unreadable plan)
 // does NOT fail here — dedupe is simply impossible, and the core produces
@@ -40,7 +43,8 @@ import { runPlanEvalCore } from './run.ts'
  * The auto-trigger outcome for one spec-approval pause. `off` = the eval is
  * not enabled for this run (or there is no journal) — the pause note stays
  * byte-identical. `skipped` = dedupe hit (same plan bytes already scored
- * this epoch — the note is already on the ticket). `failed` = tried and
+ * this epoch AND the prior findings note landed — noteWritten !== false,
+ * PMR-SVQK: an undelivered note never dedupes). `failed` = tried and
  * failed; the reason is surfaced as a pause-note line but never blocks.
  * `scored` = the core ran, the note was posted (noteWritten false = the
  * aven write missed — the caller phrases its own miss) and the record was
@@ -117,7 +121,15 @@ async function hashPlanBytes(
 /** The dedupe compare over the latest in-epoch record (Risk 6). A record
  * carrying the same planSha256 yields the skip reason; anything else (no
  * record, different bytes, previous epoch — the fold resets on run-start)
- * yields null = proceed. */
+ * yields null = proceed.
+ *
+ * AIDEV-NOTE: PMR-SVQK — the skip fires ONLY when the prior record's note
+ * actually landed (noteWritten !== false). A scored-but-undelivered record
+ * (the aven write missed, noteWritten:false) must re-run so the findings
+ * reach the ticket, instead of claiming "the findings note is already on
+ * <ref>" while the pause note carries no plan-eval line. Records written
+ * before the flag existed (noteWritten undefined) keep the old
+ * skip-on-same-sha behavior — old-reader-lenient. */
 async function findDuplicateReason(
   ref: string,
   planSha256: string,
@@ -126,6 +138,7 @@ async function findDuplicateReason(
   const latest = await readLatestEval(ref)
   if (latest === null) return null
   if (latest.planSha256 !== planSha256) return null
+  if (latest.noteWritten === false) return null
   return `plan bytes unchanged since the last plan-eval-record (${latest.at}) — the findings note is already on ${ref}`
 }
 
@@ -155,6 +168,11 @@ async function journalAutoRecord(
     planSha256: outcome.planSha256,
     planPath,
     rubricPath: outcome.rubricPath,
+    // AIDEV-NOTE: PMR-SVQK — the flag the dedupe consumes: a same-sha
+    // record only skips when the note actually landed (false = undelivered
+    // → the next pause re-runs the core instead of a false "already there"
+    // skip).
+    noteWritten: outcome.noteWritten,
   }
   try {
     await record(event)
@@ -189,8 +207,9 @@ async function runPlanEvalForRef(
 
   // AIDEV-NOTE: PMR-8W15 — dedupe pre-read (Risk 6: note spam on repeated
   // pauses). The plan bytes are hashed BEFORE the core so an unchanged plan
-  // can skip the re-score entirely — the note is already on the ticket and
-  // the score would be byte-identical. A hash-read failure leaves
+  // can skip the re-score entirely — the note is already on the ticket (a
+  // same-sha record only skips when its note landed, PMR-SVQK) and the
+  // score would be byte-identical. A hash-read failure leaves
   // planSha256 null: dedupe is impossible and the core runs. The fold's
   // epoch rule (latestPlanEvalSinceRunStart resets on every run-start) is
   // what makes a NEW run re-evaluate unchanged bytes — same-run pauses

@@ -196,6 +196,10 @@ export function registerPlanEvalTool(
         planSha256: outcome.planSha256,
         planPath,
         rubricPath: outcome.rubricPath,
+        // AIDEV-NOTE: PMR-SVQK — the flag the auto-trigger's dedupe
+        // consumes: a same-sha record only skips when the note actually
+        // landed (false = undelivered → the next pause re-runs the core).
+        noteWritten: outcome.noteWritten,
       }
       if (deps.record !== undefined) {
         try {
