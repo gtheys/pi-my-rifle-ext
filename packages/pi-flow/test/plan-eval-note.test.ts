@@ -3,11 +3,13 @@
 // note" section (the formatScoreNote discipline from PMR-XAS2), and the ISC-8
 // marker discipline in BOTH directions — the `plan-eval-`-prefixed machine
 // lines must be present AND the note must be invisible to the validate
-// settle's `/^evaluated-at:/m` and bare `/^eval-score:/m` greps
-// (flow/loop-settle.ts wires evalRoundSuffix against aven notes; a plan note
-// must never be mistaken for a validate eval note). The dimension lines are a
-// private copy of tools/flow-eval.ts `dimensionLines` — the byte-for-byte
-// golden pin here guards the copy against drift.
+// settle's eval fix round. There is NO code grep (PMR-9N45): evalRoundSuffix
+// prose in flow/phase-prompts.ts tells the retried agent to read the MOST
+// RECENT aven note CONTAINING the substring "evaluated-at:", so the note
+// must not contain that substring anywhere — the old `plan-evaluated-at:`
+// marker did and could be picked as the latest eval round. The dimension
+// lines are a private copy of tools/flow-eval.ts `dimensionLines` — the
+// byte-for-byte golden pin here guards the copy against drift.
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -62,7 +64,7 @@ function fixtureScore(): EvalScore {
 }
 
 const GOLDEN_NOTE = [
-  'plan-evaluated-at: 2026-12-04T10:30:00.000Z',
+  'plan-eval-scored-at: 2026-12-04T10:30:00.000Z',
   'plan-eval-score: 60/80 — decision support (never gates approval)',
   'plan-eval-rubric: /notes/pi-my-rifle-ext/rubrics/plan-eval-rubric.json (override)',
   'plan-eval-plan-path: /notes/pi-my-rifle-ext/2026-12-05-add-a-plan-quality-eval-before/plan.md',
@@ -88,7 +90,7 @@ test('formatPlanEvalNote pins the exact findings-note format', () => {
   assert.equal(note, GOLDEN_NOTE)
 })
 
-test('plan-eval marker pins: prefixed lines present, bare validate markers absent (ISC-8)', () => {
+test('plan-eval marker pins: prefixed lines present, validate-round selectors absent (ISC-8, PMR-9N45)', () => {
   const note = formatPlanEvalNote({
     at: '2026-12-04T10:30:00.000Z',
     score: fixtureScore(),
@@ -97,13 +99,19 @@ test('plan-eval marker pins: prefixed lines present, bare validate markers absen
     planPath: '/notes/pi-my-rifle-ext/x/plan.md',
     planSha256: 'abc',
   })
-  assert.match(note, /^plan-evaluated-at:/m)
+  assert.match(note, /^plan-eval-scored-at:/m)
   assert.match(note, /^plan-eval-score:/m)
   assert.match(note, /^plan-eval-rubric:/m)
   assert.match(note, /^plan-eval-plan-path:/m)
   assert.match(note, /^plan-eval-plan-sha256:/m)
-  // The validate settle's evalRoundSuffix greps these bare markers on aven
-  // notes (flow/loop-settle.ts); a plan note must never match either.
+  // The eval-round selector is PROSE, not a grep (PMR-9N45): evalRoundSuffix
+  // (flow/phase-prompts.ts) points the retried agent at the MOST RECENT aven
+  // note containing the SUBSTRING "evaluated-at:" — a plan note must not
+  // contain that substring anywhere, and no bare validate-marker line either.
+  assert.ok(
+    !note.includes('evaluated-at:'),
+    'plan note must not contain the "evaluated-at:" substring (PMR-9N45)',
+  )
   assert.doesNotMatch(note, /^evaluated-at:/m)
   assert.doesNotMatch(note, /^eval-score:/m)
 })
