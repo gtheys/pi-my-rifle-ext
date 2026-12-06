@@ -678,13 +678,19 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
 - **Files:** `packages/rifle-batteries/desktop-notify/index.ts`, `notify.ts`
   (the node-only `./notify` subpath), `config.ts` + `config.schema.json`.
 - **Registers:** `session_start`, `agent_start`, `agent_end` handlers; `/notify` command.
-- **What:** Fires a `notify-send` desktop notification when the agent finishes work,
-  but only if the user has been idle for `idleThresholdMs` (default 30s) — avoids
-  spamming during rapid back-and-forth. Mirrored into herdr inside a herdr session,
-  plus optional ntfy push and a `notifyOnPrompt` page on blocking prompts. State
-  (`enabled`, `idleThresholdMs`) persists across sessions via a custom entry type
-  (`desktop-notify-state`), replayed by scanning entries backward on `session_start`.
-- **Commands:** `/notify`, `/notify on|off`, `/notify idle [seconds]`.
+- **What:** Fires a `notify-send` desktop notification when the agent finishes work
+  after an idle period (`idleThresholdMs`, default 30s), but **quiet by default**
+  since PMR-DNF3: only important events page — blocking prompts, sudo approval
+  waits, pi-flow stops — while the finished-run ping needs verbose mode
+  (`/notify verbose` or `verbosity: "all"`). Mirrored into herdr inside a herdr
+  session, plus optional ntfy push and a `notifyOnPrompt` page on blocking
+  prompts. Every page through this funnel carries the identity line
+  (`repo … · branch … · session … · pane …`, `identity.ts`, absent-safe) appended
+  to the body. State (`enabled`, `idleThresholdMs`, `verbosity`) persists across
+  sessions via a custom entry type (`desktop-notify-state`), replayed by scanning
+  entries backward on `session_start`.
+- **Commands:** `/notify`, `/notify on|off`, `/notify quiet|verbose`,
+  `/notify idle [seconds]`, `/notify test`.
 - **Config:** `~/.pi/agent/pi-rifle-batteries/desktop-notify/config.json` (legacy
   `pi-desktop-notify/` migrated, never destroyed) — the same config the `./notify`
   subpath consumers (pi-flow) page through.
