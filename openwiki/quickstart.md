@@ -145,3 +145,26 @@ pi's own packages (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`, 
   to `packages/**` only. No ternary expressions in TypeScript — prefer `if`/`else`.
 - Local imports use explicit `.ts` suffixes (`allowImportingTsExtensions: true`).
 - No test framework beyond Node's built-in `node --test`.
+
+## Maintaining these docs
+
+OpenWiki tracks its own state in `openwiki/.last-update.json`, written by the
+`openwiki_save_metadata` tool whenever docs are generated or updated. The file is
+tracked in git, so it must ship in the same PR as the docs change it describes.
+
+The tool takes no `cwd` or path argument — everything resolves against the working
+directory of the session that calls it: `saveMetadata` records `gitHead` by running
+`git rev-parse HEAD` in the process cwd and writes the relative path
+`openwiki/.last-update.json` (pi-openwiki `extensions/openwiki/metadata.ts:22-33`,
+`git-utils.ts:67-73`, `constants.ts:6`). Called from a session sitting in the main
+checkout, both the write and the recorded `gitHead` land outside the flow branch —
+the docs ship in the PR while the tracked metadata silently stays behind.
+
+**Orchestrator rule:** when a docs-touching change ships through a flow worktree,
+call `openwiki_save_metadata` from the session rooted in that worktree, immediately
+before its final commit — never from a main-checkout session. Then
+`.last-update.json` is committed inside the branch diff with `gitHead` equal to the
+branch HEAD (verify: the file's `gitHead` in the PR diff matches the branch HEAD).
+If the orchestrator session itself is rooted in the main checkout, have it delegate
+the call to a worktree-rooted session (e.g. the docs worker's final step) — the tool
+cannot be pointed at another directory after the fact.
