@@ -7,6 +7,14 @@ export interface ExecResult {
   stdout: string
   stderr?: string
   code: number
+  /**
+   * True only when the RUNNER terminated the command itself (timeout, abort,
+   * or maxBuffer truncation — mirrors Pi's exec result). PMR-5ADZ: optional
+   * because bare `code` is ambiguous — 143 can also come from an externally
+   * delivered SIGTERM or a legitimate exit — so diagnostics must not infer a
+   * timeout from the code alone.
+   */
+  killed?: boolean
 }
 
 // AIDEV-NOTE: timeoutMs is the optional per-call override for bounded process

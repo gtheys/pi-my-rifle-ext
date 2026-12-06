@@ -12,7 +12,11 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { EXEC_TIMEOUT_MARKER, type Exec } from '../shared/diff-base.ts'
+import {
+  EXEC_TIMEOUT_MARKER,
+  type Exec,
+  type ExecResult,
+} from '../shared/diff-base.ts'
 import {
   type CheckOutcome,
   changedFilesFromDiff,
@@ -43,15 +47,20 @@ function recordingExec(result: {
   code: number
   stdout?: string
   stderr?: string
+  killed?: boolean
 }): { exec: Exec; calls: RecordedCall[] } {
   const calls: RecordedCall[] = []
   const exec: Exec = async (cmd, args, options) => {
     calls.push({ cmd, args, options })
-    return {
+    const execResult: ExecResult = {
       code: result.code,
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
     }
+    // Omit killed when unset so pins can exercise both the absent and the
+    // explicit false shape of the ambiguous-143 diagnostic (PMR-5ADZ).
+    if (result.killed !== undefined) execResult.killed = result.killed
+    return execResult
   }
   return { exec, calls }
 }
@@ -618,11 +627,12 @@ test('command-clean fails non-zero with the exit code and the output tail', asyn
   )
 })
 
-test('command-clean names a killed SIGTERM result (code 143) as a timeout', async () => {
+test('command-clean names a runner-killed 143 result as a timeout', async () => {
   // PMR-XAS2 fix round: Pi's real exec RETURNS a killed result (code 143)
-  // on timeout instead of throwing EXEC_TIMEOUT_MARKER — the reason must
-  // name the timeout, not read as a plain non-zero exit.
-  const { exec } = recordingExec({ code: 143 })
+  // on timeout instead of throwing EXEC_TIMEOUT_MARKER. PMR-5ADZ: the
+  // timeout wording additionally requires the runner's killed flag, so this
+  // pin now sets it to mirror Pi's timeout result shape.
+  const { exec } = recordingExec({ code: 143, killed: true })
   const score = await scoreRubric(
     oneCheck(commandClean('bun run test', 5000)),
     contextFor('', exec),
@@ -632,6 +642,35 @@ test('command-clean names a killed SIGTERM result (code 143) as a timeout', asyn
     reason.includes('timed out after 5000 ms'),
     `reason must name the timeout: ${reason}`,
   )
+})
+
+test('command-clean words a non-killed 143 as a plain exit code, not a timeout', async () => {
+  // PMR-5ADZ: code 143 alone is ambiguous — Pi's exec also kills with 143 on
+  // maxBuffer truncation, an externally delivered SIGTERM passes through,
+  // and a command can legitimately exit 143. Only the runner's killed flag
+  // licenses the timeout wording; without it the reason must read as a
+  // plain non-zero exit (the check still fails either way).
+  for (const killed of [false, undefined]) {
+    const { exec } = recordingExec({
+      code: 143,
+      stdout: 'partial output before the kill',
+      killed,
+    })
+    const score = await scoreRubric(
+      oneCheck(commandClean('bun run test', 5000)),
+      contextFor('', exec),
+    )
+    const reason = failedOutcome(score, 'cc').reason ?? ''
+    assert.ok(
+      reason.includes('exit code 143'),
+      `killed=${killed} reason must read as a plain exit code: ${reason}`,
+    )
+    assert.equal(
+      reason.includes('timed out'),
+      false,
+      `killed=${killed} reason must not claim a timeout: ${reason}`,
+    )
+  }
 })
 
 test('command-clean fails with no-output note when output is empty', async () => {

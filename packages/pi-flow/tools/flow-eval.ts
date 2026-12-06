@@ -237,13 +237,24 @@ export function formatScoreNote(input: {
  * { timeoutMs } ran unbounded, { timeout } killed with code 143). Without
  * this translation every rubric command — including the default rubric's
  * suite run — would run with no timeout in production.
+ * AIDEV-NOTE: PMR-5ADZ — the result is mapped explicitly (not passed
+ * through) so the seam's `killed` flag — Pi sets it when IT kills the
+ * command (timeout/abort/maxBuffer) — cannot be dropped by a future
+ * refactor; runCommandClean keys its timeout wording on it.
  */
 export function productionEvalExec(pi: ExtensionAPI): Exec {
-  return (cmd, args, options) =>
-    pi.exec(cmd, args, {
+  return async (cmd, args, options) => {
+    const result = await pi.exec(cmd, args, {
       cwd: options?.cwd,
       timeout: options?.timeoutMs,
     })
+    return {
+      stdout: result.stdout,
+      stderr: result.stderr,
+      code: result.code,
+      killed: result.killed,
+    }
+  }
 }
 
 export function registerFlowEvalTool(

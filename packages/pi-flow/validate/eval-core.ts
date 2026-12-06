@@ -365,7 +365,8 @@ async function runCommandClean(
     // AIDEV-NOTE: PMR-XAS2 fix round — timeout surfaces differ by exec
     // implementation: the seam contract allows thrown EXEC_TIMEOUT_MARKER
     // errors (test fakes do), while Pi's real exec instead RETURNS a killed
-    // SIGTERM result (code 143, never throws) — named as a timeout below.
+    // SIGTERM result (code 143, never throws) — worded as a timeout below
+    // when the runner's killed flag says so (PMR-5ADZ).
     return {
       id: check.id,
       ok: false,
@@ -373,7 +374,14 @@ async function runCommandClean(
     }
   }
   if (result.code === 0) return { id: check.id, ok: true, reason: null }
-  if (result.code === 143) {
+  // AIDEV-NOTE: PMR-5ADZ — bare code 143 is ambiguous: Pi's exec also kills
+  // with 143 on maxBuffer truncation, an externally delivered SIGTERM passes
+  // through, and a command can legitimately exit 143. Only a result the
+  // runner killed itself (killed === true, forwarded by productionEvalExec)
+  // is worded as a timeout; any other 143 falls through to the generic
+  // non-zero exit wording. The check outcome is identical either way —
+  // 143 != 0 always fails — this only keeps the diagnostic honest.
+  if (result.code === 143 && result.killed === true) {
     return {
       id: check.id,
       ok: false,
