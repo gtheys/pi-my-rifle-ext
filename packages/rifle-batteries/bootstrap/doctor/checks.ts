@@ -171,6 +171,41 @@ function miseBunPin(repoRoot: string): string | null {
   return null
 }
 
+interface PackageManagerPin {
+  name: string
+  version: string
+}
+
+// AIDEV-NOTE: PMR-8QXD — semantics mirror scripts/pi-lock.mjs
+// packageManagerPin (keep both in sync): packageManager is "bun@x.y.z";
+// split on the LAST `@` (the split that survives scoped names like
+// @org/pkg@1.2.3). Returns null when package.json is missing or unparseable,
+// or packageManager is absent or not <name>@<version>-shaped — the same
+// deterministic inconsistencies pi-lock's checkInternalConsistency reports
+// with exit 1. The doctor mirrors the pin here (in-process read, same as the
+// lock/mise legs) so the bun-pin gate holds even under --no-drift; pi-lock
+// itself stays subprocess-only and byte-identical.
+function packageManagerPin(repoRoot: string): PackageManagerPin | null {
+  let raw: string
+  try {
+    raw = readFileSync(join(repoRoot, 'package.json'), 'utf8')
+  } catch {
+    return null
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null
+  const pm = (parsed as Record<string, unknown>).packageManager
+  if (typeof pm !== 'string') return null
+  const at = pm.lastIndexOf('@')
+  if (at <= 0 || at === pm.length - 1) return null
+  return { name: pm.slice(0, at), version: pm.slice(at + 1) }
+}
+
 function failRow(id: string, detail: string): CheckResult {
   return { id, label: id, status: 'fail', detail }
 }
@@ -187,6 +222,18 @@ function stderrSuffix(stderr: string): string {
   const trimmed = stderr.trim()
   if (trimmed === '') return ''
   return ` (stderr: ${trimmed})`
+}
+
+// AIDEV-NOTE: shared by checkLockVerify and checkDrift (PMR-8QXD) — pi-lock
+// emits every violation as `  FAIL <message>` on stderr (loadLock,
+// piConstraintOrExit, checkInternalConsistency, verifyMode); the regex
+// mirrors that emission exactly, in emission order.
+function piLockFailLines(stderr: string): string[] {
+  const violations: string[] = []
+  for (const match of stderr.matchAll(/^ {2}FAIL (.+)$/gm)) {
+    violations.push(match[1])
+  }
+  return violations
 }
 
 // AIDEV-NOTE: checkConfigs validates with the SAME mechanism the extensions
@@ -460,11 +507,14 @@ export async function checkPi(env: DoctorEnv): Promise<CheckResult[]> {
 }
 
 // AIDEV-NOTE: semantics mirror scripts/pi-lock.mjs (verifyToolchain's bun pin
-// equality + miseBunPin — subprocess-only integration, pi-lock has zero
-// exports); keep both in sync; intentional redundancy with the lock-verify
-// check. Three-way agreement is required: `bun --version` = lock
-// toolchain.bun = mise.toml [tools] bun; the single fail row names every
-// disagreeing value.
+// equality + miseBunPin + checkInternalConsistency's packageManager leg —
+// subprocess-only integration, pi-lock has zero exports); keep both in sync;
+// intentional redundancy with the lock-verify check. This doctor version
+// emits fail rows instead of exiting 1. Four-way agreement is required:
+// `bun --version` = lock toolchain.bun = mise.toml [tools] bun = package.json
+// packageManager version; the single fail row names every disagreeing value
+// (PMR-8QXD added the packageManager leg — the old three-way gate let a
+// package.json packageManager mismatch exit 0).
 export async function checkBun(env: DoctorEnv): Promise<CheckResult[]> {
   const lockRead = readRifleLock(env.repoRoot)
   if (!lockRead.ok) {
@@ -472,10 +522,12 @@ export async function checkBun(env: DoctorEnv): Promise<CheckResult[]> {
   }
   const lockPin = lockRead.lock.toolchain.bun
   const misePin = miseBunPin(env.repoRoot)
+  const pm = packageManagerPin(env.repoRoot)
   const proc = await env.spawn('bun', ['--version'])
 
   const problems: string[] = []
   let bunVersion = ''
+  let pmVersion = ''
 
   if (proc.error !== undefined) {
     problems.push(
@@ -510,13 +562,30 @@ export async function checkBun(env: DoctorEnv): Promise<CheckResult[]> {
     problems.push(`lock ${lockPin} ≠ mise.toml ${misePin}`)
   }
 
+  if (pm === null) {
+    problems.push(
+      'package.json: cannot read a packageManager pin (expected "bun@x.y.z")',
+    )
+  } else {
+    pmVersion = pm.version
+    if (pm.name !== 'bun') {
+      problems.push(
+        `package.json packageManager "${pm.name}@${pm.version}" is not a bun pin`,
+      )
+    } else if (pm.version !== lockPin) {
+      problems.push(
+        `lock ${lockPin} ≠ package.json packageManager ${pm.version}`,
+      )
+    }
+  }
+
   if (problems.length > 0) {
     return [failRow('bun', problems.join('; '))]
   }
   return [
     passRow(
       'bun',
-      `bun ${bunVersion} = lock ${lockPin} = mise.toml ${misePin}`,
+      `bun ${bunVersion} = lock ${lockPin} = mise.toml ${misePin} = packageManager ${pmVersion}`,
     ),
   ]
 }
@@ -525,7 +594,7 @@ export async function checkBun(env: DoctorEnv): Promise<CheckResult[]> {
 // zero exports and is self-anchored (it resolves rifle.lock.json relative to
 // its own file, scripts/pi-lock.mjs:41-45), so the doctor must spawn node
 // with the ABSOLUTE script path and cannot import anything from it. The
-// /^  FAIL (.+)$/m parsing mirrors pi-lock's violation emission
+// `  FAIL ` parsing (piLockFailLines) mirrors pi-lock's violation emission
 // (`console.error(\`  FAIL ${message}\`)` in loadLock and verifyMode); the
 // stdout OK line is passed through verbatim on pass. Intentional redundancy
 // with checkPi/checkBun: pi-lock verify is the authoritative full-machine
@@ -545,10 +614,7 @@ export async function checkLockVerify(env: DoctorEnv): Promise<CheckResult[]> {
   if (proc.status === 0) {
     return [passRow('rifle.lock.json', proc.stdout.trim())]
   }
-  const violations: string[] = []
-  for (const match of proc.stderr.matchAll(/^ {2}FAIL (.+)$/gm)) {
-    violations.push(match[1])
-  }
+  const violations = piLockFailLines(proc.stderr)
   if (violations.length > 0) {
     const rows: CheckResult[] = []
     for (const violation of violations) {
@@ -754,17 +820,25 @@ export function checkAgentsSymlink(env: DoctorEnv): CheckResult[] {
 const DRIFT_LINE_RE = /^pi-lock: (.+?): (.+)$/
 const DRIFT_UP_TO_DATE = 'up to date'
 
-// AIDEV-NOTE: drift is advisory by design — this check must NEVER emit a
-// fail row or change the doctor's exitCode (hard lock breakage already
-// surfaces via checkLockVerify; warns never flip the exit code per
-// engine.ts). Skipped entirely (zero rows) when env.runDrift is false.
-// PMR-A7KB: the pi-lock check subprocess (12 sequential upstream network
-// lookups) now runs via the async spawn seam, so awaiting it never blocks
-// pi's event loop. Otherwise: one aggregate row over scripts/pi-lock.mjs
-// check's stdout — every verdict other than "up to date" becomes a warn
-// contributor named "<subject>: <verdict>" in report order; a non-zero exit
-// (malformed lock / bun-pin internal inconsistency) or a spawn error is
-// itself a warn row carrying the stderr tail / error message.
+// AIDEV-NOTE: upstream drift is advisory by design — an exit-0 report only
+// ever emits pass/warn rows and never changes the doctor's exitCode. A
+// NON-ZERO exit is different (PMR-8QXD): pi-lock check exits 1 ONLY for
+// deterministic breakage — a malformed lock or the bun-pin inconsistency
+// (rifle.lock.json vs mise.toml vs package.json packageManager); its drift
+// lookups never change the exit code (pi-lock ISC-13, checkMode AIDEV). The
+// old behavior downgraded that to a warn, so a packageManager mismatch left
+// the doctor — and ./install.sh — exiting 0. Every `  FAIL ` line now
+// becomes a hard fail row (one per violation, mirroring checkLockVerify);
+// a non-zero exit without parseable FAIL lines falls back to a single hard
+// row carrying the stderr tail. Spawn failure stays a warn (drift unknown;
+// a missing node already fails hard via checkLockVerify). Skipped entirely
+// (zero rows) when env.runDrift is false — the deterministic four-way pin
+// gate lives in checkBun, which --no-drift cannot skip. PMR-A7KB: the
+// pi-lock check subprocess (12 sequential upstream network lookups) runs
+// via the async spawn seam, so awaiting it never blocks pi's event loop.
+// Otherwise: one aggregate row over scripts/pi-lock.mjs check's stdout —
+// every verdict other than "up to date" becomes a warn contributor named
+// "<subject>: <verdict>" in report order.
 export async function checkDrift(env: DoctorEnv): Promise<CheckResult[]> {
   if (env.runDrift === false) {
     return []
@@ -780,8 +854,16 @@ export async function checkDrift(env: DoctorEnv): Promise<CheckResult[]> {
     ]
   }
   if (proc.status !== 0) {
+    const violations = piLockFailLines(proc.stderr)
+    if (violations.length > 0) {
+      const rows: CheckResult[] = []
+      for (const violation of violations) {
+        rows.push(failRow('drift', violation))
+      }
+      return rows
+    }
     return [
-      warnRow(
+      failRow(
         'drift',
         `pi-lock check exited with status ${proc.status}${stderrSuffix(proc.stderr)}`,
       ),

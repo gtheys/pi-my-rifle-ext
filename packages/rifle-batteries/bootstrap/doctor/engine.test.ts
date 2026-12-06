@@ -52,6 +52,11 @@ async function makeHealthyRoot(): Promise<string> {
     'utf8',
   )
   await writeFile(
+    path.join(root, 'package.json'),
+    JSON.stringify({ name: 'pi-my-rifle-ext', packageManager: 'bun@1.3.14' }),
+    'utf8',
+  )
+  await writeFile(
     path.join(root, 'settings.json'),
     JSON.stringify({ packages: [root] }),
     'utf8',
@@ -117,7 +122,7 @@ function expectedHealthyTable(root: string): string {
   return (
     `rifle doctor — ${root}\n` +
     `✔  pi               pi 1.7.0 satisfies ^1.7.0\n` +
-    `✔  bun              bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14\n` +
+    `✔  bun              bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14 = packageManager 1.3.14\n` +
     `✔  settings.json    repo registered: ${root}\n` +
     `✔  AGENTS.md        ${root}/AGENTS.md → ${root}/agents/AGENTS.md\n` +
     `✔  rifle.lock.json  ${VERIFY_OK}\n` +
@@ -306,6 +311,36 @@ describe('runDoctor', () => {
       expect(renderTable(report)).toContain(
         `8 checks: 7 passed, 1 warning, 0 failures`,
       )
+    })
+  })
+
+  // AIDEV-NOTE: PMR-8QXD — pi-lock check's bun-pin inconsistency (exit 1,
+  // deterministic — never drift, pi-lock ISC-13) must flip the doctor's
+  // exit code via a hard ✖ drift row instead of the old warn downgrade.
+  it('turns the pi-lock bun-pin inconsistency into a hard ✖ drift row with exitCode 1', async () => {
+    const inconsistency = [
+      'pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+      '',
+    ].join('\n')
+    await withHealthyEnv(async (env) => {
+      const report = await runDoctor(
+        driftEnv(env, { status: 1, stdout: '', stderr: inconsistency }),
+      )
+      expect(report.exitCode).toBe(1)
+      expect(report.failures).toBe(1)
+      expect(report.warnings).toBe(0)
+      const failRows = report.results.filter((row) => row.status === 'fail')
+      expect(failRows).toHaveLength(1)
+      expect(failRows[0]?.id).toBe('drift')
+      expect(failRows[0]?.detail).toBe(
+        'lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+      )
+      const rendered = renderTable(report)
+      expect(rendered).toContain(
+        `✖  drift            lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"`,
+      )
+      expect(rendered).toContain(`8 checks: 7 passed, 0 warnings, 1 failure`)
     })
   })
 })

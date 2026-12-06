@@ -23,9 +23,13 @@ const miseToml = (bun: string) => `[tools]\nbun = "${bun}"\n`
 
 const settingsJson = (packages: unknown): string => JSON.stringify({ packages })
 
+const packageJson = (packageManager: string): string =>
+  JSON.stringify({ name: 'pi-my-rifle-ext', packageManager })
+
 const baseFiles = (): Record<string, string> => ({
   'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
   'mise.toml': miseToml('1.3.14'),
+  'package.json': packageJson('bun@1.3.14'),
 })
 
 const okRun = (stdout: string): SpawnResult => ({
@@ -358,7 +362,7 @@ describe('checkPi', () => {
 })
 
 describe('checkBun', () => {
-  it('passes on three-way agreement (binary = lock = mise.toml)', async () => {
+  it('passes on four-way agreement (binary = lock = mise.toml = packageManager)', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ bun: okRun('1.3.14\n') }) },
       async (env) => {
@@ -367,7 +371,8 @@ describe('checkBun', () => {
             id: 'bun',
             label: 'bun',
             status: 'pass',
-            detail: 'bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14',
+            detail:
+              'bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14 = packageManager 1.3.14',
           },
         ])
       },
@@ -423,6 +428,117 @@ describe('checkBun', () => {
     )
   })
 
+  // AIDEV-NOTE: PMR-8QXD regression — the exact scenario from the ticket:
+  // lock + mise agree at 1.3.14 while package.json packageManager stays at
+  // bun@1.3.13; the old doctor exited 0 here (the gate only lived in
+  // pi-lock check mode, which the drift check downgraded to a warn).
+  it('fails hard (never warn) when packageManager disagrees with the agreeing binary, lock, and mise pins', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': packageJson('bun@1.3.13'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14\n') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toBe(
+          'lock 1.3.14 ≠ package.json packageManager 1.3.13',
+        )
+      },
+    )
+  })
+
+  it('names every disagreeing value when binary, lock, mise, and packageManager all differ', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.15'),
+      'package.json': packageJson('bun@1.3.13'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.12') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('bun 1.3.12')
+        expect(row.detail).toContain('lock 1.3.14')
+        expect(row.detail).toContain('mise.toml 1.3.15')
+        expect(row.detail).toContain('package.json packageManager 1.3.13')
+      },
+    )
+  })
+
+  it('fails when package.json is missing', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/cannot read a packageManager pin/)
+      },
+    )
+  })
+
+  it('fails when packageManager is absent or not <name>@<version>-shaped', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': '{}',
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/cannot read a packageManager pin/)
+      },
+    )
+  })
+
+  it('fails when packageManager is not a bun pin', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': packageJson('npm@10.9.0'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toBe(
+          'package.json packageManager "npm@10.9.0" is not a bun pin',
+        )
+      },
+    )
+  })
+
+  // AIDEV-NOTE: mirrors pi-lock packageManagerPin's last-@ split (the split
+  // that survives scoped names) — a scoped name extracts version 1.3.14 and
+  // a non-bun name, so the row names the pin as not-a-bun-pin.
+  it('splits packageManager on the last @ so scoped names name the non-bun pin', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': packageJson('@scope/bun@1.3.14'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toBe(
+          'package.json packageManager "@scope/bun@1.3.14" is not a bun pin',
+        )
+      },
+    )
+  })
+
   it('fails when mise.toml is missing', async () => {
     const files = { 'rifle.lock.json': lockJson('^1.7.0', '1.3.14') }
     await withEnv(
@@ -454,6 +570,7 @@ describe('checkBun', () => {
     const files = {
       'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
       'mise.toml': '[env]\nbun = "9.9.9"\n\n[tools]\nbun = "1.3.14"\n',
+      'package.json': packageJson('bun@1.3.14'),
     }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
@@ -467,6 +584,7 @@ describe('checkBun', () => {
     const files = {
       'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
       'mise.toml': '[tools] # toolchain pin\nbun = "1.3.14"\n',
+      'package.json': packageJson('bun@1.3.14'),
     }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
@@ -1631,10 +1749,17 @@ describe('checkDrift', () => {
     )
   })
 
-  it('warns with the stderr tail when pi-lock check exits non-zero', async () => {
+  // AIDEV-NOTE: PMR-8QXD — pi-lock check exits non-zero ONLY for
+  // deterministic breakage (malformed lock or the bun-pin inconsistency; its
+  // drift lookups never change the exit code, pi-lock ISC-13), so every
+  // `  FAIL ` line becomes a hard fail row instead of the old warn downgrade.
+  it('classifies the bun-pin inconsistency FAIL lines as hard fail rows, not warns', async () => {
     const stderr = [
       'pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:',
-      '  FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+      '  rifle.lock.json   toolchain.bun  = "1.3.14"',
+      '  mise.toml         [tools] bun    = "1.3.14"',
+      '  package.json      packageManager = "bun@1.3.13"',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
       '',
     ].join('\n')
     await withEnv(
@@ -1644,12 +1769,62 @@ describe('checkDrift', () => {
         spawn: spawnReturning({ node: { status: 1, stdout: '', stderr } }),
       },
       async (env) => {
+        expect(await checkDrift(env)).toEqual([
+          {
+            id: 'drift',
+            label: 'drift',
+            status: 'fail',
+            detail:
+              'lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+          },
+        ])
+      },
+    )
+  })
+
+  it('emits one fail row per FAIL line in report order', async () => {
+    const stderr = [
+      'pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+      '',
+    ].join('\n')
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({ node: { status: 1, stdout: '', stderr } }),
+      },
+      async (env) => {
+        const rows = await checkDrift(env)
+        expect(rows.map((row) => row.status)).toEqual(['fail', 'fail'])
+        expect(rows.map((row) => row.detail)).toEqual([
+          'lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+          'lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+        ])
+      },
+    )
+  })
+
+  it('fails with the stderr tail when a non-zero exit carries no FAIL lines', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({
+          node: {
+            status: 1,
+            stdout: '',
+            stderr: 'pi-lock: cannot read rifle.lock.json: ENOENT\n',
+          },
+        }),
+      },
+      async (env) => {
         const row = expectSingleRow(await checkDrift(env))
-        expect(row.id).toBe('drift')
-        expect(row.status).toBe('warn')
+        expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/exited with status 1/)
         expect(row.detail).toContain(
-          'FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+          'pi-lock: cannot read rifle.lock.json: ENOENT',
         )
       },
     )
@@ -1667,18 +1842,18 @@ describe('checkDrift', () => {
     )
   })
 
-  // AIDEV-NOTE: acceptance criterion — drift is advisory by design, so every
-  // stubbed outcome must map to pass/warn; a fail row here would break the
-  // doctor's warn-never-fails exit-code contract for this check.
-  it('never emits a fail row in any stubbed scenario', async () => {
+  // AIDEV-NOTE: PMR-8QXD re-scope — upstream drift (exit-0 reports) stays
+  // advisory by design, so every exit-0 stubbed outcome must map to
+  // pass/warn, and a spawn failure stays a warn. A NON-ZERO exit is
+  // deterministic pi-lock breakage (never drift, pi-lock ISC-13) and must
+  // fail hard — pinned by the sibling test below.
+  it('keeps every exit-0 outcome and spawn failure on pass/warn (never fail)', async () => {
     const scenarios: SpawnResult[] = [
       okRun(DRIFT_ALL_OK),
       okRun(DRIFT_ONE_UPDATE),
       okRun(DRIFT_LOOKUP_FAILED),
       okRun(DRIFT_MIXED),
       okRun(''),
-      { status: 1, stdout: '', stderr: 'pi-lock: malformed lock\n' },
-      { status: 2, stdout: DRIFT_MIXED, stderr: 'boom\n' },
       { status: null, stdout: '', stderr: '', error: 'spawn node ENOENT' },
     ]
     for (const result of scenarios) {
@@ -1688,6 +1863,31 @@ describe('checkDrift', () => {
           const rows = await checkDrift(env)
           for (const row of rows) {
             expect(row.status).not.toBe('fail')
+          }
+        },
+      )
+    }
+  })
+
+  it('maps every non-zero exit to hard fail rows (deterministic pi-lock breakage)', async () => {
+    const scenarios: SpawnResult[] = [
+      {
+        status: 1,
+        stdout: '',
+        stderr:
+          '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"\n',
+      },
+      { status: 1, stdout: '', stderr: 'pi-lock: malformed lock\n' },
+      { status: 2, stdout: DRIFT_MIXED, stderr: 'boom\n' },
+    ]
+    for (const result of scenarios) {
+      await withEnv(
+        { files: baseFiles(), runDrift: true, spawn: async () => result },
+        async (env) => {
+          const rows = await checkDrift(env)
+          expect(rows.length).toBeGreaterThan(0)
+          for (const row of rows) {
+            expect(row.status).toBe('fail')
           }
         },
       )
