@@ -50,6 +50,7 @@
     "desktop-notify/index.ts",
     "desktop-notify/notify.ts",
     "desktop-notify/identity.ts",
+    "desktop-notify/state.ts",
     "desktop-notify/config.ts",
     "desktop-notify/config.schema.json",
     "sudo/index.ts"

@@ -31,29 +31,14 @@ import {
   notifyOnPromptEnabled,
 } from './config.ts'
 import { dispatchNotification } from './notify.ts'
-
-const DEFAULT_IDLE_THRESHOLD_MS = 30_000 // 30 seconds
-
-interface NotifyState {
-  enabled: boolean
-  idleThresholdMs: number
-}
-
-function loadState(
-  entries: Array<{ type: string; customType?: string; data?: unknown }>,
-): NotifyState {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]
-    if (
-      e.type === 'custom' &&
-      e.customType === 'desktop-notify-state' &&
-      e.data
-    ) {
-      return e.data as NotifyState
-    }
-  }
-  return { enabled: true, idleThresholdMs: DEFAULT_IDLE_THRESHOLD_MS }
-}
+// AIDEV-NOTE: PMR-DNF3 1.2 — state moved to ./state.ts (shared with the sudo
+// extension from phase 2 on); behavior unchanged except the tolerant merge of
+// old persisted entries (see loadState's note there).
+import {
+  DEFAULT_IDLE_THRESHOLD_MS,
+  loadState,
+  type NotifyState,
+} from './state.ts'
 
 export default function (pi: ExtensionAPI) {
   let state: NotifyState = {
