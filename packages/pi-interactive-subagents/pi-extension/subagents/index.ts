@@ -68,6 +68,11 @@ import { hasDelivered, markDelivered } from './delivered.ts'
 import { applyFlowEnv, emitFlowSpawn, isValidFlowValue } from './flow-env.ts'
 import { herdrAgentFocus, herdrAgentGet, herdrPreflight } from './herdr.ts'
 import { coalesceOwnerMessages, removeOwnerMessage } from './inbox.ts'
+import {
+  type ModelSetRemap,
+  readActiveModelSet,
+  resolveModelSetRemap,
+} from './model-sets.ts'
 import { sendPeerMessage } from './peers.ts'
 import { type PruneReport, pruneSubagentsData } from './retention.ts'
 import {
@@ -948,6 +953,10 @@ export interface RunningSubagent {
   activityFile?: string
   /** Plan-task ref for 1:1 worker spawns (PMR-HFK1 cost attribution). */
   subtask?: string
+  /** Active model-set remap applied at spawn (PMR-ACWT): set/agent/model
+   * of the winning entry; absent when no remap applied. The ack surface
+   * reads it (phase 4); this subtask only carries the data. */
+  modelSetRemap?: ModelSetRemap | null
   activity?: SubagentActivityState
   activityRead?: {
     ok: boolean
@@ -2289,6 +2298,13 @@ export const __test__ = {
   observeRunningSubagent,
   resolveDenyTools,
   rolePrefixWithoutAgent,
+  // AIDEV-NOTE (PMR-ACWT): spawn-path model-set remap seam — unit-tested
+  // directly; the display-slot accessors are exported for the later
+  // session_start/command subtasks to reuse (tests clear the slot through
+  // the raw Symbol.for key, the PMR-KT90 retention-days pattern).
+  resolveActiveSpawnRemap,
+  getActiveModelSet,
+  setActiveModelSetSlot,
   managerApprovalDenial,
   resolveInterruptTarget,
   requestSubagentInterrupt,
@@ -2547,6 +2563,44 @@ const KNOWN_ROLE_PREFIXES = [
 ]
 const ROLE_NAME_SEPARATORS = [': ', ':', ' — ', ' —', ' - ', ' -']
 
+// AIDEV-NOTE (PMR-ACWT): active-model-set DISPLAY slot — the widget/footer
+// read it (refreshed at session_start and on /subagent-model switch);
+// render paths never do IO. The spawn path deliberately ignores this slot
+// and live-reads active.json via resolveActiveSpawnRemap below, so a
+// mid-session switch or config edit applies at the NEXT spawn.
+const ACTIVE_MODEL_SET_KEY = Symbol.for('pi-subagents/active-model-set')
+
+function getActiveModelSet(): string | undefined {
+  const stored = (globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY]
+  if (stored === undefined) return undefined
+  return stored as string
+}
+
+function setActiveModelSetSlot(set: string | undefined): void {
+  ;(globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY] = set
+}
+
+// AIDEV-NOTE (PMR-ACWT): live state+config read for the spawn path —
+// readActiveModelSet() + loadSubagentsConfig(ctx.cwd) + the pure
+// resolveModelSetRemap decision (model-sets.ts). Degrades to null on ANY
+// error: model-set state (missing/corrupt active.json, invalid config,
+// unreadable file) may NEVER fail a spawn. Both child kinds consume the
+// returned remap through the single effectiveModel interception in
+// launchSubagent, so pi and claude argv share the hard-wins identically.
+function resolveActiveSpawnRemap(
+  agentName: string | undefined,
+  ctx: { cwd: string },
+): ModelSetRemap | null {
+  try {
+    const active = readActiveModelSet()
+    if (active === null) return null
+    const { config } = loadSubagentsConfig(ctx.cwd)
+    return resolveModelSetRemap(active.set, config.modelSets, agentName)
+  } catch {
+    return null
+  }
+}
+
 export function rolePrefixWithoutAgent(
   name: string | undefined,
   agent: string | undefined,
@@ -2607,7 +2661,20 @@ async function launchSubagent(
   const replayed = spawnIdentity.replay
 
   const agentDefs = params.agent ? loadAgentDefaults(params.agent) : null
-  const effectiveModel = params.model ?? agentDefs?.model
+  let effectiveModel = params.model ?? agentDefs?.model
+  // AIDEV-NOTE (PMR-ACWT): active model-set remap — a set entry HARD-WINS
+  // over BOTH an explicit model: param and the agent .md frontmatter model.
+  // Live read at spawn (subagent-done.ts:471 precedent): a mid-session
+  // switch or config edit applies at the NEXT spawn. Try/caught to no-remap
+  // — model-set state may never fail a spawn. Thinking stays agent-driven
+  // (pi argv composes <model>:<thinking> unchanged). This is the SINGLE
+  // interception point: the claude-kind argv branch below pushes the same
+  // effectiveModel, so both child kinds are remapped here — no per-kind
+  // wiring exists (that shared point is the ISC-1 claude argument).
+  const modelSetRemap = resolveActiveSpawnRemap(params.agent, ctx)
+  if (modelSetRemap !== null) {
+    effectiveModel = modelSetRemap.model
+  }
   const effectiveTools = params.tools ?? agentDefs?.tools
   const effectiveSkills = params.skills ?? agentDefs?.skills
   const effectiveThinking = agentDefs?.thinking
@@ -2889,6 +2956,10 @@ async function launchSubagent(
     sessionFile: subagentSessionFile,
     activityFile,
     ...(params.subtask !== undefined ? { subtask: params.subtask } : {}),
+    // AIDEV-NOTE (PMR-ACWT): carry the applied remap on the entry — the
+    // ack surface (phase 4) labels remapped spawns from here; this subtask
+    // only transports the data.
+    ...(modelSetRemap ? { modelSetRemap } : {}),
     ...(agentDefs?.cli === 'claude' ? { cli: 'claude' as const } : {}),
     ...(worktree ? { worktree: worktree.path, branch: worktree.branch } : {}),
     interactive: effectiveInteractive,

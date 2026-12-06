@@ -80,6 +80,7 @@ import {
   parseHerdrStatus,
 } from '../pi-extension/subagents/herdr.ts'
 import * as subagentsModule from '../pi-extension/subagents/index.ts'
+import { writeActiveModelSet } from '../pi-extension/subagents/model-sets.ts'
 import {
   buildRetirementStub,
   DEFAULT_RETIREMENT_KEEP_RECENT,
@@ -10934,6 +10935,179 @@ describe('/subagent prune command (PMR-KT90)', () => {
       assert.equal(notes2[0].level, 'error')
       assert.match(notes2[0].message, /not found/)
       assert.ok(projectDir)
+    })
+  })
+})
+
+// AIDEV-NOTE (PMR-ACWT): spawn-path model-set remap unit seam.
+// resolveActiveSpawnRemap is the ONE thing launchSubagent asks about the
+// active model set; the call site then applies the result UNCONDITIONALLY
+// over both params.model and agent frontmatter (hard-win, D3). The helper
+// never sees the explicit param — so "explicit param beaten" is pinned
+// end-to-end in test/integration/model-sets.itest.ts (ISC-1), and this
+// seam pins the return contract: remap | null, null on ANY failure, and
+// never a throw (a model-set state problem may not fail a spawn). Every
+// case clears the Symbol.for('pi-subagents/active-model-set') display
+// slot FIRST (PMR-KT90 leak rule: globalThis slots survive between tests)
+// even though the spawn path live-reads active.json and ignores the slot.
+describe('resolveActiveSpawnRemap spawn-path seam (PMR-ACWT)', () => {
+  const resolveActiveSpawnRemap =
+    subagentsModule.__test__.resolveActiveSpawnRemap
+  const ACTIVE_MODEL_SET_KEY = Symbol.for('pi-subagents/active-model-set')
+
+  function clearActiveModelSetSlot() {
+    delete (globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY]
+  }
+
+  function writeModelSetsConfig(
+    projectDir: string,
+    modelSets: Record<string, Record<string, string>>,
+  ) {
+    const configDir = join(projectDir, '.pi', 'pi-subagents')
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, 'config.json'),
+      JSON.stringify({
+        status: { enabled: true, hideWhenIdle: true },
+        modelSets,
+      }),
+    )
+  }
+
+  it('returns the remap for a covered agent (model comes from the set entry)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'eco/haiku', scout: 'eco/haiku' },
+      })
+      writeActiveModelSet('fast')
+      assert.deepEqual(resolveActiveSpawnRemap('worker', { cwd: projectDir }), {
+        set: 'fast',
+        agent: 'worker',
+        model: 'eco/haiku',
+      })
+      assert.deepEqual(resolveActiveSpawnRemap('scout', { cwd: projectDir }), {
+        set: 'fast',
+        agent: 'scout',
+        model: 'eco/haiku',
+      })
+    })
+  })
+
+  it('is param-independent: the same remap returns for a caller that passed model:', async () => {
+    // The helper never receives params.model — the call site overwrites
+    // the effective model with the remap unconditionally (ISC-1 pins the
+    // composition end-to-end).
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      assert.deepEqual(resolveActiveSpawnRemap('worker', { cwd: projectDir }), {
+        set: 'fast',
+        agent: 'worker',
+        model: 'eco/haiku',
+      })
+    })
+  })
+
+  it('null for a stale set (active.json names a set the config lacks)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('gone')
+      assert.equal(resolveActiveSpawnRemap('worker', { cwd: projectDir }), null)
+    })
+  })
+
+  it('null for an uncovered agent (set exists, agent has no entry)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { scout: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      assert.equal(resolveActiveSpawnRemap('worker', { cwd: projectDir }), null)
+    })
+  })
+
+  it('null when no agent is named', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      assert.equal(
+        resolveActiveSpawnRemap(undefined, { cwd: projectDir }),
+        null,
+      )
+    })
+  })
+
+  it('null for an insane entry (whitespace/empty model string)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'not a model id' },
+      })
+      writeActiveModelSet('fast')
+      assert.equal(resolveActiveSpawnRemap('worker', { cwd: projectDir }), null)
+    })
+  })
+
+  it('null (NOT a throw) when the project config is invalid JSON', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      const configDir = join(projectDir, '.pi', 'pi-subagents')
+      mkdirSync(configDir, { recursive: true })
+      writeFileSync(join(configDir, 'config.json'), '{not json')
+      writeActiveModelSet('fast')
+      assert.equal(resolveActiveSpawnRemap('worker', { cwd: projectDir }), null)
+    })
+  })
+
+  it('null (NOT a throw) when the config file is unreadable (EISDIR)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      // A directory where the config file must be: existsSync passes,
+      // readFileSync throws EISDIR — the helper must eat it.
+      mkdirSync(join(projectDir, '.pi', 'pi-subagents', 'config.json'), {
+        recursive: true,
+      })
+      writeActiveModelSet('fast')
+      assert.equal(resolveActiveSpawnRemap('worker', { cwd: projectDir }), null)
+    })
+  })
+
+  it('null with no config file at all (scaffolded defaults carry no modelSets)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeActiveModelSet('fast')
+      assert.equal(resolveActiveSpawnRemap('worker', { cwd: projectDir }), null)
+    })
+  })
+
+  it('null with no active set (missing active.json), config present', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      assert.equal(resolveActiveSpawnRemap('worker', { cwd: projectDir }), null)
+    })
+  })
+
+  it('reads the live file, not the display slot', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'eco/haiku' },
+        premium: { worker: 'smart/opus' },
+      })
+      // Slot claims premium, active.json says fast — the spawn path must
+      // follow the file (display-slot is footer/widget state only).
+      ;(globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY] = 'premium'
+      writeActiveModelSet('fast')
+      assert.deepEqual(resolveActiveSpawnRemap('worker', { cwd: projectDir }), {
+        set: 'fast',
+        agent: 'worker',
+        model: 'eco/haiku',
+      })
+      clearActiveModelSetSlot()
     })
   })
 })

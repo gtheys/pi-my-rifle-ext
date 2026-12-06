@@ -375,6 +375,19 @@ if (verb0 === 'agent' && verb1 === 'start') {
   if (!record) {
     fail('pane_not_found', 'pane ' + paneId + ' not found', 1)
   }
+  // AIDEV-NOTE (PMR-ACWT): ADDITIVE argv capture — the shim's own argv
+  // tail after the first '--' is the exact launch command the extension
+  // composed (herdrAgentStart contract: 'agent start <alias> --kind k
+  // --pane p --timeout t -- <argv>'). Stored on the agent record so
+  // integration tests assert composed flags (--model remaps, controls)
+  // without a real spawn. Existing consumers read known fields only —
+  // no whole-record deepEqual pins (verified in mock-herdr.test.ts and
+  // test/integration/*.itest.ts before this edit).
+  const dashIdx = argv.indexOf('--')
+  let argvTail = []
+  if (dashIdx !== -1) {
+    argvTail = argv.slice(dashIdx + 1)
+  }
   state.agents[alias] = {
     agent: alias,
     agent_status: 'running',
@@ -383,6 +396,7 @@ if (verb0 === 'agent' && verb1 === 'start') {
     tab_id: record.tab_id,
     workspace_id: record.workspace_id,
     cwd: record.cwd ?? '/tmp',
+    argv: argvTail,
     agent_session: { value: 'mock-' + alias },
   }
   record.agent = alias
