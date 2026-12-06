@@ -764,9 +764,10 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
   // personal 'human'). Cross-mode compositions are deliberate: a work
   // config with humanGate='human' gets the human body; a personal config
   // with humanGate='cluster' gets the devctl body, whose steps 2-3 embed
-  // whatever scriptsDir the caller passes (the flow-level workRoots /
-  // scriptsDir block stays mode-keyed and unchanged, so flow-driven
-  // personal runs never reach that body via phase-prompts). The gate
+  // whatever scriptsDir the caller passes (since PMR-P6X1 the flow-level
+  // scriptsDir resolution in phase-prompts keys on THIS row too: the dir
+  // resolves — or workRoots block loudly — exactly when 'cluster' composes,
+  // whatever the mode; 'human' always composes null). The gate
   // sections no longer ride the mode argument for the base pin: the 6a
   // step is basePin-row-keyed (PMR-E3HC 3.3). Only the D3
   // deviation_review tool param prose still names the mode (the tool
