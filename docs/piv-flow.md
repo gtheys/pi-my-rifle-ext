@@ -293,6 +293,14 @@ phases, never the model.
   (`aven show`) and only advances when the phase's completion label has
   landed. Blocking gates (`ask_user_question`) keep the run in flight, so
   they are never raced.
+- **A turn end is not always a phase attempt** (PMR-54FN, `flow/settle-evidence.ts`):
+  `agent_settled` carries only `aborted`, so the loop reads the turn's transcript
+  evidence instead of assuming a verdict. Two shapes re-arm the phase prompt
+  rather than halting — a live ask the human has just answered, and a turn with
+  no assistant text and no tool call at all (re-sent with a one-line nudge) — each
+  bounded (2 and 1 re-arms), so the run can never ping-pong. Anything else — real
+  work without a label, an aborted or errored turn, a real gate stop — still halts
+  exactly as before.
 - **Flags are two-token and trailing** (`parseFlowArgs`, `flow/args.ts:53`):
   `/flow <ref> --yolo` skips the receipt gates (personal mode only — work
   refuses at loop start, `flow/loop.ts:251`); `/flow <ref> --autonomous`

@@ -385,3 +385,14 @@ export function evalRoundSuffix(ref: string): string {
 
 EVAL FIX ROUND (automatic retry after validate eval): read the MOST RECENT aven note on ${ref} containing "evaluated-at:" (aven show ${ref} --full). It lists the rubric dimensions that scored below threshold with the failed checks. Fix EVERY failed check, then run tests and commit. This round RESETS the phase-completion gate (the stale completion label was removed) — after fixing, testing, and committing, call the flow_phase_complete tool with ref=${ref} and phase="implement" again; this round does not complete without a fresh call. The next validate round re-scores the diff with flow_eval.`
 }
+
+// AIDEV-NOTE: PMR-54FN — one-line nudge for the EMPTY-turn re-arm. Unlike
+// fixRoundSuffix/evalRoundSuffix this is not a fix round: the settled turn
+// produced no assistant text and no tool call, so the phase prompt is re-sent
+// unchanged plus this line. The ONLY caller is the settle engine's
+// rearmBenignSettle (flow/loop-settle.ts); the text stays a single line and
+// names the exact string the loop tests pin (/RETRY NUDGE/). Never mention a
+// label reset here — an empty turn landed no label, so none was removed.
+export function emptyTurnNudge(): string {
+  return `\n\n(RETRY NUDGE: your previous turn produced no output at all — no assistant text, no tool call — so the flow re-armed this phase prompt. Continue the phase now.)`
+}

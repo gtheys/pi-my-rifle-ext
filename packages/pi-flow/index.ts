@@ -150,6 +150,16 @@ import {
   type ResumeSelection,
 } from './flow/resume-picker.ts'
 import { hasActiveFlowRun } from './flow/run-liveness.ts'
+// AIDEV-NOTE: PMR-54FN — the settled-turn evidence tracker. The /flow loop used
+// to read EVERY settle as a phase outcome, but pi's agent_settled event carries
+// only `aborted`: the two benign turn ends (an ask the human just answered, and
+// a turn with no output at all) are only distinguishable from the transcript.
+// THIS module is the single producer — message_end feeds the tracker and
+// agent_settled marks the abort — and the loop reads the window through the
+// optional getSettledTurn dep, so an unwired consumer (daemon, old harnesses)
+// keeps today's halt byte-for-byte. Window discipline: begin() on every phase
+// prompt injection (deps.sendPrompt) so a re-arm never reuses stale evidence.
+import { createSettleEvidenceTracker } from './flow/settle-evidence.ts'
 import {
   type DashboardToggleOutcome,
   initFlowWidget,
@@ -1144,6 +1154,10 @@ export default function (
       await writer.record(event)
     },
   })
+  // AIDEV-NOTE: PMR-54FN — settled-turn evidence window (see the import note).
+  // Fed by the message_end / agent_settled registrations below; read by the
+  // loop through deps.getSettledTurn.
+  const settleEvidence = createSettleEvidenceTracker()
   const loop = createFlowLoop({
     getTurnGeneration: () => turnGeneration,
     getSessionFile: () => mainSessionFile,
@@ -1234,6 +1248,10 @@ export default function (
     // shows up on the "Waiting on me — act now" board while a child waits on the
     // operator (flow/loop-settle.ts onSettled).
     hasPendingSubagentAsk: () => hasPendingAskForParent(process.pid),
+    // AIDEV-NOTE: PMR-54FN — the benign-settle evidence (flow/settle-evidence.ts
+    // owns the field contract). Read-only: the window itself is opened by
+    // deps.sendPrompt below, so the loop never consumes what it reads.
+    getSettledTurn: () => settleEvidence.read(),
     setActiveRef: (ref) => {
       if (ref === null) {
         setActiveFlowRef(null)
@@ -1245,8 +1263,26 @@ export default function (
       landingState.authorized = null
     },
     sendPrompt: (prompt) => {
+      // PMR-54FN — every phase-prompt injection opens a fresh evidence window,
+      // so a re-armed attempt can never be excused by the previous turn's
+      // transcript (the same reason armInFlightWait re-arms instead of
+      // carrying state across settles).
+      settleEvidence.begin()
       pi.sendUserMessage(prompt)
     },
+  })
+  // AIDEV-NOTE: PMR-54FN — the transcript side of the evidence producer.
+  // message_end fires for the assistant message AND once per tool result
+  // (agent-loop: emitToolResultMessage wraps each one), which is exactly the
+  // pair the tracker needs: assistant text/tool calls vs. an answered
+  // ask_user_question. Nested ctx.executeTool calls (the code_review gate's own
+  // ask) never appear as transcript messages, so a gate ask can never fake the
+  // evidence — the gate keeps owning its route-back. Never-throw by shape:
+  // the tracker narrows structurally and returns on any foreign payload.
+  pi.on('message_end', (event) => {
+    // Same defensive shape as the settle handler: captured harnesses may fire a
+    // handler with no event, and an unknown/undefined payload is no evidence.
+    settleEvidence.observeMessage(event?.message)
   })
   // AIDEV-NOTE: PMR-ZV9Y fix round (P1 blocker) — late-bind the loop into the
   // fan-out's single-choke-point state-change observer so tool-journaled waits
@@ -1951,7 +1987,17 @@ export default function (
   // hasInFlightSubagent guard keeps those settles from halting the flow.
   // The loop re-reads aven labels and either injects the next phase prompt
   // or halts — advancement is code, not model.
-  pi.on('agent_settled', (_event, ctx) => {
+  pi.on('agent_settled', (event, ctx) => {
+    // PMR-54FN — record the abort BEFORE the loop reads the window: an
+    // aborted/escaped turn is a genuine halt, never one of the benign shapes.
+    // The undefined guard is load-bearing, not paranoia: the Pi type says the
+    // event is always present, but the captured-handler harnesses in this suite
+    // fire agent_settled with NO event argument (test/session-start-durable-
+    // rebind.test.ts fanOut), and an unguarded property read there throws and
+    // silently swallows the whole settle handler (its own try/catch) — which
+    // parks every menu test in that file.
+    const aborted = event !== undefined && event.aborted === true
+    settleEvidence.observeSettled(aborted)
     // AIDEV-NOTE: PMR-2KH5 — the refresh must run AFTER the loop's settle
     // work: phase-complete/phase-start are journaled only inside onSettled
     // (after an aven readLabels shell-out) and the widget projects

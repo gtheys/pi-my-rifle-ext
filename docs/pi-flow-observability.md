@@ -223,6 +223,21 @@ land on the Waiting-on-me board rather than in the machine-wait rows. Same ISC-7
 next settle, which emits the return to `running`); the label falls back to `subagent_in_flight` whenever the probe is
 absent, false, or the ask record is malformed (fail closed).
 
+**Benign turn-end re-arm** (PMR-54FN, `flow/loop-settle.ts` `rearmBenignSettle` / `rearmSettledTurn`) is the first
+emission site for `retry_budget_exhausted`: the settle engine no longer reads EVERY settled turn as a completed phase
+attempt. Two turn-end shapes the loop excuses come from the transcript, not from `agent_settled` (which carries only
+`aborted`): a live `ask_user_question` whose answer landed with no tool work after it (the phase prompt is re-sent, budget
+`MAX_ATTEMPTS - 1`), and a turn with no assistant text and no tool call at all (the phase prompt is re-sent with a one-line
+nudge, budget 1). `flow/settle-evidence.ts` is the single producer — `index.ts` feeds it from `message_end` plus
+`agent_settled.aborted` and opens a fresh window at each phase-prompt injection — and the loop reads it through the optional
+`getSettledTurn` dep, so an unwired consumer keeps the generic `label_miss` halt unchanged. When either budget runs out the
+run halts with a reason that NAMES the pattern (never the generic label-miss wording) and emits
+`state-change{halted, retry_budget_exhausted}` — a machine wait, because the fix is a human rerun (`/flow <ref>`), not an
+answer. The re-armed attempts journal a `note` plus an info notify (same shape as the blockers route-back) so the re-prompts
+are visible on the board, and the guards sit AFTER the in-flight-subagent wait, the autonomy pause, the spec-approval pause
+and the unreadable-blockers halt, so no genuine outcome is ever masked. The re-arm counters live on the in-memory run state
+(deliberately not journaled — a restart re-derives the phase from the labels) and reset on a real phase change.
+
 **Mid-turn plain asks** (`flow/ask-emitter.ts`, PMR-0NRH) are the one wait that cannot ride the loop: an
 `ask_user_question` issued inside an OPEN turn blocks that turn, so it never settles and the settle-based emission
 above is structurally blind to it — `pi_flow_state` keeps serving the last emitted value for the whole wait. The hook
