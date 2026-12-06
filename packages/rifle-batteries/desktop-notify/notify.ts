@@ -51,22 +51,40 @@ export {
 const execFileAsync = promisify(execFile)
 
 /**
+ * Per-call dispatch overrides (PMR-DNF3 1.3). Every field is optional and
+ * the whole bag is optional — omitting it reproduces the pre-DNF3 argv
+ * byte-for-byte on all channels.
+ */
+export interface DispatchOptions {
+  /** notify-send `--urgency=critical` (agent triage pings). */
+  urgency?: 'critical'
+  /** herdr `--sound` override; wins over config.herdr.sound. */
+  sound?: string
+}
+
+/**
  * Send `summary`/`body` on every enabled channel. Best-effort per channel:
  * a failing channel never blocks the others.
+ *
+ * AIDEV-NOTE: PMR-DNF3 1.3 (D3) — `opts` is an additive optional 4th
+ * parameter: 3-arg callers (pi-flow's notify sink in telemetry/dispatch.ts,
+ * the `/notify test` command, index.ts's hooks) are unchanged and their argv
+ * stays byte-identical. urgency applies to notify-send only — the herdr CLI
+ * has no urgency flag (verified 0.9.5) — and the ntfy channel stays
+ * config-driven (priority unchanged by opts, D3).
  */
 export async function dispatchNotification(
   config: DesktopNotifyConfig,
   summary: string,
   body: string,
+  opts?: DispatchOptions,
 ): Promise<void> {
   if (channelEnabled(config, 'desktop')) {
+    const desktopArgs = ['--app-name=pi', '--icon=utilities-terminal']
+    if (opts?.urgency === 'critical') desktopArgs.push('--urgency=critical')
+    desktopArgs.push(summary, body)
     try {
-      await execFileAsync('notify-send', [
-        '--app-name=pi',
-        '--icon=utilities-terminal',
-        summary,
-        body,
-      ])
+      await execFileAsync('notify-send', desktopArgs)
     } catch (_e) {
       // Silently ignore — notification daemon may not be running
     }
@@ -76,8 +94,8 @@ export async function dispatchNotification(
   // same best-effort semantics. Gated on HERDR_ENV so we don't spawn herdr
   // outside a herdr session.
   if (process.env.HERDR_ENV === '1' && channelEnabled(config, 'herdr')) {
-    let sound = DEFAULT_HERDR_SOUND
-    if (config.herdr?.sound !== undefined) sound = config.herdr.sound
+    // Call-site override first, then the user's config default, then "done".
+    const sound = opts?.sound ?? config.herdr?.sound ?? DEFAULT_HERDR_SOUND
     try {
       await execFileAsync('herdr', [
         'notification',

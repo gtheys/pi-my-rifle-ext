@@ -14,6 +14,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { DesktopNotifyConfig } from './config.ts'
+// AIDEV-NOTE (PMR-DNF3 1.3): a STATIC type-only import proves DispatchOptions
+// is exported from './notify' (consumers reach it through the subpath; the
+// import is erased at runtime, so the fresh-instance dynamic import below
+// stays the only value binding).
+import type { DispatchOptions } from './notify.ts'
 
 interface ExecCall {
   cmd: string
@@ -217,6 +222,96 @@ describe('dispatchNotification — channel toggles', () => {
   })
 })
 
+// PMR-DNF3 1.3 — the additive optional 4th parameter. With no opts the
+// argv must stay byte-identical to the pre-DNF3 calls above; with opts,
+// urgency lands only on notify-send (herdr CLI has no urgency flag,
+// verified 0.9.5) and sound overrides config.herdr.sound.
+describe('dispatchNotification — DispatchOptions (PMR-DNF3 1.3)', () => {
+  const urgent: DispatchOptions = { urgency: 'critical' }
+
+  it('no opts → notify-send argv byte-identical', async () => {
+    reset()
+    await withHerdrEnv(undefined, async () => {
+      await dispatchNotification({}, 'summary', 'body')
+    })
+    expect(execCalls[0]?.args).toEqual([
+      '--app-name=pi',
+      '--icon=utilities-terminal',
+      'summary',
+      'body',
+    ])
+  })
+
+  it('urgency critical → --urgency=critical right after --icon', async () => {
+    reset()
+    await withHerdrEnv(undefined, async () => {
+      await dispatchNotification({}, 's', 'b', urgent)
+    })
+    expect(execCalls[0]?.args).toEqual([
+      '--app-name=pi',
+      '--icon=utilities-terminal',
+      '--urgency=critical',
+      's',
+      'b',
+    ])
+  })
+
+  it('urgency critical leaves herdr argv and ntfy priority untouched', async () => {
+    reset()
+    await withHerdrEnv('1', async () => {
+      await withFetch(async () => {
+        await dispatchNotification({ ntfy: NTFY }, 's', 'b', urgent)
+      })
+    })
+    expect(execCalls[1]?.cmd).toBe('herdr')
+    expect(execCalls[1]?.args).toEqual([
+      'notification',
+      'show',
+      's',
+      '--body',
+      'b',
+      '--sound',
+      'done',
+    ])
+    const headers = ntfyCall(0).init.headers as Record<string, string>
+    expect(headers.Priority).toBe('3')
+  })
+
+  it('sound override wins over config.herdr.sound', async () => {
+    reset()
+    await withHerdrEnv('1', async () => {
+      await dispatchNotification({ herdr: { sound: 'ping' } }, 's', 'b', {
+        sound: 'request',
+      })
+    })
+    expect(execCalls[1]?.args).toEqual([
+      'notification',
+      'show',
+      's',
+      '--body',
+      'b',
+      '--sound',
+      'request',
+    ])
+  })
+
+  it('config herdr.sound still applies when opts omits sound', async () => {
+    reset()
+    await withHerdrEnv('1', async () => {
+      await dispatchNotification({ herdr: { sound: 'ping' } }, 's', 'b', {})
+    })
+    expect(execCalls[1]?.args).toContain('ping')
+  })
+
+  it('default done when neither opts nor config set the sound', async () => {
+    reset()
+    await withHerdrEnv('1', async () => {
+      await dispatchNotification({}, 's', 'b', urgent)
+    })
+    expect(execCalls[1]?.args).toContain('done')
+  })
+})
+
 describe('dispatchNotification — best-effort per channel', () => {
   it('a failing notify-send does not prevent herdr and ntfy attempts', async () => {
     reset()
@@ -258,7 +353,11 @@ describe('notify.ts exported surface (what PMR-ZV9Y 5.2 consumes)', () => {
   it('exposes dispatchNotification and the config loader', () => {
     expect(typeof dispatchNotification).toBe('function')
     expect(typeof loadConfig).toBe('function')
-    expect(dispatchNotification.length).toBe(3)
+    // PMR-DNF3 1.3: arity is 4 now — the optional DispatchOptions bag joins
+    // the signature. The compatibility contract for 3-arg callers (pi-flow
+    // sink, /notify test) is the UNCHANGED first three params plus byte-
+    // identical argv without opts, asserted in the suites above.
+    expect(dispatchNotification.length).toBe(4)
   })
 
   // PMR-DNF3 1.1 (D4): the identity surface must be reachable via './notify'.
