@@ -6,10 +6,19 @@
 // (loadConfig is always faked); the real channels never fire (dispatch is
 // always faked). The fake ctx carries exactly the surface the handlers touch:
 // sessionManager.getEntries/getBranch/getSessionName, ui.notify, cwd.
+//
+// AIDEV-NOTE: PMR-DNF3 2.2 — the harness also injects a gatherIdentity fake
+// (default: {}) so identity enrichment is deterministic: no real git call,
+// no HERDR_PANE_ID leakage from the test process. The one exception is the
+// explicit real-path test below, which registers WITHOUT a gatherIdentity
+// fake to prove the default binding runs.
 import { describe, expect, it } from 'bun:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { DesktopNotifyConfig } from './config.ts'
+import type { gatherIdentity } from './identity.ts'
 import desktopNotifyDefault, { registerDesktopNotify } from './index.ts'
+
+type GatherIdentityOpts = Parameters<typeof gatherIdentity>[0]
 
 interface DispatchCall {
   summary: string
@@ -39,6 +48,8 @@ interface HarnessOptions {
   branch?: Array<Record<string, unknown>>
   sessionName?: string
   cwd?: string
+  /** Identity fake — defaults to an empty-parts resolve (hermetic). */
+  gatherIdentity?: typeof gatherIdentity
 }
 
 interface Harness {
@@ -53,6 +64,8 @@ interface Harness {
   /** appendEntry calls, data JSON-cloned like a real session-log write. */
   appended: Array<{ customType: string; data: unknown }>
   dispatchCalls: DispatchCall[]
+  /** Opts the wrapper passed to the gatherIdentity fake, per dispatch. */
+  identityCalls: GatherIdentityOpts[]
   notifications: UiNotice[]
   fire: (event: string, payload?: Record<string, unknown>) => Promise<void>
   runCommand: (args: string) => Promise<void>
@@ -85,6 +98,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   >()
   const appended: Array<{ customType: string; data: unknown }> = []
   const dispatchCalls: DispatchCall[] = []
+  const identityCalls: GatherIdentityOpts[] = []
   const notifications: UiNotice[] = []
 
   const pi = {
@@ -119,7 +133,12 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     sessionManager: {
       getEntries: () => options.entries ?? [],
       getBranch: () => options.branch ?? [assistantEntry('All done')],
-      getSessionName: () => options.sessionName ?? 'build-bot',
+      getSessionName: () => {
+        // 'sessionName' in options distinguishes "explicitly undefined"
+        // (the omitted-session case) from "not specified" (default name).
+        if ('sessionName' in options) return options.sessionName
+        return 'build-bot'
+      },
     },
     ui: {
       notify: (message: string, level?: string) => {
@@ -128,11 +147,19 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     },
   }
 
+  let doGatherIdentity = options.gatherIdentity
+  if (doGatherIdentity === undefined) {
+    doGatherIdentity = async () => ({})
+  }
   registerDesktopNotify(pi as unknown as ExtensionAPI, {
     dispatchNotification: async (_config, summary, body) => {
       dispatchCalls.push({ summary, body })
     },
     loadConfig: async () => options.config ?? {},
+    gatherIdentity: async (opts) => {
+      identityCalls.push(opts)
+      return doGatherIdentity(opts)
+    },
   })
 
   async function fire(
@@ -164,6 +191,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     commands,
     appended,
     dispatchCalls,
+    identityCalls,
     notifications,
     fire,
     runCommand,
@@ -295,6 +323,151 @@ describe('master toggle gate (state.enabled)', () => {
     await h.fire('agent_end')
     await h.fire('ui_prompt_start', { kind: 'confirm', title: 'Proceed?' })
     expect(h.dispatchCalls).toEqual([])
+  })
+})
+
+describe('identity enrichment in the dispatch wrapper (PMR-DNF3 2.2)', () => {
+  it('all four parts → body = `<body>\nrepo X · branch Y · session Z · pane W` (D4 format)', async () => {
+    const h = await createHarness({
+      config: { verbosity: 'all' },
+      gatherIdentity: async () => ({
+        repo: 'X',
+        branch: 'Y',
+        session: 'Z',
+        pane: 'W',
+      }),
+    })
+    await h.fire('agent_end')
+    expect(h.dispatchCalls).toHaveLength(1)
+    expect(h.dispatchCalls[0]?.body).toBe(
+      'All done\nrepo X · branch Y · session Z · pane W',
+    )
+  })
+
+  it('only repo → body ends with `\nrepo x` (absent segments omitted)', async () => {
+    const h = await createHarness({
+      gatherIdentity: async () => ({ repo: 'x' }),
+    })
+    await h.fire('ui_prompt_start', { kind: 'confirm', title: 'Proceed?' })
+    expect(h.dispatchCalls).toHaveLength(1)
+    expect(h.dispatchCalls[0]?.body).toBe('Proceed?\nrepo x')
+  })
+
+  it('empty parts → body unchanged, dispatch still called (ISC-9)', async () => {
+    const h = await createHarness({ gatherIdentity: async () => ({}) })
+    await h.fire('ui_prompt_start', { kind: 'confirm', title: 'Proceed?' })
+    expect(h.dispatchCalls).toHaveLength(1)
+    expect(h.dispatchCalls[0]?.body).toBe('Proceed?')
+  })
+
+  it('throwing gatherIdentity → dispatch still called with the plain body (best-effort)', async () => {
+    const h = await createHarness({
+      gatherIdentity: async () => {
+        throw new Error('identity exploded')
+      },
+    })
+    await h.fire('ui_prompt_start', { kind: 'confirm', title: 'Proceed?' })
+    expect(h.dispatchCalls).toHaveLength(1)
+    expect(h.dispatchCalls[0]?.body).toBe('Proceed?')
+  })
+
+  it('sessionName + cwd are threaded from ctx into gatherIdentity', async () => {
+    // The fake mirrors parts off the received opts, so the dispatched body
+    // proves the wrapper passed ctx.cwd / ctx.sessionManager.getSessionName().
+    const h = await createHarness({
+      sessionName: 'build-bot',
+      cwd: '/home/dev/my-app',
+      gatherIdentity: async (opts) => ({ session: opts.sessionName }),
+    })
+    await h.fire('ui_prompt_start', { kind: 'confirm', title: 'Proceed?' })
+    expect(h.identityCalls).toHaveLength(1)
+    expect(h.identityCalls[0]?.cwd).toBe('/home/dev/my-app')
+    expect(h.identityCalls[0]?.sessionName).toBe('build-bot')
+    expect(h.dispatchCalls[0]?.body).toBe('Proceed?\nsession build-bot')
+  })
+
+  it('undefined sessionName is omitted (getSessionName → undefined)', async () => {
+    const h = await createHarness({
+      sessionName: undefined,
+      gatherIdentity: async (opts) => ({ session: opts.sessionName }),
+    })
+    // The harness ctx returns undefined for getSessionName (sessionName
+    // explicitly passed as undefined), so the wrapper must thread it and
+    // buildIdentityLine must omit the segment — body stays plain.
+    await h.fire('ui_prompt_start', { kind: 'confirm', title: 'Proceed?' })
+    expect(h.identityCalls[0]?.sessionName).toBeUndefined()
+    expect(h.dispatchCalls[0]?.body).toBe('Proceed?')
+  })
+
+  it('identity applies to /notify test bodies too (important class, same wrapper)', async () => {
+    const h = await createHarness({
+      gatherIdentity: async () => ({ repo: 'r', pane: 'p' }),
+    })
+    await h.runCommand('test')
+    expect(h.dispatchCalls).toHaveLength(1)
+    expect(h.dispatchCalls[0]?.body).toBe(
+      'If you see this, it works.\nrepo r · pane p',
+    )
+  })
+
+  it('verbose-class drop happens BEFORE identity is gathered (gate order)', async () => {
+    const h = await createHarness({
+      gatherIdentity: async () => {
+        throw new Error('must not be called — quiet drops the ping first')
+      },
+    })
+    await h.fire('agent_end')
+    expect(h.dispatchCalls).toEqual([])
+    expect(h.identityCalls).toEqual([])
+  })
+
+  // AIDEV-NOTE: the ONE intentional real-path case — registered WITHOUT a
+  // gatherIdentity fake so the default binding (real git + process.env) runs.
+  // cwd is a nonexistent directory: repo = basename is deterministic, the
+  // real git branch lookup fails to undefined; HERDR_PANE_ID may or may not
+  // be set in the test process, so the assertions are prefix/containment.
+  it('no gatherIdentity fake → the real gatherIdentity decorates the body', async () => {
+    type LooseHandler = (e: unknown, c: unknown) => Promise<void> | void
+    const handlers = new Map<string, LooseHandler>()
+    const dispatchCalls: DispatchCall[] = []
+    const pi = {
+      on: (
+        event: string,
+        handler: (event: never, ctx: never) => Promise<void> | void,
+      ) => {
+        handlers.set(event, handler as LooseHandler)
+        return () => {}
+      },
+      registerCommand: () => {},
+      appendEntry: () => {},
+    } as unknown as ExtensionAPI
+    registerDesktopNotify(pi, {
+      dispatchNotification: async (_config, summary, body) => {
+        dispatchCalls.push({ summary, body })
+      },
+      loadConfig: async () => ({}),
+    })
+    const ctx = {
+      cwd: '/nonexistent/pi-desktop-notify-test/my-app',
+      sessionManager: {
+        getEntries: () => [],
+        getBranch: () => [],
+        getSessionName: () => 'real-path',
+      },
+      ui: { notify: () => {} },
+    }
+    const sessionStart = handlers.get('session_start')
+    const promptStart = handlers.get('ui_prompt_start')
+    if (sessionStart === undefined || promptStart === undefined) {
+      throw new Error('handlers not registered')
+    }
+    await sessionStart({ reason: 'startup' }, ctx)
+    await promptStart({ kind: 'confirm', title: 'Proceed?' }, ctx)
+    expect(dispatchCalls).toHaveLength(1)
+    expect(dispatchCalls[0]?.body.startsWith('Proceed?\nrepo my-app')).toBe(
+      true,
+    )
+    expect(dispatchCalls[0]?.body).toContain('session real-path')
   })
 })
 

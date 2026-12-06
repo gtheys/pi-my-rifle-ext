@@ -36,7 +36,7 @@ import {
   loadConfig,
   notifyOnPromptEnabled,
 } from './config.ts'
-import type { gatherIdentity } from './identity.ts'
+import { buildIdentityLine, gatherIdentity } from './identity.ts'
 import { dispatchNotification } from './notify.ts'
 // AIDEV-NOTE: PMR-DNF3 1.2 — state moved to ./state.ts (shared with the sudo
 // extension from phase 2 on); behavior unchanged except the tolerant merge of
@@ -54,9 +54,9 @@ type Importance = 'important' | 'verbose'
 export interface DesktopNotifyDeps {
   dispatchNotification?: typeof dispatchNotification
   loadConfig?: typeof loadConfig
-  // AIDEV-NOTE: PMR-DNF3 2.1 — the gatherIdentity seam is declared now so
-  // 2.2 only adds the consumption (identity line appended to the body in the
-  // dispatch wrapper); nothing reads it yet, so no binding exists.
+  // AIDEV-NOTE: PMR-DNF3 2.2 — the gatherIdentity seam is consumed by the
+  // dispatch wrapper below (identity line appended to the body); tests inject
+  // a deterministic fake so the real git call / HERDR_PANE_ID never leak in.
   gatherIdentity?: typeof gatherIdentity
 }
 
@@ -72,6 +72,7 @@ export function registerDesktopNotify(
 ): void {
   const doDispatch = deps.dispatchNotification ?? dispatchNotification
   const doLoadConfig = deps.loadConfig ?? loadConfig
+  const doGatherIdentity = deps.gatherIdentity ?? gatherIdentity
 
   let state: NotifyState = {
     enabled: true,
@@ -103,19 +104,40 @@ export function registerDesktopNotify(
   //
   // AIDEV-NOTE: PMR-DNF3 2.1 (D1) — verbosity gate. Gate order: master
   // enabled (checked at each call site) → idle threshold (agent_end only,
-  // before this call) → verbosity here. The axes are ORTHOGONAL: the master
-  // toggle kills everything, verbosity filters by importance class —
-  // important-class pings (prompts, sudo approvals, flow stops, /notify test)
-  // never consult verbosity. `source` is carried for the 2.2 identity
-  // enrichment ({ cwd, sessionName }); the body stays plain until then.
+  // before this call) → verbosity here → identity enrichment. The axes are
+  // ORTHOGONAL: the master toggle kills everything, verbosity filters by
+  // importance class — important-class pings (prompts, sudo approvals, flow
+  // stops, /notify test) never consult verbosity.
+  //
+  // AIDEV-NOTE: PMR-DNF3 2.2 (D4) — identity enrichment consumes `source`
+  // ({ cwd, sessionName } from ctx) and appends the identity line to the
+  // BODY; titles/summaries stay stable so dedup/anchoring on them is
+  // unaffected. Best-effort: a throwing gatherIdentity never drops or fails
+  // the notification (we dispatch the plain body), and all-absent parts
+  // yield '' from buildIdentityLine → no line appended (ISC-9). The line
+  // format itself is owned by identity.ts, not here: any throw from the
+  // real gatherIdentity (or a fake) collapses to '' in resolveIdentityLine
+  // below, so the ping still goes out with the plain body.
+  const resolveIdentityLine = async (source: {
+    cwd: string
+    sessionName?: string
+  }): Promise<string> => {
+    try {
+      const parts = await doGatherIdentity({
+        cwd: source.cwd,
+        sessionName: source.sessionName,
+        env: process.env,
+      })
+      return buildIdentityLine(parts)
+    } catch (_error) {
+      return ''
+    }
+  }
+
   const dispatch = async (
     summary: string,
     body: string,
     importance: Importance,
-    // AIDEV-NOTE (PMR-DNF3 2.1): `source` is unused until 2.2 appends the
-    // identity line built from it — kept now, with every call site already
-    // passing it, so 2.2 slots in without touching call sites.
-    // biome-ignore lint/correctness/noUnusedFunctionParameters: consumed in 2.2
     source: { cwd: string; sessionName?: string },
   ): Promise<void> => {
     if (
@@ -124,7 +146,12 @@ export function registerDesktopNotify(
     ) {
       return
     }
-    await doDispatch(config, summary, body)
+    const identityLine = await resolveIdentityLine(source)
+    let fullBody = body
+    if (identityLine !== '') {
+      fullBody = `${body}\n${identityLine}`
+    }
+    await doDispatch(config, summary, fullBody)
   }
 
   pi.on('agent_start', async (_event, _ctx) => {
