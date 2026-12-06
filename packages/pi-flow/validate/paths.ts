@@ -1,9 +1,10 @@
 import { join } from 'node:path'
 
 // AIDEV-NOTE: The devctl repository name is fixed (machine-specific layout is
-// handled by workRoots in pi-flow config, which must contain the parent dir of
-// this repo, e.g. /home/dev/Code/salaryhero). If SalaryHero ever renames the
-// repo, change it here.
+// handled by the pi-flow config's merged work roots — the legacy workRoots
+// alias or modes.work.roots, PMR-JC49 — whose first entry must be the parent
+// dir of this repo, e.g. /home/dev/Code/salaryhero). If SalaryHero ever
+// renames the repo, change it here.
 export const DEVCTL_REPO_NAME = 'sh-devctl'
 
 // AIDEV-NOTE: Pure path resolution — <workRoot>/<sh-devctl>/scripts for the

@@ -52,7 +52,7 @@ test('readConfigFile: valid config parses', async () => {
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { saveViewerPlacement } from '../config.ts'
+import { loadConfig, saveViewerPlacement } from '../config.ts'
 import { decidePlacement } from '../herdr/viewer.ts'
 
 async function tmpAgentDir(): Promise<string> {
@@ -846,4 +846,40 @@ test('loadConfigFile → resolveModeRegistry: defaults replicate the legacy dete
     specPath: 'feature-plan',
   })
   assert.equal(registry.defaultMode, 'personal')
+})
+
+// AIDEV-NOTE: PMR-JC49 — the 3-layer merge must NOT fabricate a workRoots
+// declaration. The retired `{ workRoots: [] }` seed (pre-PMR-M4D5 era) made
+// a modes-only config (roots in modes.work.roots, no top-level workRoots)
+// reach describeWorkRootsConflict as [] vs declared roots, so every
+// resolveModeRegistry read — /validate included — threw "config is
+// invalid". The single-file boundary pins modes-only configs as valid
+// ("workRoots is now optional — a modes-only config parses"); the merged
+// layer must not contradict it.
+test('loadConfig: a modes-only config merges without a fabricated workRoots alias (PMR-JC49)', async (t) => {
+  const agentDir = await mkdtemp(path.join(tmpdir(), 'pi-flow-jc49-agent-'))
+  const session = await mkdtemp(path.join(tmpdir(), 'pi-flow-jc49-cwd-'))
+  await mkdir(path.join(session, '.pi', 'pi-flow'), { recursive: true })
+  await writeFile(
+    path.join(session, '.pi', 'pi-flow', 'config.json'),
+    JSON.stringify({ modes: { work: { roots: ['/work/jc49'] } } }),
+  )
+  t.after(async () => {
+    await rm(agentDir, { recursive: true, force: true })
+    await rm(session, { recursive: true, force: true })
+  })
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  try {
+    const config = await loadConfig(session)
+    // no fabricated alias: workRoots is present iff a layer declared it
+    assert.equal(config.workRoots, undefined)
+    // the registry resolves the declared roots (pre-fix this threw the
+    // alias-conflict error before this line)
+    const registry = resolveModeRegistry(config)
+    assert.deepEqual(registry.modes.work.roots, ['/work/jc49'])
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
 })

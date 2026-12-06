@@ -55,9 +55,13 @@ export interface PhasePromptInput {
    *  herdr worktree that is the worktree dir, scattering notes into per-
    *  worktree junk dirs. Falls back to the gitRoot basename when absent. */
   repoName?: string
-  /** Resolved pi-flow config workRoots; work-mode validate needs them.
-   *  PMR-M4D5 (ISC-9): workRoots[0] keeps its second job as the devctl
-   *  scripts parent — this stays the legacy alias field. */
+  /** The merged registry's work roots (modes.work.roots — the legacy
+   *  workRoots alias when declared, else the declared registry roots);
+   *  work-mode validate needs them. PMR-M4D5 (ISC-9): workRoots[0] keeps
+   *  its second job as the devctl scripts parent
+   *  (<workRoot>/sh-devctl/scripts). PMR-JC49: commandPhaseInput sources
+   *  the list from the merged registry (registry.modes.work.roots), so a
+   *  modes-only config resolves the parent too. */
   workRoots: readonly string[]
   /** PMR-M4D5 — the CURRENT mode's configured artifactRoot
    *  (modes.<mode>.artifactRoot from the mode registry, injected by
