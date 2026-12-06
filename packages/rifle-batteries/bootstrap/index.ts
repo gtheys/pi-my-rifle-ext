@@ -77,7 +77,7 @@ export default function (pi: ExtensionAPI) {
 // (index.test.ts); doctorCommandDeps is the real wiring.
 export interface DoctorCommandDeps {
   defaultEnv: (options: { runDrift: boolean }) => DoctorEnv
-  runDoctor: (env: DoctorEnv) => DoctorReport
+  runDoctor: (env: DoctorEnv) => Promise<DoctorReport>
   renderTable: (report: DoctorReport) => string
 }
 
@@ -104,8 +104,12 @@ export function registerDoctorCommand(
       // from any launch directory. This command NEVER exits the process
       // (unlike doctor/cli.ts): results surface solely via ctx.ui.notify,
       // with the level carrying the worst row status (error > warning > info).
+      // PMR-A7KB: runDoctor is awaited over the async spawn seam — the drift
+      // subprocess (12 sequential upstream network lookups) used to run via
+      // spawnSync here, freezing the pi TUI for its full duration; the
+      // handler now yields to the event loop for the whole doctor run.
       try {
-        const report = deps.runDoctor(deps.defaultEnv({ runDrift: true }))
+        const report = await deps.runDoctor(deps.defaultEnv({ runDrift: true }))
         const table = deps.renderTable(report)
         let level: 'info' | 'warning' | 'error' = 'info'
         if (report.failures > 0) {

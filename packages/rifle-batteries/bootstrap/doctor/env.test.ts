@@ -56,13 +56,18 @@ describe('defaultEnv', () => {
     expect(env.pathDirs.length).toBeGreaterThan(0)
   })
 
-  it('spawn runs commands inside the repo root and reports missing binaries as error', () => {
+  it('spawn is the async seam: returns a promise, runs in the repo root, reports missing binaries as error', async () => {
     const env = defaultEnv({ runDrift: false })
-    const cwdProbe = env.spawn(process.execPath, ['--print', 'process.cwd()'])
+    const pending = env.spawn(process.execPath, ['--print', 'process.cwd()'])
+    // PMR-A7KB: spawn must be async — a promise here is what keeps the pi
+    // event loop free while doctor subprocesses (drift: 12 network lookups)
+    // run.
+    expect(pending).toBeInstanceOf(Promise)
+    const cwdProbe = await pending
     expect(cwdProbe.status).toBe(0)
     expect(cwdProbe.stdout.trim()).toBe(env.repoRoot)
 
-    const missing = env.spawn('rifle-doctor-missing-binary', [])
+    const missing = await env.spawn('rifle-doctor-missing-binary', [])
     expect(missing.status).toBeNull()
     expect(typeof missing.error).toBe('string')
   })

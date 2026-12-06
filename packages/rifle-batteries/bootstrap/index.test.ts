@@ -13,7 +13,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { runDoctor } from './doctor/engine.ts'
 import { defaultEnv } from './doctor/env.ts'
 import { renderTable } from './doctor/render.ts'
-import type { DoctorEnv, SpawnResult } from './doctor/types.ts'
+import type { DoctorEnv, Spawn, SpawnResult } from './doctor/types.ts'
 import type { DoctorCommandDeps } from './index.ts'
 import { doctorCommandDeps, registerDoctorCommand } from './index.ts'
 
@@ -74,8 +74,8 @@ function capturingCtx(
 // AIDEV-NOTE: fake spawn seam copied from doctor/engine.test.ts — any binary
 // not in the map reports a spawn error (ENOENT-shaped), matching DoctorEnv's
 // "error surfaced, never thrown" contract from env.ts.
-function spawnReturning(results: Record<string, SpawnResult>) {
-  return (file: string): SpawnResult => {
+function spawnReturning(results: Record<string, SpawnResult>): Spawn {
+  return async (file): Promise<SpawnResult> => {
     const res = results[file]
     if (res === undefined) {
       return {
@@ -250,6 +250,59 @@ describe('registerDoctorCommand', () => {
       )
       expect(notifications[0]?.message).toContain(
         `7 checks: 6 passed, 1 warning, 0 failures`,
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+      await rm(binDir, { recursive: true, force: true })
+    }
+  })
+
+  // AIDEV-NOTE: PMR-A7KB — THE pin for the async spawn seam. The drift
+  // subprocess (12 sequential upstream network lookups, ~10s on a good day)
+  // used to run via spawnSync inside the handler, freezing the pi TUI for its
+  // full duration. Here drift resolves on a REAL 20ms timer; a 0ms timer sets
+  // loopTurned first. If the handler blocked the event loop on a sync spawn,
+  // no timer could fire until the block ended, loopTurned would still be
+  // false when the handler resolved, and this spec would fail.
+  it('keeps the event loop responsive while the drift subprocess is in flight', async () => {
+    const root = await makeHealthyRoot()
+    const binDir = await makeBinDir()
+    try {
+      const base = healthyEnv(root, binDir)
+      const driftOk = [
+        'pi-lock: npm:pi-intercom: up to date',
+        'pi-lock: pi: up to date',
+        'pi-lock: bun: up to date',
+        '',
+      ].join('\n')
+      const env: DoctorEnv = {
+        ...base,
+        runDrift: true,
+        spawn: (file, args) => {
+          if (file === 'node' && args[1] === 'check') {
+            return new Promise<SpawnResult>((resolve) => {
+              setTimeout(() => resolve(okRun(driftOk)), 20)
+            })
+          }
+          return Promise.resolve(base.spawn(file, args))
+        },
+      }
+      const commands = new Map<string, RegisteredCommandStub>()
+      registerDoctorCommand(stubPi(commands), depsFor(env))
+      const handler = commands.get('doctor')?.handler
+      expect(handler).toBeDefined()
+      let loopTurned = false
+      setTimeout(() => {
+        loopTurned = true
+      }, 0)
+      const notifications: CapturedNotification[] = []
+      await handler?.('', capturingCtx(notifications))
+      expect(loopTurned).toBe(true)
+      expect(notifications).toHaveLength(1)
+      expect(notifications[0]?.level).toBe('info')
+      // Drift actually landed — responsiveness did not drop the row.
+      expect(notifications[0]?.message).toContain(
+        '8 checks: 8 passed, 0 warnings, 0 failures',
       )
     } finally {
       await rm(root, { recursive: true, force: true })

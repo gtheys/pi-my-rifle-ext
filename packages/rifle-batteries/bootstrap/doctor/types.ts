@@ -17,7 +17,7 @@ export interface SpawnResult {
   error?: string
 }
 
-export type Spawn = (file: string, args: string[]) => SpawnResult
+export type Spawn = (file: string, args: string[]) => Promise<SpawnResult>
 
 export interface DoctorEnv {
   repoRoot: string
@@ -36,4 +36,7 @@ export interface DoctorReport {
   exitCode: number
 }
 
-export type Check = (env: DoctorEnv) => CheckResult[]
+// AIDEV-NOTE: PMR-A7KB — Spawn resolves a Promise so no doctor subprocess
+// (spawnSync) ever blocks pi's event loop; checks may stay synchronous (pure
+// fs work) or async (subprocess work) — runDoctor awaits both uniformly.
+export type Check = (env: DoctorEnv) => CheckResult[] | Promise<CheckResult[]>
