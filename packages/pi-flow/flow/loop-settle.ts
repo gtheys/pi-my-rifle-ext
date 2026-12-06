@@ -26,6 +26,7 @@ import type { FlowLoopDeps, FlowLoopState } from './loop-deps.ts'
 import { PHASE_LABEL, type Phase } from './orchestrate.ts'
 import {
   buildPhasePrompt,
+  emptyTurnNudge,
   evalRoundSuffix,
   fixRoundSuffix,
 } from './phase-prompts.ts'
@@ -34,12 +35,61 @@ import {
   PROMPT_VARIANTS,
   type PromptVariantResult,
 } from './prompt-variant.ts'
+import {
+  isAnsweredAskSettledTurn,
+  isEmptySettledTurn,
+} from './settle-evidence.ts'
 import { isPrePromptSettle } from './turn-generation.ts'
 import type { V2EmissionGuard } from './v2-emission.ts'
 import { v2StateForStatus } from './v2-resume.ts'
 import type { FlowReason } from './vocabulary.ts'
 
 export type { FlowLoopState } from './loop-deps.ts'
+
+// AIDEV-NOTE: PMR-54FN — benign re-arm budgets, both expressed off the ONE
+// retry-budget constant (implement/retry.ts MAX_ATTEMPTS = 3 total attempts).
+// They differ ON PURPOSE: an answered ask is a human round-trip that proves the
+// agent was working, so it gets the same MAX_ATTEMPTS - 1 re-arms the blocker
+// route-back uses; an empty turn carries ZERO evidence of work (no text, no
+// tool call), so a single nudge is the whole budget — a second consecutive
+// no-output settle is a dead turn, and burning another attempt on it hides the
+// real problem (halt reason names the pattern, never the generic label_miss).
+const MAX_ASK_REARMS = MAX_ATTEMPTS - 1
+const MAX_EMPTY_REARMS = MAX_ATTEMPTS - 2
+
+/** The two benign turn-end patterns the settle engine re-arms over. */
+type BenignSettle = 'ask' | 'empty'
+
+// AIDEV-NOTE: PMR-54FN — the halt text for an exhausted benign budget. It must
+// NAME the pattern (the ticket's contract: never the generic label_miss wording,
+// which would send the operator looking for a missing label instead of the dead
+// turn), and it must stay a `retry_budget_exhausted` v2 emission so the closed
+// reason vocabulary is untouched.
+function benignHaltReason(
+  pattern: BenignSettle,
+  phase: Phase,
+  label: string,
+  ref: string,
+  used: number,
+): string {
+  if (pattern === 'ask') {
+    return `the ${phase} turn ended right after the human answered an ask ${used} times without landing the "${label}" label (ask re-arm budget exhausted) — the agent keeps stopping on the answer round-trip; rerun /flow ${ref}`
+  }
+  return `the ${phase} turn produced no assistant text and no tool call (empty turn, nudge budget exhausted) — the ${phase} prompt was never executed, so there is no phase outcome to read; rerun /flow ${ref}`
+}
+
+function benignRearmNote(
+  pattern: BenignSettle,
+  phase: Phase,
+  label: string,
+  used: number,
+  budget: number,
+): string {
+  if (pattern === 'ask') {
+    return `settled right after an ask answer without the "${label}" label — re-sending the ${phase} prompt (ask re-arm ${used}/${budget})`
+  }
+  return `settled on an empty turn (no assistant text, no tool call) — re-sending the ${phase} prompt with a nudge (empty re-arm ${used}/${budget})`
+}
 
 // AIDEV-NOTE: PMR-H1GA — the narrow host adapter. The §Architecture sketch
 // had `FlowLoopImpl implements SettleHost`, but advanceAfter is PRIVATE on
@@ -366,6 +416,16 @@ export class FlowSettleEngine {
         )
         return
       }
+      // AIDEV-NOTE: PMR-54FN — benign turn ends get a RE-ARM, not a verdict.
+      // Every branch above is a genuine outcome (child still working, an
+      // autonomy pause, the spec-approval gate, an unreadable blockers note) and
+      // keeps its own behavior; these guards only replace the generic
+      // label_miss halt, and only for turn ends the evidence shows produced no
+      // phase verdict at all. Budgets live on the run state (askRearms /
+      // emptyRearms, reset on a real phase change in sendPhasePrompt) and the
+      // exhaustion halts reuse the closed v2 reason retry_budget_exhausted —
+      // no new vocabulary value, so the metric label set is unchanged.
+      if (await this.rearmBenignSettle(phase)) return
       await this.host.halt(
         phase,
         `phase completed without landing the "${label}" label`,
@@ -460,6 +520,74 @@ export class FlowSettleEngine {
         'waiting_machine',
         'subagent_in_flight',
       )
+    }
+  }
+
+  // AIDEV-NOTE: PMR-54FN — the benign turn-end re-arm, the shape the
+  // in-flight-subagent guard (armInFlightWait) already proves out: a settle that
+  // carries NO phase evidence must not be read as a phase attempt. The two
+  // patterns come from flow/settle-evidence.ts's transcript read and are checked
+  // ONLY on the label-missing path, after every genuine branch (in-flight child,
+  // autonomy pause, spec-approval pause, unreadable blockers note) has had its
+  // turn — so this can never mask a real failure to land the label, and an
+  // unwired/unevidenced settle keeps today's halt byte-for-byte.
+  // Returns true when it consumed the settle (re-armed OR halted on an
+  // exhausted budget); false falls through to the generic label_miss halt.
+  private async rearmBenignSettle(phase: Phase): Promise<boolean> {
+    if (this.runState === null) return false
+    const turn = this.deps.getSettledTurn?.() ?? null
+    if (turn === null) return false
+    let pattern: BenignSettle | null = null
+    if (isAnsweredAskSettledTurn(turn)) {
+      pattern = 'ask'
+    } else if (isEmptySettledTurn(turn)) {
+      pattern = 'empty'
+    }
+    if (pattern === null) return false
+    await this.rearmSettledTurn(phase, pattern)
+    return true
+  }
+
+  // One re-arm (or the budget-exhausted halt) for a benign turn end. The
+  // journal/snapshot/notify/prompt sequence mirrors retryAfterBlockers so both
+  // re-injection paths look identical on the board and in the journal.
+  private async rearmSettledTurn(
+    phase: Phase,
+    pattern: BenignSettle,
+  ): Promise<void> {
+    const state = this.runState
+    if (state === null) return
+    const label = PHASE_LABEL[phase]
+    let budget = MAX_EMPTY_REARMS
+    let used = state.emptyRearms
+    if (pattern === 'ask') {
+      budget = MAX_ASK_REARMS
+      used = state.askRearms
+    }
+    if (used >= budget) {
+      await this.host.halt(
+        phase,
+        benignHaltReason(pattern, phase, label, state.ref, used),
+        'retry_budget_exhausted',
+      )
+      return
+    }
+    used += 1
+    if (pattern === 'ask') {
+      state.askRearms = used
+    } else {
+      state.emptyRearms = used
+    }
+    const text = benignRearmNote(pattern, phase, label, used, budget)
+    this.deps.journal({ kind: 'note', at: now(), ref: state.ref, text })
+    this.snapshot('running')
+    this.deps.notify(`/flow ${state.ref}: ${text}`, 'info')
+    // the nudge line rides ONLY the empty-turn re-send: an answered ask needs
+    // no instruction, the human's answer is already in the transcript.
+    if (pattern === 'ask') {
+      await this.sendPhasePrompt(phase)
+    } else {
+      await this.sendPhasePrompt(phase, emptyTurnNudge())
     }
   }
 
@@ -735,6 +863,14 @@ export class FlowSettleEngine {
       sessionFile,
       pid: process.pid,
     })
+    // AIDEV-NOTE: PMR-54FN — a real phase change (advanceAfter, or a
+    // route-back into implement) starts a fresh phase attempt, so the benign
+    // re-arm budgets reset here; a SAME-phase re-send from rearmBenignSettle
+    // deliberately keeps them, which is what bounds the re-arm loop.
+    if (this.runState.currentPhase !== phase) {
+      this.runState.askRearms = 0
+      this.runState.emptyRearms = 0
+    }
     this.runState.currentPhase = phase
     // AIDEV-NOTE: PMR-HFK1 — phase transitions re-stamp the env so children
     // spawned in later phases attribute to the phase doing the work.

@@ -11,6 +11,7 @@ import type { FlowEnv } from './attribution.ts'
 import type { PrEffectProbe } from './lifecycle-policy.ts'
 import type { Phase } from './orchestrate.ts'
 import type { PhasePromptInput } from './phase-prompts.ts'
+import type { SettledTurnEvidence } from './settle-evidence.ts'
 import type { FlowState } from './vocabulary.ts'
 import type { FlowWorktree } from './worktree-context.ts'
 
@@ -20,6 +21,16 @@ export interface FlowLoopState {
   awaitingOutcome: boolean
   /** PMR-69V8: implement re-injections used this run (budget = MAX_ATTEMPTS - 1). */
   blockerRetries: number
+  /**
+   * AIDEV-NOTE: PMR-54FN — benign re-arm counters for the CURRENT phase
+   * (answered-ask round-trips and empty turns). Deliberately NOT journaled:
+   * adding them to the loop-state snapshot would need a run-state record /
+   * validator / resume-seed change, and a restart already re-derives the
+   * phase from the labels, so the budgets restarting at zero is correct.
+   * sendPhasePrompt resets both on a real phase change.
+   */
+  askRearms: number
+  emptyRearms: number
   /** ISO time the current validate prompt was sent (blockers-note cutoff). */
   validateStartedAt: string
   promptInput: Omit<PhasePromptInput, 'labels'>
@@ -160,6 +171,15 @@ export interface FlowLoopDeps {
    * outcome. Optional for existing standalone harnesses; production wires it.
    */
   getTurnGeneration?(): number
+  /**
+   * AIDEV-NOTE: PMR-54FN — the settled turn's OBSERVABLE shape (flow/
+   * settle-evidence.ts), read once per settle. Optional and null-safe: an
+   * unwired or unevidenced settle keeps today's generic `label_miss` halt, so
+   * every pre-PMR-54FN harness and consumer is byte-identical. Production
+   * wires it to the tracker index.ts feeds from `message_end` +
+   * `agent_settled.aborted` (the two real signals Pi exposes).
+   */
+  getSettledTurn?(): SettledTurnEvidence | null
   sendPrompt(prompt: string): void
   // AIDEV-NOTE: PMR-1CCT — optional active-ref sink so the review tool can
   // resolve the flow worktree (flow/worktree-context.ts). Called with the

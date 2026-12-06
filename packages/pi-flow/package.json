@@ -93,6 +93,7 @@
     "flow/resume.ts",
     "flow/run-health.ts",
     "flow/run-liveness.ts",
+    "flow/settle-evidence.ts",
     "flow/state-metrics.ts",
     "flow/status.ts",
     "flow/steps.ts",
