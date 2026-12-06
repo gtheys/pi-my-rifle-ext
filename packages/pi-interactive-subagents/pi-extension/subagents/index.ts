@@ -3042,6 +3042,14 @@ async function launchSubagent(
 
   // ── Transient "starting" entry — visible in the widget before herdr
   // knows the agent (herdsman's pendingStartEntries pattern). ──
+  // AIDEV-NOTE (PMR-ACWT): the remap part is composed OUTSIDE the literal so
+  // the key stays ABSENT when no remap applied (tests pin absence, not
+  // undefined) without a ternary spread. Carried on the entry for the ack
+  // surface (phase 4); this subtask only transports the data.
+  const modelSetRemapPart: Pick<RunningSubagent, 'modelSetRemap'> = {}
+  if (modelSetRemap !== null) {
+    modelSetRemapPart.modelSetRemap = modelSetRemap
+  }
   const running: RunningSubagent = {
     id,
     name: params.name,
@@ -3052,10 +3060,7 @@ async function launchSubagent(
     sessionFile: subagentSessionFile,
     activityFile,
     ...(params.subtask !== undefined ? { subtask: params.subtask } : {}),
-    // AIDEV-NOTE (PMR-ACWT): carry the applied remap on the entry — the
-    // ack surface (phase 4) labels remapped spawns from here; this subtask
-    // only transports the data.
-    ...(modelSetRemap ? { modelSetRemap } : {}),
+    ...modelSetRemapPart,
     ...(agentDefs?.cli === 'claude' ? { cli: 'claude' as const } : {}),
     ...(worktree ? { worktree: worktree.path, branch: worktree.branch } : {}),
     interactive: effectiveInteractive,

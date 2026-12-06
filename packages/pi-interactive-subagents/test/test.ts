@@ -11192,7 +11192,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
   }
 
   function fireSessionStart(
-    eventHandlers: Map<string, Array<(event: any, ctx: any) => void>>,
+    eventHandlers: ReturnType<typeof createMockExtensionApi>['eventHandlers'],
     ctx: Record<string, unknown>,
     projectDir: string,
   ) {
@@ -11214,7 +11214,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
       writeActiveModelSet('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
 
       fireSessionStart(eventHandlers, ctx, projectDir)
@@ -11234,7 +11234,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeActiveModelSet('gone')
       primeActiveModelSetSlot('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
 
       fireSessionStart(eventHandlers, ctx, projectDir)
@@ -11266,7 +11266,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeActiveModelSet('fast')
       primeActiveModelSetSlot('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
 
       fireSessionStart(eventHandlers, ctx, projectDir)
@@ -11287,7 +11287,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       })
       writeActiveModelSet('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
 
       fireSessionStart(eventHandlers, ctx, projectDir)
@@ -11312,7 +11312,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       // that has no active set on disk.
       primeActiveModelSetSlot('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
 
       fireSessionStart(eventHandlers, ctx, projectDir)
@@ -11332,7 +11332,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeActiveModelSet('gone')
       primeActiveModelSetSlot('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
       process.env.PI_SUBAGENT_SESSION = '1'
       try {
@@ -11354,7 +11354,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeActiveModelSet('gone')
       primeActiveModelSetSlot('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
       process.env.PI_SUBAGENT_ID = 'model-set-child-test'
       try {
@@ -11379,7 +11379,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeActiveModelSet('constructor')
       primeActiveModelSetSlot('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
 
       fireSessionStart(eventHandlers, ctx, projectDir)
@@ -11425,7 +11425,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeInvalidModelSetsConfig(projectDir)
       writeActiveModelSet('fast')
       const { api, eventHandlers } = createMockExtensionApi()
-      ;(subagentsModule as any).default(api)
+      subagentsModule.default(api)
       const { ctx, notifications } = notifyingCtx()
 
       assert.throws(
@@ -11492,14 +11492,42 @@ describe('/subagent-model command (PMR-ACWT)', () => {
     return { ctx, notifications, selectCalls }
   }
 
-  function registerModelCommand() {
+  // AIDEV-NOTE (PMR-ACWT): typed view of the registered /subagent-model
+  // command. The mock api's registry is an untyped array (pre-existing), so
+  // the command shape the suite drives is named here ONCE instead of cast at
+  // every site. `ctx` is `unknown` because every fixture ctx in this suite is
+  // a partial ExtensionCommandContext (notify/select/cwd only).
+  interface ModelSetCommandCompletion {
+    value: string
+  }
+  interface ModelSetCommand {
+    name: string
+    description: string
+    handler: (args: string, ctx: unknown) => Promise<void>
+    getArgumentCompletions: (
+      prefix: string,
+    ) => Array<ModelSetCommandCompletion> | null
+  }
+
+  function registerModelCommand(): ModelSetCommand {
     const { api, registeredCommands } = createMockExtensionApi()
-    ;(subagentsModule as any).default(api)
-    const command = registeredCommands.find(
-      (entry: any) => entry.name === 'subagent-model',
-    )
+    subagentsModule.default(api)
+    const commands: Array<ModelSetCommand> = registeredCommands
+    const command = commands.find((entry) => entry.name === 'subagent-model')
     assert.ok(command, '/subagent-model command registered')
     return command
+  }
+
+  /** Positive-case completions (the null case is asserted separately). */
+  function completionValues(
+    command: ModelSetCommand,
+    prefix: string,
+  ): Array<string> {
+    const items = command.getArgumentCompletions(prefix)
+    if (items === null) {
+      throw new Error(`expected completions for prefix '${prefix}'`)
+    }
+    return items.map((item) => item.value)
   }
 
   function writeModelSetsConfig(
@@ -11835,21 +11863,9 @@ describe('/subagent-model command (PMR-ACWT)', () => {
       })
       const command = registerModelCommand()
 
-      const all = command.getArgumentCompletions('')
-      assert.deepEqual(
-        all.map((item: any) => item.value),
-        ['fast', 'cheap', 'off'],
-      )
-      const f = command.getArgumentCompletions('f')
-      assert.deepEqual(
-        f.map((item: any) => item.value),
-        ['fast'],
-      )
-      const o = command.getArgumentCompletions('of')
-      assert.deepEqual(
-        o.map((item: any) => item.value),
-        ['off'],
-      )
+      assert.deepEqual(completionValues(command, ''), ['fast', 'cheap', 'off'])
+      assert.deepEqual(completionValues(command, 'f'), ['fast'])
+      assert.deepEqual(completionValues(command, 'of'), ['off'])
 
       writeFileSync(
         join(projectDir, '.pi', 'pi-subagents', 'config.json'),
@@ -11873,12 +11889,27 @@ describe('/subagent-model command (PMR-ACWT)', () => {
 // unit honest-about-its-scope: it pins the composition, execute() feeds
 // it running.modelSetRemap (carried on the entry since 2.1).
 describe('subagent tool model-set text (PMR-ACWT)', () => {
-  it('description AND promptSnippet state the override and the user-only switch', () => {
-    const { api, registeredTools } = createMockExtensionApi()
-    ;(subagentsModule as any).default(api)
+  // AIDEV-NOTE (PMR-ACWT): narrow typed view of a registered tool — the mock
+  // registry (pre-existing) stores untyped entries, so the members this
+  // suite reads are named here once instead of flowing through implicit any.
+  interface ModelSetToolText {
+    name: string
+    description: string
+    promptSnippet: string
+    parameters: { properties: { model: { description: string } } }
+  }
 
-    const tool = registeredTools.find((tool) => tool.name === 'subagent')
+  function registeredSubagentTool(): ModelSetToolText {
+    const { api, registeredTools } = createMockExtensionApi()
+    subagentsModule.default(api)
+    const tools: Array<ModelSetToolText> = registeredTools
+    const tool = tools.find((entry) => entry.name === 'subagent')
     assert.ok(tool, 'expected subagent tool to be registered')
+    return tool
+  }
+
+  it('description AND promptSnippet state the override and the user-only switch', () => {
+    const tool = registeredSubagentTool()
 
     const sentence =
       'The user may activate a model set (/subagent-model): when a set entry covers the spawned agent, it OVERRIDES both the model parameter and the agent-configured model. Switching sets is user-only — do not retry a model parameter to work around it; ask the user to run /subagent-model.'
@@ -11893,11 +11924,7 @@ describe('subagent tool model-set text (PMR-ACWT)', () => {
   })
 
   it('model param description notes the model-set override', () => {
-    const { api, registeredTools } = createMockExtensionApi()
-    ;(subagentsModule as any).default(api)
-
-    const tool = registeredTools.find((tool) => tool.name === 'subagent')
-    assert.ok(tool, 'expected subagent tool to be registered')
+    const tool = registeredSubagentTool()
 
     const modelSchema = tool.parameters.properties.model
     assert.match(
@@ -11909,6 +11936,14 @@ describe('subagent tool model-set text (PMR-ACWT)', () => {
 
 describe('subagents_list active model-set line (PMR-ACWT)', () => {
   const ACTIVE_MODEL_SET_KEY = Symbol.for('pi-subagents/active-model-set')
+
+  // AIDEV-NOTE (PMR-ACWT): typed view of the list tool (same narrow-view
+  // pattern as the subagent-tool text suite above) — only execute()'s result
+  // text is read here.
+  interface SubagentsListTool {
+    name: string
+    execute: () => Promise<{ content: Array<{ text: string }> }>
+  }
 
   function clearActiveModelSetSlot() {
     delete (globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY]
@@ -11931,11 +11966,12 @@ describe('subagents_list active model-set line (PMR-ACWT)', () => {
 
   async function listText() {
     const { api, registeredTools } = createMockExtensionApi()
-    ;(subagentsModule as any).default(api)
-    const tool = registeredTools.find((tool) => tool.name === 'subagents_list')
+    subagentsModule.default(api)
+    const tools: Array<SubagentsListTool> = registeredTools
+    const tool = tools.find((entry) => entry.name === 'subagents_list')
     assert.ok(tool, 'expected subagents_list to be registered')
     const result = await tool.execute()
-    return result.content[0].text as string
+    return result.content[0].text
   }
 
   it('names the live active set and its override semantics when it resolves', async () => {
@@ -12035,7 +12071,12 @@ describe('spawn ack model-set remap sentence (PMR-ACWT)', () => {
 describe('model-set user channels (PMR-ACWT)', () => {
   const ACTIVE_MODEL_SET_KEY = Symbol.for('pi-subagents/active-model-set')
   const RETENTION_DAYS_KEY = Symbol.for('pi-subagents/retention-days')
-  const testApi = (subagentsModule as any).__test__ as {
+  // AIDEV-NOTE (PMR-ACWT): the model-set render channels are reached through
+  // the exported __test__ seam; the local view is TYPED (assignment, not a
+  // cast) so `runningSubagents` widens to Map<string, unknown> — the fixtures
+  // here are partial entries, and the seam's job is to drive the render path,
+  // not to re-validate the entry shape.
+  interface ModelSetTestApi {
     updateWidgetForTest: (ctx: unknown) => void
     setActiveModelSetSlot: (set: string | undefined) => void
     isWidgetRegisteredForTest: () => boolean
@@ -12044,6 +12085,7 @@ describe('model-set user channels (PMR-ACWT)', () => {
     setHideWhenIdleForTest: (value: boolean | undefined) => void
     runningSubagents: Map<string, unknown>
   }
+  const testApi: ModelSetTestApi = subagentsModule.__test__
 
   function clearLeakedSlots() {
     delete (globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY]

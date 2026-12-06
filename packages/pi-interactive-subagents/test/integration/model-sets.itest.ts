@@ -139,10 +139,36 @@ function writeModelSetsConfig(
   )
 }
 
-function makeCtx(env: ModelSetEnv) {
+// AIDEV-NOTE (PMR-ACWT): mock launch ctx. launchSubagent's parameter is the
+// full ExtensionContext, which is far wider than what this launch path reads
+// (verified: the body reaches only ctx.cwd and ctx.sessionManager, and the
+// UI no-ops fire through latestCtx), so the stub declares exactly the
+// members it provides and is asserted ONCE here to the live parameter type
+// instead of an untyped cast at every call site. Parameters<…>[1] keeps the
+// shape pinned to launchSubagent's real signature.
+type LaunchSubagentContext = Parameters<
+  typeof subagentsModule.launchSubagent
+>[1]
+
+interface MockLaunchContext {
+  cwd: string
+  hasUI: boolean
+  ui: {
+    notify(): void
+    setWidget(): void
+    setStatus(): void
+  }
+  sessionManager: {
+    getSessionFile(): string
+    getSessionId(): string
+    getSessionDir(): string
+  }
+}
+
+function makeCtx(env: ModelSetEnv): LaunchSubagentContext {
   // Role-prefix mock-ctx pattern (test/test.ts PMR-C0WG block): session
   // paths point at a real temp dir; hasUI false keeps widget calls inert.
-  return {
+  const ctx: MockLaunchContext = {
     cwd: env.projectDir,
     hasUI: false,
     ui: {
@@ -156,6 +182,7 @@ function makeCtx(env: ModelSetEnv) {
       getSessionDir: () => env.sessionDir,
     },
   }
+  return ctx as unknown as LaunchSubagentContext
 }
 
 /** Read the shim-recorded agent record for a launched child. */
@@ -198,7 +225,7 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           agent: 'setworker',
           model: 'explicit/model-z',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
@@ -232,7 +259,7 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           task: 'prove frontmatter is beaten',
           agent: 'setworker',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
@@ -266,7 +293,7 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           agent: 'setclaude',
           model: 'explicit/model-z',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         assert.equal(running.cli, 'claude')
@@ -299,13 +326,15 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           agent: 'setworker',
           model: 'explicit/model-z',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
         // Pre-feature resolution: explicit param wins, agent thinking rides.
         assert.deepEqual(modelFlags(argv), ['explicit/model-z:low'])
         assert.equal(running.modelSetRemap, undefined)
+        // Shape pin (PMR-ACWT): the key is ABSENT, not null/undefined-valued.
+        assert.ok(!('modelSetRemap' in running), 'modelSetRemap key absent')
       } finally {
         subagentsModule.__test__.runningSubagents.delete(running.id)
       }
@@ -325,12 +354,14 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           agent: 'setworker',
           model: 'explicit/model-z',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
         assert.deepEqual(modelFlags(argv), ['explicit/model-z:low'])
         assert.equal(running.modelSetRemap, undefined)
+        // Shape pin (PMR-ACWT): the key is ABSENT, not null/undefined-valued.
+        assert.ok(!('modelSetRemap' in running), 'modelSetRemap key absent')
       } finally {
         subagentsModule.__test__.runningSubagents.delete(running.id)
       }
@@ -349,12 +380,14 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           task: 'uncovered agents are untouched',
           agent: 'setworker',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
         assert.deepEqual(modelFlags(argv), ['fm/model-x:low'])
         assert.equal(running.modelSetRemap, undefined)
+        // Shape pin (PMR-ACWT): the key is ABSENT, not null/undefined-valued.
+        assert.ok(!('modelSetRemap' in running), 'modelSetRemap key absent')
       } finally {
         subagentsModule.__test__.runningSubagents.delete(running.id)
       }
@@ -372,12 +405,14 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           task: 'no agent means nothing to remap',
           model: 'explicit/model-z',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
         assert.deepEqual(modelFlags(argv), ['explicit/model-z'])
         assert.equal(running.modelSetRemap, undefined)
+        // Shape pin (PMR-ACWT): the key is ABSENT, not null/undefined-valued.
+        assert.ok(!('modelSetRemap' in running), 'modelSetRemap key absent')
       } finally {
         subagentsModule.__test__.runningSubagents.delete(running.id)
       }
@@ -396,12 +431,14 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
           task: 'insane entries never reach argv',
           agent: 'setworker',
         },
-        makeCtx(env) as any,
+        makeCtx(env),
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
         assert.deepEqual(modelFlags(argv), ['fm/model-x:low'])
         assert.equal(running.modelSetRemap, undefined)
+        // Shape pin (PMR-ACWT): the key is ABSENT, not null/undefined-valued.
+        assert.ok(!('modelSetRemap' in running), 'modelSetRemap key absent')
       } finally {
         subagentsModule.__test__.runningSubagents.delete(running.id)
       }
