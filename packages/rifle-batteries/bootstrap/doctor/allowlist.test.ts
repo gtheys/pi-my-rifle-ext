@@ -98,21 +98,8 @@ test('files allowlist gate: every reachable rifle-batteries module is in the fil
     'rifle-batteries package.json yields zero entrypoints (pi.extensions/exports empty or unrecognized) — checkImportReachability would walk nothing and pass without enforcing the files allowlist',
   )
   const findings = checkImportReachability(pkgRoot, pkg.files ?? [], pkg)
-  // PMR-FTAR tolerance, same seam as manifest.test.ts — exports targets
-  // declared ahead of their absorb (desktop-notify/notify.ts lands in 5.2)
-  // surface as "(from (entry)) does not exist" findings. Tolerate exactly
-  // those: the target is not yet in `files` (the manifest gate asserts its
-  // existence the moment the absorb lists it) and the finding names the entry
-  // itself, not a broken relative import from a real module — those still fail.
-  const pendingAbsorbs = findings.filter((f) => {
-    if (!f.includes('(from (entry))') || !f.includes('does not exist')) {
-      return false
-    }
-    const listed = (pkg.files ?? []).some((entry) => f.includes(`"${entry}"`))
-    return !listed
-  })
   assert.deepEqual(
-    findings.filter((f) => !pendingAbsorbs.includes(f)),
+    findings,
     [],
     `reachable module(s) missing from the files allowlist — add them to packages/rifle-batteries/package.json "files": ${findings.join('; ')}`,
   )

@@ -7,10 +7,6 @@
 // holds exactly 14 entries with the 7 absorbed extensions in the pinned
 // absorb order and zero references to the seven old package paths, and
 // packages/ holds exactly the 8 consolidated workspace dirs.
-// AIDEV-NOTE: PMR-FTAR — the exports check only asserts existence once the
-// target has joined the `files` allowlist; ./notify → ./desktop-notify/notify.ts
-// is declared now but its module lands in 5.2, and the absorb adds the file to
-// `files`, which activates this assertion automatically (no test edit needed).
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -101,11 +97,6 @@ test('exports subpaths resolve to files', () => {
       `${key} target must be a package-relative path`,
     )
     const relTarget = sub.default.slice(2)
-    if (!pkg.files.includes(relTarget)) {
-      // Target declared but its module not absorbed yet — existence is gated
-      // on `files` membership (see the PMR-FTAR note above), so skip for now.
-      continue
-    }
     assert.ok(
       existsSync(path.join(pkgRoot, relTarget)),
       `${key} target does not exist`,
