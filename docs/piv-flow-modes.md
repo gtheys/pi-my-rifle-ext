@@ -65,7 +65,7 @@ Built-ins: `BUILTIN_MODES` (`mode-registry.ts:280-338`) + `DEFAULT_MODE` (`mode-
 | `features.plan.specPath` | `'jira-spec'` | `'feature-plan'` | plan prompt artifact-layout section (`specPathSection`, `plan/prompt.ts:270`) |
 | `features.implement.branchRule` | `true` | `false` | implement prompt branch/commit-subject prose (`branchRules`, `implement/prompt.ts:69`) |
 | `features.validate.evidenceComment` | `true` | `false` | Jira evidence-comment step + completion rule vs personal prohibition (`validate/prompt.ts:410,438`) |
-| `features.validate.ocrScout` | `true` | `false` | OCR scout + second-opinion delegate in flow reviews (`skipOcrScout`, `review/review.ts:128`) |
+| `features.validate.ocrScout` | `true` | `false` | OCR scout + second-opinion delegate in flow reviews (`skipOcrScout` / `ocrDelegate`, `review/review.ts:131,161`; off hides the delegate preset and refuses its dispatch — PMR-D5R5) |
 | `features.validate.landingRoute` | `true` | `false` | landing-step prose inside the validate gates (`buildReviewGateSection` `validate/prompt.ts:156`, deviation targets `:267`) |
 | `features.validate.humanGate` | `'cluster'` | `'human'` | which validate test ladder composes (`buildValidatePrompt`, `validate/prompt.ts:601`) |
 | `features.validate.deviationGate` | `'jira-spec'` | `'feature-plan'` | spec source in the deviation gate (`validate/prompt.ts:252,288`) |

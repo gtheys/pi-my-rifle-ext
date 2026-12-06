@@ -59,7 +59,7 @@ import {
   adhocBeginWorker,
   adhocFinish,
 } from '../adhoc/tracker.ts'
-import { resolveMode } from '../config.ts'
+import { resolveMode, resolveModeWithRegistry } from '../config.ts'
 import { getActiveFlowRef, getFlowWorktree } from '../flow/worktree-context.ts'
 import { readRunPhaseFeatures } from '../run-state.ts'
 import {
@@ -121,10 +121,13 @@ let endReviewInProgress = false
 // or validate slice) keeps today's MODE-keyed behavior — that mode literal
 // is the ONLY one this migration keeps, because a review has no injected
 // feature record: when the journal cannot answer, the only honest fallback
-// is the pre-E3HC gate. A standalone /review (no active flow) never skips,
-// and the ocrDelegate picker preset + its pin/dispatch plumbing
-// (ReviewTarget ocrDelegate, buildReviewGatePin) stay flag-free — user
-// choice, not run state.
+// is the pre-E3HC gate. A standalone /review (no active flow) never skips.
+// PMR-D5R5 (owner-accepted deviation-2 close, E3HC note NYFBTGSCY661CXFC)
+// re-keyed the ocrDelegate picker preset + dispatch onto this SAME flag
+// (ocrDelegateEnabled below — the contract row's second consumer, flag-free
+// only between E3HC 3.1 and D5R5); the prompt/pin composition for an
+// ocrDelegate target stays flag-free because dispatch refusal keeps it
+// unreachable.
 export function skipOcrScout(
   activeFlowRef: string | null,
   mode: 'work' | 'personal',
@@ -137,6 +140,32 @@ export function skipOcrScout(
     return !ocrScout
   }
   return mode === 'personal'
+}
+
+// AIDEV-NOTE: PMR-D5R5 — pure gate for the ocrDelegate preset/dispatch, the
+// SECOND ocrScout consumer the E3HC contract row names beside skipOcrScout
+// (one flag drives both mechanisms; E3HC 3.1 left this one flag-free,
+// accepted as deviation 2 and closed here). Semantics are contract-literal
+// (owner decision on PMR-D5R5): the delegate is available iff the effective
+// ocrScout value is true — explicit and built-in values alike. In-flow the
+// journaled validate slice decides (ocrDelegateEnabledFor); standalone the
+// LIVE registry value feeds the same flag input, so unlike skipOcrScout
+// there is no constant standalone answer inside this function and no
+// activeFlowRef param. Null/absent falls back to the mode literal — the
+// same ONE surviving literal as skipOcrScout (no journal, corrupt record or
+// validate slice). OWNER-ACCEPTED DEFAULT-UX CHANGE: personal's built-in
+// false now hides the picker preset and refuses dispatch — the ticket's
+// byte-identical constraint holds for the WORK default (true, today's
+// bytes) only; personal users set modes.personal.features.validate.
+// ocrScout=true to get the delegate back.
+export function ocrDelegateEnabled(
+  mode: 'work' | 'personal',
+  ocrScout?: boolean | null,
+): boolean {
+  if (typeof ocrScout === 'boolean') {
+    return ocrScout
+  }
+  return mode === 'work'
 }
 
 // AIDEV-NOTE: PMR-P1ZA — single precondition for every review spawn path
@@ -1369,6 +1398,22 @@ const REVIEW_PRESETS = [
   },
 ] as const
 
+// AIDEV-NOTE: PMR-D5R5 — pure picker-offer gate. With the delegate enabled
+// the offered list is REVIEW_PRESETS verbatim (byte-identical picker);
+// disabled hides ONLY the ocrDelegate entry, order otherwise stable.
+export function offerableReviewPresets(
+  delegateEnabled: boolean,
+): (typeof REVIEW_PRESETS)[number][] {
+  const offered: (typeof REVIEW_PRESETS)[number][] = []
+  for (const preset of REVIEW_PRESETS) {
+    if (preset.value === 'ocrDelegate' && !delegateEnabled) {
+      continue
+    }
+    offered.push(preset)
+  }
+  return offered
+}
+
 /**
  * Sem (semantic code tools) review guidance for a target, or null when sem
  * tools are unavailable. Module scope so buildFullReviewPrompt can use it.
@@ -1456,6 +1501,31 @@ export default function reviewExtension(
   }
 
   /**
+   * AIDEV-NOTE: PMR-D5R5 — the delegate gate's value source, mirroring the
+   * skipScout block in spawnReviewJobs: in-flow the JOURNALED validate
+   * slice (readRunPhaseFeatures; a null flag falls into the mode fallback
+   * inside ocrDelegateEnabled), standalone the LIVE registry
+   * (resolveModeWithRegistry — explicit config values and built-ins decide
+   * alike). One resolution serves both branches.
+   */
+  async function ocrDelegateEnabledFor(
+    pi: ExtensionAPI,
+    cwd: string,
+  ): Promise<boolean> {
+    const activeFlowRef = getActiveFlowRef()
+    const resolved = await resolveModeWithRegistry(pi, cwd)
+    if (activeFlowRef === null) {
+      return ocrDelegateEnabled(
+        resolved.mode,
+        resolved.registry.modes[resolved.mode].features.validate.ocrScout,
+      )
+    }
+    const runFeatures = await readRunPhaseFeatures(activeFlowRef)
+    const journaledOcrScout = runFeatures?.validate?.ocrScout ?? null
+    return ocrDelegateEnabled(resolved.mode, journaledOcrScout)
+  }
+
+  /**
    * Show the review preset selector
    */
   async function showReviewSelector(
@@ -1463,11 +1533,17 @@ export default function reviewExtension(
   ): Promise<ReviewTarget | null> {
     // Determine smart default (but keep the list order stable)
     const smartDefault = await getSmartDefault()
-    const items: SelectItem[] = REVIEW_PRESETS.map((preset) => ({
-      value: preset.value,
-      label: preset.label,
-      description: preset.description,
-    }))
+    // AIDEV-NOTE: PMR-D5R5 — the ocrDelegate preset is offered only while
+    // the ocrScout flag enables it (journaled slice in-flow, live registry
+    // standalone); enabled keeps the offered list byte-identical.
+    const delegateEnabled = await ocrDelegateEnabledFor(pi, ctx.cwd)
+    const items: SelectItem[] = offerableReviewPresets(delegateEnabled).map(
+      (preset) => ({
+        value: preset.value,
+        label: preset.label,
+        description: preset.description,
+      }),
+    )
     const smartDefaultIndex = items.findIndex(
       (item) => item.value === smartDefault,
     )
@@ -2268,6 +2344,20 @@ ${result.summary}`
     target: ReviewTarget,
     useFreshSession: boolean,
   ): Promise<void> {
+    // AIDEV-NOTE: PMR-D5R5 — dispatch refusal, defense-in-depth behind the
+    // hidden picker preset (the review tool cannot build an ocrDelegate
+    // target): a stale picker result still cannot dispatch while the
+    // ocrScout flag disables the delegate.
+    if (
+      target.type === 'ocrDelegate' &&
+      !(await ocrDelegateEnabledFor(pi, ctx.cwd))
+    ) {
+      ctx.ui.notify(
+        'ocr delegate review is disabled by the ocrScout feature flag (modes.<mode>.features.validate.ocrScout=false).',
+        'warning',
+      )
+      return
+    }
     // AIDEV-NOTE: PMR-1CCT — same empty-range guard as the review tool: an
     // interactive branch review against HEAD's own merge base diffs nothing.
     if (

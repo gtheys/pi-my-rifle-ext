@@ -20,7 +20,8 @@
 // journaled validate slice in-flow (the loop's per-phase override),
 // built-in defaults for direct builder calls, live registry for standalone
 // /validate (commandPhaseInput). ocrScout composes nothing in this file —
-// it is a runtime flag (review/review.ts skipOcrScout). The yolo variant
+// it is a runtime flag (review/review.ts skipOcrScout / ocrDelegate —
+// PMR-D5R5 keyed the delegate onto the same flag). The yolo variant
 // stays yolo-bit-driven (never-flag list) and keeps the personal-default
 // shape; its 6a step reads the same basePin row, and PMR-CQ35 2.1 composes
 // the flowEval eval step into it identically for both A/B arms (journaled

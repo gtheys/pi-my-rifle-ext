@@ -18,8 +18,9 @@ as planning now, but the modules stay independent domains.
 
 Modes: `/review pr 123`, `/review pr <url>`, `/review uncommitted`,
 `/review branch main`, `/review commit <sha>`, `/review folder src docs` (snapshot, not
-diff), `/review custom "<instructions>"`. No args → interactive selector (which also
-offers the ocr-delegate preset, below).
+diff), `/review custom "<instructions>"`. No args → interactive selector (which offers
+the ocr-delegate preset below while the `ocrScout` feature flag enables it —
+PMR-D5R5).
 
 - When a supported multiplexer is available, `/review` spawns a **`reviewer`
   subagent** via `pi-interactive-subagents`' programmatic API (`launchSubagent`)
@@ -45,7 +46,9 @@ offers the ocr-delegate preset, below).
 - **ocr delegate preset:** "Review with ocr delegate rules" reuses the branch
   selector, then the reviewer subagent itself runs `ocr delegate preview` +
   `ocr delegate rule` (LLM-free spec + resolved rules) and applies the rules to
-  the diff — host-agent delegation, no ocr LLM configuration required.
+  the diff — host-agent delegation, no ocr LLM configuration required. The preset
+  is offered (and its dispatch accepted) only while the journaled-or-live
+  `ocrScout` flag is true; off hides it from the picker and refuses dispatch.
 - Injects semantic-tool guidance into the review prompt via
   `buildSemReviewGuidance()`/`getSemToolAvailability()` from `sem-guidance.mjs`: if
   `pi-sem` tools are available, the agent is told to prefer `sem_diff`/`sem_impact`
