@@ -264,6 +264,13 @@ function getModuleAbortSignal(): AbortSignal {
   return controller.signal
 }
 
+// AIDEV-NOTE (PMR-ACWT): the model-set rule, appended verbatim to BOTH
+// the subagent tool description and promptSnippet (identical strings).
+// Static on purpose — the promptSnippet AIDEV-NOTE at the registration
+// explains why the ACTIVE set's name never appears on this channel.
+const SUBAGENT_MODEL_SET_SENTENCE =
+  'The user may activate a model set (/subagent-model): when a set entry covers the spawned agent, it OVERRIDES both the model parameter and the agent-configured model. Switching sets is user-only — do not retry a model parameter to work around it; ask the user to run /subagent-model.'
+
 const SubagentParams = Type.Object({
   name: Type.String({ description: 'Display name for the subagent' }),
   task: Type.String({ description: 'Task/prompt for the sub-agent' }),
@@ -279,7 +286,10 @@ const SubagentParams = Type.Object({
     }),
   ),
   model: Type.Optional(
-    Type.String({ description: 'Model override (overrides agent default)' }),
+    Type.String({
+      description:
+        'Model override (overrides agent default). Ignored when an active model-set entry covers the agent.',
+    }),
   ),
   skills: Type.Optional(
     Type.String({
@@ -2315,6 +2325,10 @@ export const __test__ = {
   // the raw Symbol.for key, the PMR-KT90 retention-days pattern).
   resolveActiveSpawnRemap,
   getActiveModelSet,
+  // AIDEV-NOTE (PMR-ACWT): ack-composition seam — the unit pins the
+  // concatenation on the remap; the tool execute feeds it
+  // running.modelSetRemap.
+  formatSpawnAck,
   setActiveModelSetSlot,
   refreshActiveModelSetSlot,
   managerApprovalDenial,
@@ -3101,6 +3115,27 @@ async function launchSubagent(
   return running
 }
 
+// AIDEV-NOTE (PMR-ACWT): the ONE place the launched-ack text is composed
+// (grep 'launched and is now running'). The remap sentence rides only
+// when launchSubagent recorded an applied model-set remap on the entry
+// (running.modelSetRemap, carried since 2.1) — it names the set/agent/
+// model so the caller knows its model param was overridden and does not
+// retry with another one. if/else only (repo rule: no ternaries).
+function formatSpawnAck(
+  name: string,
+  modelSetRemap: ModelSetRemap | null | undefined,
+): string {
+  let text =
+    `Sub-agent "${name}" launched and is now running in the background. ` +
+    'Do NOT generate or assume any results — you have no idea what the sub-agent will do or produce. ' +
+    'The results will be delivered to you automatically as a steer message when the sub-agent finishes. ' +
+    "Until then, move on to other work or tell the user you're waiting."
+  if (modelSetRemap) {
+    text += ` Model set '${modelSetRemap.set}' remapped agent '${modelSetRemap.agent}' to ${modelSetRemap.model} (overriding the model parameter).`
+  }
+  return text
+}
+
 /**
  * Watch a launched subagent until it exits. Polls for completion, extracts
  * the summary from the session file, cleans up the surface,
@@ -3758,7 +3793,14 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work — the harness handles delivery for you. " +
         'DO NOT fabricate, assume, or summarize results after calling this tool. ' +
         'After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready. ' +
-        'Set worktree: true to run the sub-agent in a fresh isolated git worktree (its cwd); the worktree outlives the child and is removed manually.',
+        'Set worktree: true to run the sub-agent in a fresh isolated git worktree (its cwd); the worktree outlives the child and is removed manually. ' +
+        SUBAGENT_MODEL_SET_SENTENCE,
+      // AIDEV-NOTE (PMR-ACWT): the model-set sentence on promptSnippet is
+      // deliberately STATIC: commands never reach the model, so the tool
+      // text can only teach the rule (sets override, switching is
+      // user-only) — it must NOT name the active set, which changes
+      // mid-session. The dynamic channel is the subagents_list
+      // active-set line, live-read per call.
       promptSnippet:
         'Spawn a sub-agent in a dedicated terminal multiplexer pane. ' +
         'This is a fire-and-forget async tool: the call returns immediately with only an acknowledgement. ' +
@@ -3766,7 +3808,8 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         "DO NOT write polling loops, sleep/wait commands, tail/watch scripts, or repeatedly read session/log files to detect completion. DO NOT call subagents_list or any other tool to 'check' status. All of that is wasted work — the harness handles delivery for you. " +
         'DO NOT fabricate, assume, or summarize results after calling this tool. ' +
         'After spawning, either end your turn immediately, or work on other independent tasks (including spawning more subagents in parallel). The harness will wake you with the result when it is ready. ' +
-        'Set worktree: true to run the sub-agent in a fresh isolated git worktree (its cwd); the worktree outlives the child and is removed manually.',
+        'Set worktree: true to run the sub-agent in a fresh isolated git worktree (its cwd); the worktree outlives the child and is removed manually. ' +
+        SUBAGENT_MODEL_SET_SENTENCE,
       parameters: SubagentParams,
 
       async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -3834,11 +3877,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           content: [
             {
               type: 'text',
-              text:
-                `Sub-agent "${params.name}" launched and is now running in the background. ` +
-                `Do NOT generate or assume any results — you have no idea what the sub-agent will do or produce. ` +
-                `The results will be delivered to you automatically as a steer message when the sub-agent finishes. ` +
-                `Until then, move on to other work or tell the user you're waiting.`,
+              // AIDEV-NOTE (PMR-ACWT): ack composed by the module-level
+              // builder — appends the remap sentence when the entry
+              // carries one (running.modelSetRemap, set at spawn).
+              text: formatSpawnAck(params.name, running.modelSetRemap),
             },
           ],
           details: {
@@ -4030,6 +4072,30 @@ export default function subagentsExtension(pi: ExtensionAPI) {
         })
 
         const usageSuffixes: Record<string, string> = {}
+        // AIDEV-NOTE (PMR-ACWT): the DYNAMIC model-set channel — the
+        // static tool text teaches the rule; this line names the set
+        // active right now. Live read per call (execute() takes no ctx,
+        // so process.cwd() resolves the effective config): a
+        // /subagent-model switch shows up on the NEXT list. Off or
+        // stale (active.json missing, or the set no longer defined in
+        // the effective config) → no line; any read failure degrades to
+        // no line, never an error. Object.hasOwn, not a bare index —
+        // same prototype guard as refreshActiveModelSetSlot.
+        try {
+          const active = readActiveModelSet()
+          if (active !== null) {
+            const { config } = loadSubagentsConfig(process.cwd())
+            const modelSets = config.modelSets
+            if (
+              modelSets !== undefined &&
+              Object.hasOwn(modelSets, active.set)
+            ) {
+              lines.push(
+                `Active model set: ${active.set} — set entries override agent models and the model param (user-controlled via /subagent-model; do not try to switch it yourself)`,
+              )
+            }
+          }
+        } catch {}
         if (assignments.length > 0) {
           lines.push('', 'Assignments (durable — survive parent restart):')
           // PMR-874G: transitive token/cost rollup over the ownership graph

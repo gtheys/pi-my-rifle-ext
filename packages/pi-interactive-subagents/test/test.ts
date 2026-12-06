@@ -11860,3 +11860,163 @@ describe('/subagent-model command (PMR-ACWT)', () => {
     })
   })
 })
+
+// ── PMR-ACWT phase 4.1: model channels ──
+// AIDEV-NOTE (PMR-ACWT): the model-facing channels for model sets. Tool
+// description/promptSnippet text is STATIC (commands never reach the
+// model, so it can only teach the rule: sets override, switching is
+// user-only). The DYNAMIC channel is the subagents_list active-set line,
+// live-read per call so a mid-session /subagent-model switch shows up on
+// the next list. The spawn ack pins its remap sentence on the entry's
+// modelSetRemap via the module-level formatSpawnAck builder — the ONE
+// place that text is composed (grep 'Model set' in index.ts), so the
+// unit honest-about-its-scope: it pins the composition, execute() feeds
+// it running.modelSetRemap (carried on the entry since 2.1).
+describe('subagent tool model-set text (PMR-ACWT)', () => {
+  it('description AND promptSnippet state the override and the user-only switch', () => {
+    const { api, registeredTools } = createMockExtensionApi()
+    ;(subagentsModule as any).default(api)
+
+    const tool = registeredTools.find((tool) => tool.name === 'subagent')
+    assert.ok(tool, 'expected subagent tool to be registered')
+
+    const sentence =
+      'The user may activate a model set (/subagent-model): when a set entry covers the spawned agent, it OVERRIDES both the model parameter and the agent-configured model. Switching sets is user-only — do not retry a model parameter to work around it; ask the user to run /subagent-model.'
+    assert.ok(
+      tool.description.includes(sentence),
+      'description must contain the model-set sentence verbatim',
+    )
+    assert.ok(
+      tool.promptSnippet.includes(sentence),
+      'promptSnippet must contain the model-set sentence verbatim',
+    )
+  })
+
+  it('model param description notes the model-set override', () => {
+    const { api, registeredTools } = createMockExtensionApi()
+    ;(subagentsModule as any).default(api)
+
+    const tool = registeredTools.find((tool) => tool.name === 'subagent')
+    assert.ok(tool, 'expected subagent tool to be registered')
+
+    const modelSchema = tool.parameters.properties.model
+    assert.match(
+      modelSchema.description,
+      /Ignored when an active model-set entry covers the agent\./,
+    )
+  })
+})
+
+describe('subagents_list active model-set line (PMR-ACWT)', () => {
+  const ACTIVE_MODEL_SET_KEY = Symbol.for('pi-subagents/active-model-set')
+
+  function clearActiveModelSetSlot() {
+    delete (globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY]
+  }
+
+  function writeModelSetsConfig(
+    projectDir: string,
+    modelSets: Record<string, Record<string, string>>,
+  ) {
+    const configDir = join(projectDir, '.pi', 'pi-subagents')
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, 'config.json'),
+      JSON.stringify({
+        status: { enabled: true, hideWhenIdle: true },
+        modelSets,
+      }),
+    )
+  }
+
+  async function listText() {
+    const { api, registeredTools } = createMockExtensionApi()
+    ;(subagentsModule as any).default(api)
+    const tool = registeredTools.find((tool) => tool.name === 'subagents_list')
+    assert.ok(tool, 'expected subagents_list to be registered')
+    const result = await tool.execute()
+    return result.content[0].text as string
+  }
+
+  it('names the live active set and its override semantics when it resolves', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+
+      const text = await listText()
+      assert.ok(
+        text.includes(
+          'Active model set: fast — set entries override agent models and the model param (user-controlled via /subagent-model; do not try to switch it yourself)',
+        ),
+        `expected the active-set line, got:\n${text}`,
+      )
+    })
+  })
+
+  it('follows the live file, not the display slot', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'eco/haiku' },
+        premium: { worker: 'smart/opus' },
+      })
+      // Slot claims premium; active.json is absent → no line (the slot is
+      // display cache, the list line is a live read).
+      ;(globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY] = 'premium'
+
+      const text = await listText()
+      assert.ok(!text.includes('Active model set:'))
+      clearActiveModelSetSlot()
+    })
+  })
+
+  it('no line when no set is active', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+
+      const text = await listText()
+      assert.ok(!text.includes('Active model set:'))
+    })
+  })
+
+  it('no line for a stale set (active.json names a set the config lacks)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearActiveModelSetSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('gone')
+
+      const text = await listText()
+      assert.ok(!text.includes('Active model set:'))
+    })
+  })
+})
+
+describe('spawn ack model-set remap sentence (PMR-ACWT)', () => {
+  const formatSpawnAck = subagentsModule.__test__.formatSpawnAck
+
+  it('appends the remap sentence naming set, agent, and model', () => {
+    const text = formatSpawnAck('impl-1', {
+      set: 'fast',
+      agent: 'worker',
+      model: 'eco/haiku',
+    })
+
+    assert.ok(text.includes('launched and is now running in the background'))
+    assert.ok(
+      text.includes(
+        "Model set 'fast' remapped agent 'worker' to eco/haiku (overriding the model parameter).",
+      ),
+      `expected the remap sentence, got:\n${text}`,
+    )
+  })
+
+  it('unchanged ack without a remap (undefined and null)', () => {
+    const plain = formatSpawnAck('impl-1', undefined)
+
+    assert.ok(plain.includes('launched and is now running in the background'))
+    assert.ok(!plain.includes('Model set'))
+    assert.equal(plain, formatSpawnAck('impl-1', null))
+  })
+})
