@@ -1,9 +1,10 @@
-// AIDEV-NOTE: PMR-ZV9Y 5.1 — extracted dispatch surface for pi-desktop-notify.
-// The channel blocks (notify-send / herdr / ntfy, best-effort per channel) moved
+// AIDEV-NOTE: PMR-ZV9Y 5.1 — extracted dispatch surface for the desktop-notify
+// module (rifle-batteries is the carrying package since PMR-8YDK 5.2). The
+// channel blocks (notify-send / herdr / ntfy, best-effort per channel) moved
 // here VERBATIM from index.ts's local `dispatch()` so non-extension callers can
 // reuse the user's channel configuration without loading the extension. This
 // subpath is consumed by pi-flow's flow-state notifications (PMR-ZV9Y 5.2),
-// which dynamically imports '@gtheys/pi-desktop-notify/notify', loads the
+// which dynamically imports '@gtheys/rifle-batteries/notify', loads the
 // config with the re-exported `loadConfig`, then calls `dispatchNotification`.
 //
 // Node-only bar (relaxed criterion (i), decided in PMR-ZV9Y 5.1): notify.ts must
