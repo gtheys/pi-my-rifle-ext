@@ -415,9 +415,25 @@ export function createTelemetryHandlers(
  * dynamically, inside a try/catch). Caveat: a consumer that runs `tsc` over
  * pi-flow's SOURCES needs the optional package present to resolve the type —
  * pi's loader does not typecheck, so an installed-without-batteries setup
- * still runs, it just degrades the channel on the first paging event. */
-export type DesktopNotifyModule =
-  typeof import('@gtheys/rifle-batteries/notify')
+ * still runs, it just degrades the channel on the first paging event.
+ *
+ * AIDEV-NOTE: PMR-DNF3 1.1 — narrowed from the whole-module `typeof import`
+ * to the surface the sink actually consumes, plus PARTIAL identity members.
+ * The full-module alias silently bound every test fake to each new notify.ts
+ * export (1.1's re-exports broke `tsc` on the fakes); Pick decouples them.
+ * The identity members stay optional so a version-skewed OLD published
+ * module (no identity, ISC-10) still satisfies the type and the sink's
+ * `typeof … === 'function'` feature-check degrades to no identity line. */
+export type DesktopNotifyModule = Pick<
+  typeof import('@gtheys/rifle-batteries/notify'),
+  'loadConfig' | 'dispatchNotification'
+> &
+  Partial<
+    Pick<
+      typeof import('@gtheys/rifle-batteries/notify'),
+      'buildIdentityLine' | 'gatherIdentity'
+    >
+  >
 
 /** The production dynamic-import seam. Rejects when the package is absent or
  * broken; `createNotifySink` turns that into one warn line + channel off. */

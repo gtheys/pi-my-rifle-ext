@@ -7,7 +7,9 @@
 // config with the re-exported `loadConfig`, then calls `dispatchNotification`.
 //
 // Node-only bar (relaxed criterion (i), decided in PMR-ZV9Y 5.1): notify.ts must
-// not DIRECTLY import the pi runtime — only node builtins + ./config.ts. The
+// not DIRECTLY import the pi runtime — only node builtins + ./config.ts +
+// ./identity.ts (PMR-DNF3 1.1; identity.ts is node-builtins-only, so the
+// pi-runtime-free surface is unchanged). The
 // re-exported `loadConfig` lives in config.ts, which value-imports
 // @earendil-works/pi-coding-agent (getAgentDir / CONFIG_DIR_NAME), so the
 // subpath pulls that package transitively. That is accepted: the only consumer
@@ -34,6 +36,17 @@ import {
 // config resolution stays single-sourced in config.ts.
 export type { DesktopNotifyConfig, NtfyConfig } from './config.ts'
 export { loadConfig } from './config.ts'
+
+// AIDEV-NOTE: PMR-DNF3 1.1 (D4) — identity surface re-exported so pi-flow
+// reaches buildIdentityLine/gatherIdentity through the existing './notify'
+// dynamic import: one format owned by identity.ts, no duplication, no new
+// static edge.
+export {
+  buildIdentityLine,
+  currentBranch,
+  gatherIdentity,
+  type NotifyIdentityParts,
+} from './identity.ts'
 
 const execFileAsync = promisify(execFile)
 

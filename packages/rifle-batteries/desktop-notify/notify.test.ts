@@ -261,6 +261,13 @@ describe('notify.ts exported surface (what PMR-ZV9Y 5.2 consumes)', () => {
     expect(dispatchNotification.length).toBe(3)
   })
 
+  // PMR-DNF3 1.1 (D4): the identity surface must be reachable via './notify'.
+  it('re-exports the identity surface for the pi-flow subpath', () => {
+    expect(typeof notify.buildIdentityLine).toBe('function')
+    expect(typeof notify.currentBranch).toBe('function')
+    expect(typeof notify.gatherIdentity).toBe('function')
+  })
+
   // AIDEV-NOTE: the bar here is the relaxed PMR-ZV9Y 5.1 criterion (i):
   // notify.ts must not DIRECTLY import the pi runtime. loadConfig lives in
   // config.ts, which value-imports @earendil-works/pi-coding-agent for
@@ -286,8 +293,12 @@ describe('notify.ts exported surface (what PMR-ZV9Y 5.2 consumes)', () => {
       }
     }
     for (const specifier of specifiers) {
+      // PMR-DNF3 1.1: './identity.ts' joins the allowlist — identity.ts itself
+      // imports node builtins only, so the guard's no-pi-import intent holds.
       const allowed =
-        specifier.startsWith('node:') || specifier === './config.ts'
+        specifier.startsWith('node:') ||
+        specifier === './config.ts' ||
+        specifier === './identity.ts'
       expect({ specifier, allowed }).toEqual({ specifier, allowed: true })
     }
   })
