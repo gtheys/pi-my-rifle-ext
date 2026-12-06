@@ -69,6 +69,7 @@ import { applyFlowEnv, emitFlowSpawn, isValidFlowValue } from './flow-env.ts'
 import { herdrAgentFocus, herdrAgentGet, herdrPreflight } from './herdr.ts'
 import { coalesceOwnerMessages, removeOwnerMessage } from './inbox.ts'
 import {
+  invalidModelSetEntries,
   type ModelSetRemap,
   readActiveModelSet,
   resolveModelSetRemap,
@@ -2305,6 +2306,7 @@ export const __test__ = {
   resolveActiveSpawnRemap,
   getActiveModelSet,
   setActiveModelSetSlot,
+  refreshActiveModelSetSlot,
   managerApprovalDenial,
   resolveInterruptTarget,
   requestSubagentInterrupt,
@@ -2578,6 +2580,56 @@ function getActiveModelSet(): string | undefined {
 
 function setActiveModelSetSlot(set: string | undefined): void {
   ;(globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY] = set
+}
+
+// AIDEV-NOTE (PMR-ACWT): narrow structural ctx for the slot refresh — the
+// session_start ExtensionContext is far wider than what this reads, and a
+// narrow shape keeps the seam testable against a mock notify sink.
+type ModelSetSlotRefreshContext = {
+  cwd: string
+  ui: { notify(message: string, level: 'info' | 'warning' | 'error'): void }
+}
+
+// AIDEV-NOTE (PMR-ACWT): session_start DISPLAY-slot refresh — mirrors the
+// sticky active.json into the slot the widget/footer read (render paths
+// never do IO, so they consume this cache instead of touching the file).
+// Total by construction: the whole body is try/caught because a display
+// state problem must NEVER abort session startup, and the slot is cosmetic
+// only — the spawn path live-reads active.json (resolveActiveSpawnRemap).
+// Degraded states get exactly ONE warning notify each: a set the effective
+// config no longer defines clears the slot and names BOTH recoveries (never
+// substitutes another set), and a set with insane entries KEEPS the slot —
+// the sane entries still remap — while naming only the offending agents.
+function refreshActiveModelSetSlot(ctx: ModelSetSlotRefreshContext): void {
+  try {
+    const active = readActiveModelSet()
+    if (active === null) {
+      setActiveModelSetSlot(undefined)
+      return
+    }
+    const { config } = loadSubagentsConfig(ctx.cwd)
+    const modelSets = config.modelSets
+    // Object.hasOwn, not a bare index: a set named after an Object.prototype
+    // member ("constructor") would otherwise "resolve" to an inherited value
+    // here while resolveModelSetRemap degrades it at spawn (display/spawn
+    // divergence). Same shape discipline as the spawn-path guard.
+    if (modelSets === undefined || !Object.hasOwn(modelSets, active.set)) {
+      setActiveModelSetSlot(undefined)
+      ctx.ui.notify(
+        `Model set "${active.set}" is not defined in the effective config — run /subagent-model off or re-add the set (spawns use agent models)`,
+        'warning',
+      )
+      return
+    }
+    setActiveModelSetSlot(active.set)
+    const invalid = invalidModelSetEntries(modelSets[active.set])
+    if (invalid.length > 0) {
+      ctx.ui.notify(
+        `Model set "${active.set}" has invalid entries for ${invalid.join(', ')} — those agents keep their own model (fix the set or run /subagent-model off)`,
+        'warning',
+      )
+    }
+  } catch {}
 }
 
 // AIDEV-NOTE (PMR-ACWT): live state+config read for the spawn path —
@@ -3545,6 +3597,17 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // AIDEV-NOTE: load per session so a project override written mid-run is
     // honored on the next session. Throws on invalid config — fail fast.
     loadAndCacheStatusConfig(ctx.cwd)
+    // AIDEV-NOTE (PMR-ACWT): active-model-set display-slot refresh. Shares
+    // the child-session gate below with the retention sweep (children must
+    // not notify, and must not overwrite a slot they never render) and is
+    // fully try/caught — display state may never abort session startup.
+    const isChildSession =
+      !!process.env.PI_SUBAGENT_SESSION || !!process.env.PI_SUBAGENT_ID
+    if (!isChildSession) {
+      try {
+        refreshActiveModelSetSlot(ctx)
+      } catch {}
+    }
     // AIDEV-NOTE (PMR-KT90): retention sweep. Only runs when retentionDays is
     // configured (absent config ⇒ zero behavior change) AND this is not a
     // subagent session — session_start also fires in every child, and N
@@ -3554,8 +3617,6 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // pruning must NEVER abort session startup; a thrown error is reported
     // as a warning notify at most (which itself is failure-tolerant).
     const retentionDays = getRetentionDays()
-    const isChildSession =
-      !!process.env.PI_SUBAGENT_SESSION || !!process.env.PI_SUBAGENT_ID
     if (retentionDays !== undefined && !isChildSession) {
       try {
         const report = pruneSubagentsData({ retentionDays })

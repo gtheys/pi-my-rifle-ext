@@ -11111,3 +11111,327 @@ describe('resolveActiveSpawnRemap spawn-path seam (PMR-ACWT)', () => {
     })
   })
 })
+
+// AIDEV-NOTE (PMR-ACWT): session_start DISPLAY-slot refresh. The handler
+// calls refreshActiveModelSetSlot for parent sessions only, wrapped in
+// try/catch — display state may never abort session startup (the spawn path
+// live-reads active.json, so the slot is footer/widget cache only). These
+// cases pin the decision table (active.json + effective config → slot value
+// + notify count) through the real session_start handler, the same
+// eventHandlers firing pattern as the PMR-KT90 retention suite. Every case
+// clears BOTH the active-model-set slot and the PMR-KT90 retention-days
+// cache first (globalThis survives between tests, and a leaked
+// retentionDays would let the sweep post its own notify and break the
+// "exactly ONE notify" assertions).
+//
+// AIDEV-NOTE (PMR-ACWT) invalid-config seam: the plan's "invalid config →
+// handler does not throw" bullet cannot be asserted at the HANDLER level
+// without changing the pre-existing config fail-fast — session_start calls
+// loadAndCacheStatusConfig(ctx.cwd) FIRST and that load throws on a bad
+// config file today (verified: `Invalid JSON in subagents config …`). The
+// ticket pins "the existing fail-fast config load behavior outside the
+// refresh is unchanged", so the refresh's own total-function contract is
+// asserted at its function seam instead (see the last case).
+describe('session_start model-set slot refresh (PMR-ACWT)', () => {
+  interface NotifyCall {
+    message: string
+    level: string
+  }
+
+  const refreshActiveModelSetSlot =
+    subagentsModule.__test__.refreshActiveModelSetSlot
+  const readActiveModelSetSlot = subagentsModule.__test__.getActiveModelSet
+  const primeActiveModelSetSlot = subagentsModule.__test__.setActiveModelSetSlot
+  const ACTIVE_MODEL_SET_KEY = Symbol.for('pi-subagents/active-model-set')
+  const RETENTION_DAYS_KEY = Symbol.for('pi-subagents/retention-days')
+
+  function clearLeakedSlots() {
+    delete (globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY]
+    delete (globalThis as Record<symbol, unknown>)[RETENTION_DAYS_KEY]
+  }
+
+  function notifyingCtx() {
+    const notifications: NotifyCall[] = []
+    const ctx = {
+      hasUI: true,
+      ui: {
+        notify(message: string, level: string) {
+          notifications.push({ message, level })
+        },
+        setWidget() {},
+        setStatus() {},
+      },
+    }
+    return { ctx, notifications }
+  }
+
+  function writeModelSetsConfig(
+    projectDir: string,
+    modelSets: Record<string, Record<string, string>>,
+  ) {
+    const configDir = join(projectDir, '.pi', 'pi-subagents')
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(
+      join(configDir, 'config.json'),
+      JSON.stringify({
+        status: { enabled: true, hideWhenIdle: true },
+        modelSets,
+      }),
+    )
+  }
+
+  function writeInvalidModelSetsConfig(projectDir: string) {
+    const configDir = join(projectDir, '.pi', 'pi-subagents')
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(join(configDir, 'config.json'), '{not json')
+  }
+
+  function fireSessionStart(
+    eventHandlers: Map<string, Array<(event: any, ctx: any) => void>>,
+    ctx: Record<string, unknown>,
+    projectDir: string,
+  ) {
+    const handlers = eventHandlers.get('session_start') ?? []
+    assert.equal(handlers.length, 1)
+    handlers[0](
+      {},
+      {
+        ...ctx,
+        cwd: projectDir,
+        sessionManager: { getSessionId: () => 'model-set-session' },
+      },
+    )
+  }
+
+  it('parent + healthy active set: slot = set name, zero notifies', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+
+      fireSessionStart(eventHandlers, ctx, projectDir)
+
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 0)
+      clearLeakedSlots()
+    })
+  })
+
+  it('stale set: slot cleared, exactly ONE warning naming the set and both recoveries, no substitute set', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      // active.json points at a set the config no longer defines; the config
+      // DOES define another one, so a substitute would be visible.
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('gone')
+      primeActiveModelSetSlot('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+
+      fireSessionStart(eventHandlers, ctx, projectDir)
+
+      assert.equal(readActiveModelSetSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      const message = notifications[0].message
+      assert.match(message, /gone/)
+      assert.match(message, /\/subagent-model off/)
+      assert.match(message, /re-add/)
+      // Never substitute the other configured set.
+      assert.equal(message.includes('fast'), false)
+      clearLeakedSlots()
+    })
+  })
+
+  it('set gone from the config entirely (no modelSets key): slot cleared + ONE warning', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      // Project config with no modelSets key at all — the documented
+      // project-replaces-global stale degrade.
+      const configDir = join(projectDir, '.pi', 'pi-subagents')
+      mkdirSync(configDir, { recursive: true })
+      writeFileSync(
+        join(configDir, 'config.json'),
+        JSON.stringify({ status: { enabled: true, hideWhenIdle: true } }),
+      )
+      writeActiveModelSet('fast')
+      primeActiveModelSetSlot('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+
+      fireSessionStart(eventHandlers, ctx, projectDir)
+
+      assert.equal(readActiveModelSetSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      assert.match(notifications[0].message, /fast/)
+      clearLeakedSlots()
+    })
+  })
+
+  it('insane entries: slot kept, ONE warning naming the set and only the offending agents', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'not a model id', scout: 'eco/haiku' },
+      })
+      writeActiveModelSet('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+
+      fireSessionStart(eventHandlers, ctx, projectDir)
+
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      const message = notifications[0].message
+      assert.match(message, /fast/)
+      assert.match(message, /worker/)
+      // The sane entry is NOT swept up in the warning (it still remaps).
+      assert.equal(message.includes('scout'), false)
+      clearLeakedSlots()
+    })
+  })
+
+  it('missing active.json: slot cleared, silent', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      // A slot left over from an earlier session must not survive a session
+      // that has no active set on disk.
+      primeActiveModelSetSlot('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+
+      fireSessionStart(eventHandlers, ctx, projectDir)
+
+      assert.equal(readActiveModelSetSlot(), undefined)
+      assert.equal(notifications.length, 0)
+      clearLeakedSlots()
+    })
+  })
+
+  it('child session (PI_SUBAGENT_SESSION): no slot change, no notify', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      // Stale pointer: a parent refresh WOULD clear the slot and warn here,
+      // so the untouched slot proves the child gate held.
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('gone')
+      primeActiveModelSetSlot('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+      process.env.PI_SUBAGENT_SESSION = '1'
+      try {
+        fireSessionStart(eventHandlers, ctx, projectDir)
+      } finally {
+        delete process.env.PI_SUBAGENT_SESSION
+      }
+
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 0)
+      clearLeakedSlots()
+    })
+  })
+
+  it('child session (PI_SUBAGENT_ID): no slot change, no notify', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('gone')
+      primeActiveModelSetSlot('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+      process.env.PI_SUBAGENT_ID = 'model-set-child-test'
+      try {
+        fireSessionStart(eventHandlers, ctx, projectDir)
+      } finally {
+        delete process.env.PI_SUBAGENT_ID
+      }
+
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 0)
+      clearLeakedSlots()
+    })
+  })
+
+  it('set named after an Object.prototype member is still stale, not a false resolve', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      // The config defines no set called "constructor", yet a bare
+      // modelSets["constructor"] would read an inherited function and treat
+      // the pointer as healthy (Object.hasOwn guard in the refresh).
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('constructor')
+      primeActiveModelSetSlot('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+
+      fireSessionStart(eventHandlers, ctx, projectDir)
+
+      assert.equal(readActiveModelSetSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      assert.match(notifications[0].message, /constructor/)
+      clearLeakedSlots()
+    })
+  })
+
+  it('invalid config file: the refresh does not throw and does not notify', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeInvalidModelSetsConfig(projectDir)
+      writeActiveModelSet('fast')
+      primeActiveModelSetSlot('fast')
+      const { notifications } = notifyingCtx()
+
+      // Function seam: at session_start the SAME bad file throws from the
+      // pre-existing config fail-fast (loadAndCacheStatusConfig runs first)
+      // and that behavior is deliberately unchanged, so the refresh's own
+      // never-throws / never-noise contract is pinned directly.
+      refreshActiveModelSetSlot({
+        cwd: projectDir,
+        ui: {
+          notify(message: string, level: string) {
+            notifications.push({ message, level })
+          },
+        },
+      })
+
+      assert.equal(notifications.length, 0)
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      clearLeakedSlots()
+    })
+  })
+
+  it('session_start keeps the config fail-fast throw: the refresh posts no notify', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeInvalidModelSetsConfig(projectDir)
+      writeActiveModelSet('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      ;(subagentsModule as any).default(api)
+      const { ctx, notifications } = notifyingCtx()
+
+      assert.throws(
+        () => fireSessionStart(eventHandlers, ctx, projectDir),
+        /Invalid JSON in subagents config/,
+      )
+
+      // The throw is the config load's, never the refresh's: no model-set
+      // notify reached the UI.
+      assert.equal(notifications.length, 0)
+      clearLeakedSlots()
+    })
+  })
+})
