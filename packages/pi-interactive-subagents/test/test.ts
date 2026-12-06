@@ -12020,3 +12020,249 @@ describe('spawn ack model-set remap sentence (PMR-ACWT)', () => {
     assert.equal(plain, formatSpawnAck('impl-1', null))
   })
 })
+
+// ── PMR-ACWT phase 4.2: user channels ──
+// AIDEV-NOTE (PMR-ACWT): the USER-facing model-set channels — the footer
+// suffix and the widget header suffix. Both read the DISPLAY slot (set at
+// session_start and by /subagent-model), never active.json, so the render
+// paths stay free of IO. renderSupervisionRows takes the set as an optional
+// third parameter and stays pure (the "never reads the slot itself" case
+// pins that); updateWidgetUnsafe builds the suffix inline in the footer
+// string, BEFORE the cheap-path early return (PMR-C3B6 ordering note).
+// Every case clears the slot through the raw Symbol.for key (PMR-KT90 leak
+// rule) and resets latestCtx via updateWidgetForTest(undefined) in a finally
+// (PMR-C0WG rule).
+describe('model-set user channels (PMR-ACWT)', () => {
+  const ACTIVE_MODEL_SET_KEY = Symbol.for('pi-subagents/active-model-set')
+  const RETENTION_DAYS_KEY = Symbol.for('pi-subagents/retention-days')
+  const testApi = (subagentsModule as any).__test__ as {
+    updateWidgetForTest: (ctx: unknown) => void
+    setActiveModelSetSlot: (set: string | undefined) => void
+    isWidgetRegisteredForTest: () => boolean
+    setWidgetRegisteredForTest: (value: boolean) => void
+    setWidgetTuiForTest: (tui: { requestRender: () => void } | null) => void
+    setHideWhenIdleForTest: (value: boolean | undefined) => void
+    runningSubagents: Map<string, unknown>
+  }
+
+  function clearLeakedSlots() {
+    delete (globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY]
+    delete (globalThis as Record<symbol, unknown>)[RETENTION_DAYS_KEY]
+  }
+
+  function resetWidgetState() {
+    testApi.setWidgetRegisteredForTest(false)
+    testApi.setWidgetTuiForTest(null)
+    testApi.setHideWhenIdleForTest(undefined)
+    testApi.runningSubagents.delete('model-set-channel-fixture')
+    testApi.updateWidgetForTest(undefined)
+    clearLeakedSlots()
+  }
+
+  function channelAgent(id: string, name: string, ageMs: number) {
+    return {
+      id,
+      name,
+      task: '',
+      surface: `pane-${id}`,
+      paneId: `w1:p${id}`,
+      startTime: 1_000_000 - ageMs,
+      sessionFile: `sess-${id}`,
+      interactive: false,
+      statusState: createStatusState({
+        source: 'pi' as const,
+        startTimeMs: 1_000_000 - ageMs,
+      }),
+    }
+  }
+
+  function recordingStatusCtx() {
+    const widgets: Array<[string, unknown]> = []
+    const statuses: Array<[string, string | undefined]> = []
+    const ctx = {
+      hasUI: true,
+      ui: {
+        setWidget(key: string, content: unknown) {
+          widgets.push([key, content])
+        },
+        setStatus(key: string, text: string | undefined) {
+          statuses.push([key, text])
+        },
+      },
+    }
+    return { ctx, widgets, statuses }
+  }
+
+  // The widget rows carry SGR styling and the box adds border chrome, so
+  // header assertions work on the SGR-stripped line text.
+  function plainText(line: string): string {
+    return line.replace(/\x1b\[[0-9;]*m/g, '')
+  }
+
+  it('widget header carries the set suffix after the running count', () => {
+    const { renderSupervisionRows } = subagentsModule
+    const agents = [channelAgent('a1', 'Worker', 13_000)]
+
+    const rendered = renderSupervisionRows(agents, 1_000_000, 'cheap')
+
+    assert.equal(
+      plainText(rendered.lines[0]),
+      'Subagents · 1 running · set: cheap',
+    )
+  })
+
+  it('widget header keeps the blocked/attention flags after the set suffix', () => {
+    const { renderSupervisionRows } = subagentsModule
+    const blocked = {
+      ...channelAgent('a1', 'Worker', 13_000),
+      statusState: observeStatus(
+        createStatusState({ source: 'pi' as const, startTimeMs: 990_000 }),
+        {
+          snapshot: 'present' as const,
+          updatedAt: 999_000,
+          sequence: 1,
+          phase: 'blocked' as const,
+          blockedSince: 999_000,
+          latestEvent: 'ask_owner' as const,
+        },
+        999_000,
+      ),
+    }
+
+    const rendered = renderSupervisionRows(
+      [blocked, channelAgent('a2', 'Scout', 12_000)],
+      1_000_000,
+      'cheap',
+    )
+
+    assert.ok(
+      plainText(rendered.lines[0]).startsWith(
+        'Subagents · 2 running · set: cheap',
+      ),
+      `expected the set suffix before the flags, got: ${plainText(rendered.lines[0])}`,
+    )
+    assert.match(plainText(rendered.lines[0]), /· set: cheap · 1 blocked/)
+  })
+
+  it('widget header is unchanged for undefined and omitted third arg', () => {
+    const { renderSupervisionRows } = subagentsModule
+    const agents = [channelAgent('a1', 'Worker', 13_000)]
+
+    const today = renderSupervisionRows(agents, 1_000_000)
+    const explicitUndefined = renderSupervisionRows(
+      agents,
+      1_000_000,
+      undefined,
+    )
+
+    assert.equal(plainText(explicitUndefined.lines[0]), 'Subagents · 1 running')
+    assert.equal(
+      plainText(today.lines[0]),
+      plainText(explicitUndefined.lines[0]),
+    )
+  })
+
+  it('renderSupervisionRows never reads the display slot itself (pure)', () => {
+    // The slot is seeded on purpose: the header must still come from the
+    // parameter only, so the function keeps zero IO/slot coupling and the
+    // widget render stays deterministic.
+    clearLeakedSlots()
+    testApi.setActiveModelSetSlot('cheap')
+    try {
+      const rendered = subagentsModule.renderSupervisionRows(
+        [channelAgent('a1', 'Worker', 13_000)],
+        1_000_000,
+      )
+
+      assert.equal(plainText(rendered.lines[0]), 'Subagents · 1 running')
+    } finally {
+      clearLeakedSlots()
+    }
+  })
+
+  it('footer appends the set suffix while the slot resolves', () => {
+    clearLeakedSlots()
+    testApi.setActiveModelSetSlot('cheap')
+    testApi.setWidgetRegisteredForTest(true)
+    testApi.setWidgetTuiForTest({ requestRender() {} })
+    const { ctx, statuses } = recordingStatusCtx()
+    testApi.runningSubagents.set('model-set-channel-fixture', {
+      id: 'model-set-channel-fixture',
+    })
+    try {
+      testApi.updateWidgetForTest(ctx)
+
+      assert.deepEqual(statuses, [['subagents', '🤖 1 running · set: cheap']])
+    } finally {
+      resetWidgetState()
+    }
+  })
+
+  it('footer is the plain running count when the slot is empty', () => {
+    clearLeakedSlots()
+    testApi.setWidgetRegisteredForTest(true)
+    testApi.setWidgetTuiForTest({ requestRender() {} })
+    const { ctx, statuses } = recordingStatusCtx()
+    testApi.runningSubagents.set('model-set-channel-fixture', {
+      id: 'model-set-channel-fixture',
+    })
+    try {
+      testApi.updateWidgetForTest(ctx)
+
+      assert.deepEqual(statuses, [['subagents', '🤖 1 running']])
+    } finally {
+      resetWidgetState()
+    }
+  })
+
+  it('footer stays undefined at zero running even with an active set', () => {
+    // The suffix lives inside the has branch: with nothing running there is
+    // no footer to decorate (hideWhenIdle removal path aside).
+    clearLeakedSlots()
+    testApi.setActiveModelSetSlot('cheap')
+    const { ctx, statuses } = recordingStatusCtx()
+    try {
+      testApi.updateWidgetForTest(ctx)
+
+      const last = statuses[statuses.length - 1]
+      assert.deepEqual(last, ['subagents', undefined])
+    } finally {
+      resetWidgetState()
+    }
+  })
+
+  it('widget render passes the slot value to the header', () => {
+    clearLeakedSlots()
+    testApi.setActiveModelSetSlot('cheap')
+    testApi.setWidgetRegisteredForTest(false)
+    const { ctx, widgets } = recordingStatusCtx()
+    const startedAt = Date.now() - 5_000
+    testApi.runningSubagents.set('model-set-channel-fixture', {
+      ...channelAgent('model-set-channel-fixture', 'Worker', 5_000),
+      startTime: startedAt,
+      statusState: createStatusState({ source: 'pi', startTimeMs: startedAt }),
+    })
+    try {
+      testApi.updateWidgetForTest(ctx)
+
+      assert.equal(widgets.length, 1)
+      const factory = widgets[0][1] as (
+        tui: { requestRender: () => void },
+        theme: unknown,
+      ) => { render: (width: number) => string[]; dispose: () => void }
+      const component = factory({ requestRender() {} }, {})
+      try {
+        const output = component.render(80).map(plainText).join('\n')
+
+        assert.ok(
+          output.includes('Subagents · 1 running · set: cheap'),
+          `expected the set suffix in the widget box, got:\n${output}`,
+        )
+      } finally {
+        component.dispose()
+      }
+    } finally {
+      resetWidgetState()
+    }
+  })
+})

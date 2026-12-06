@@ -1319,10 +1319,17 @@ function formatAgentRow(
  *
  * PMR-X7BH: header is bold-wrapped only at the line edges (SGR around the
  * fully-assembled header), so unanchored substring regexes keep matching.
+ *
+ * AIDEV-NOTE (PMR-ACWT): `activeSet` is the active model-set NAME passed in
+ * by the caller (the widget render seam reads the display slot) — the header
+ * gains ` · set: <name>` right after the running count when defined. The
+ * function stays PURE: no slot read, no IO inside, so a direct call is
+ * deterministic and existing two-arg callers render exactly as before.
  */
 export function renderSupervisionRows(
   agents: readonly RunningSubagent[],
   now: number,
+  activeSet?: string,
 ): { lines: string[]; hits: HitRegion[] } {
   const ordered = [...agents].sort((a, b) => a.startTime - b.startTime)
 
@@ -1336,6 +1343,9 @@ export function renderSupervisionRows(
   const stale = ordered.some((a) => a.activityRead && !a.activityRead.ok)
 
   let header = `Subagents · ${ordered.length} running`
+  if (activeSet !== undefined) {
+    header += ` · set: ${activeSet}`
+  }
   if (blocked > 0) header += ` · ${blocked} blocked`
   if (stalled > 0) header += ` · ${stalled} attention`
   if (stale) header += ' · stale'
@@ -1511,7 +1521,16 @@ function updateWidgetUnsafe() {
   try {
     let footer: string | undefined
     if (has) {
-      footer = `🤖 ${runningSubagents.size} running`
+      // AIDEV-NOTE (PMR-ACWT): active-model-set suffix lives INSIDE the
+      // footer string built here (still before the cheap-path early return,
+      // so the PMR-C3B6 ordering contract holds) and reads the display slot,
+      // never active.json — the footer must stay IO-free on the render path.
+      const activeSet = getActiveModelSet()
+      if (activeSet === undefined) {
+        footer = `🤖 ${runningSubagents.size} running`
+      } else {
+        footer = `🤖 ${runningSubagents.size} running · set: ${activeSet}`
+      }
     } else {
       footer = undefined
     }
@@ -1579,6 +1598,7 @@ function renderWidget() {
           const rendered = renderSupervisionRows(
             Array.from(runningSubagents.values()),
             Date.now(),
+            getActiveModelSet(),
           )
           lastWidgetRender = {
             width,
