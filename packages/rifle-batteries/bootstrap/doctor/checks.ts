@@ -684,12 +684,13 @@ export function checkRepoRegistration(env: DoctorEnv): CheckResult[] {
 }
 
 // AIDEV-NOTE: exact 5-case classification shared by install.sh step 6/7 and
-// packages/pi-bootstrap/index.ts (session_start handler) — keep the three in
-// sync: source missing → fail; target absent → fail; symlink → source → pass;
-// valid symlink pointing elsewhere → warn; dangling symlink → fail; real file
-// → warn. The readlinkSync output is compared to the absolute source path
-// exactly, as both existing implementations do. This check only reports —
-// unlike install.sh and pi-bootstrap it never repairs or writes anything.
+// packages/rifle-batteries/bootstrap/index.ts (session_start handler) — keep
+// the three in sync: source missing → fail; target absent → fail; symlink →
+// source → pass; valid symlink pointing elsewhere → warn; dangling symlink →
+// fail; real file → warn. The readlinkSync output is compared to the absolute
+// source path exactly, as both existing implementations do. This check only
+// reports — unlike install.sh and the bootstrap session_start handler it never
+// repairs or writes anything.
 export function checkAgentsSymlink(env: DoctorEnv): CheckResult[] {
   const source = join(env.repoRoot, 'agents', 'AGENTS.md')
   const target = join(env.agentDir, 'AGENTS.md')
