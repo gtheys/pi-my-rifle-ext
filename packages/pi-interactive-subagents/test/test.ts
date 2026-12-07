@@ -11337,6 +11337,18 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
     writeFileSync(join(configDir, 'config.json'), '{not json')
   }
 
+  // AIDEV-NOTE (PMR-N2JZ): notifyingCtx plus a narrow mock registry for the
+  // unknown-id cases. The pre-PMR-N2JZ cases keep the registry-free ctx,
+  // which pins the skip-when-absent degrade (a display warning must never
+  // depend on registry availability).
+  function notifyingCtxWithRegistry(
+    find: (provider: string, modelId: string) => unknown,
+  ) {
+    const { ctx, notifications } = notifyingCtx()
+    const registryCtx = { ...ctx, modelRegistry: { find } }
+    return { ctx: registryCtx, notifications }
+  }
+
   function fireSessionStart(
     eventHandlers: ReturnType<typeof createMockExtensionApi>['eventHandlers'],
     ctx: Record<string, unknown>,
@@ -11585,6 +11597,198 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       clearLeakedSlots()
     })
   })
+
+  // ── PMR-N2JZ: registry-based unknown-id warning (session-start/config-load time) ──
+  it('unknown model id: ONE warning names set, agent, and the unknown id; slot kept (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      // The real repro: hyphens where the registry spells dots.
+      writeModelSetsConfig(projectDir, {
+        fast: { scout: 'github-copilot/claude-haiku-5-5' },
+      })
+      writeActiveModelSet('fast')
+      primeActiveModelSetSlot('fast')
+      const notifications: NotifyCall[] = []
+
+      refreshActiveModelSetSlot({
+        cwd: projectDir,
+        modelRegistry: {
+          find() {
+            return undefined
+          },
+        },
+        ui: {
+          notify(message: string, level: string) {
+            notifications.push({ message, level })
+          },
+        },
+      })
+
+      // Unknown ids still hard-win (unlike insane entries), so the slot
+      // stays and the warning says the spawns will FAIL.
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      assert.match(
+        notifications[0].message,
+        /^Model set "fast" has model ids the model registry does not know: scout → github-copilot\/claude-haiku-5-5 — those agents will fail to spawn while this set is active/,
+      )
+      assert.match(
+        notifications[0].message,
+        /fix the set or run \/subagent-model off/,
+      )
+      clearLeakedSlots()
+    })
+  })
+
+  it('unknown provider prefix: warns the same way naming agent and provider/model id (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'nosuchprovider/gpt-x' },
+      })
+      writeActiveModelSet('fast')
+      primeActiveModelSetSlot('fast')
+      const notifications: NotifyCall[] = []
+
+      refreshActiveModelSetSlot({
+        cwd: projectDir,
+        modelRegistry: {
+          find() {
+            return undefined
+          },
+        },
+        ui: {
+          notify(message: string, level: string) {
+            notifications.push({ message, level })
+          },
+        },
+      })
+
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      assert.match(
+        notifications[0].message,
+        /^Model set "fast" has model ids the model registry does not know: worker → nosuchprovider\/gpt-x/,
+      )
+      clearLeakedSlots()
+    })
+  })
+
+  it('fully valid set with a knowing registry: silent (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, {
+        fast: {
+          worker: 'eco/haiku',
+          scout: 'github-copilot/claude-haiku-5.5',
+        },
+      })
+      writeActiveModelSet('fast')
+      primeActiveModelSetSlot('fast')
+      const notifications: NotifyCall[] = []
+
+      refreshActiveModelSetSlot({
+        cwd: projectDir,
+        modelRegistry: {
+          find(provider: string, modelId: string) {
+            const known = ['eco/haiku', 'github-copilot/claude-haiku-5.5']
+            if (known.includes(`${provider}/${modelId}`)) {
+              return { provider, modelId }
+            }
+            return undefined
+          },
+        },
+        ui: {
+          notify(message: string, level: string) {
+            notifications.push({ message, level })
+          },
+        },
+      })
+
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 0)
+      clearLeakedSlots()
+    })
+  })
+
+  it('no ctx.modelRegistry (pre-PMR-N2JZ mock shape): unknown-id check skipped, no warning (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, {
+        fast: { scout: 'github-copilot/claude-haiku-5-5' },
+      })
+      writeActiveModelSet('fast')
+      primeActiveModelSetSlot('fast')
+      const notifications: NotifyCall[] = []
+
+      // Function seam without modelRegistry — the same ctx shape the
+      // pre-PMR-N2JZ fixtures use; the check must degrade silently.
+      refreshActiveModelSetSlot({
+        cwd: projectDir,
+        ui: {
+          notify(message: string, level: string) {
+            notifications.push({ message, level })
+          },
+        },
+      })
+
+      assert.equal(readActiveModelSetSlot(), 'fast')
+      assert.equal(notifications.length, 0)
+      clearLeakedSlots()
+    })
+  })
+
+  it('insane + unknown mix: two warnings with disjoint agents (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: '', scout: 'x/typo' },
+      })
+      writeActiveModelSet('fast')
+      primeActiveModelSetSlot('fast')
+      const notifications: NotifyCall[] = []
+
+      refreshActiveModelSetSlot({
+        cwd: projectDir,
+        modelRegistry: {
+          find() {
+            return undefined
+          },
+        },
+        ui: {
+          notify(message: string, level: string) {
+            notifications.push({ message, level })
+          },
+        },
+      })
+
+      assert.equal(notifications.length, 2)
+      assert.match(notifications[0].message, /invalid entries for worker/)
+      assert.equal(notifications[1].message.includes('worker'), false)
+      assert.match(notifications[1].message, /scout → x\/typo/)
+      clearLeakedSlots()
+    })
+  })
+
+  it('session_start handler passes the registry through: unknown id warns at config-load time (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearLeakedSlots()
+      writeModelSetsConfig(projectDir, { fast: { scout: 'x/typo' } })
+      writeActiveModelSet('fast')
+      const { api, eventHandlers } = createMockExtensionApi()
+      subagentsModule.default(api)
+      const { ctx, notifications } = notifyingCtxWithRegistry(() => undefined)
+
+      fireSessionStart(eventHandlers, ctx, projectDir)
+
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'warning')
+      assert.match(notifications[0].message, /scout → x\/typo/)
+      clearLeakedSlots()
+    })
+  })
 })
 
 // AIDEV-NOTE (PMR-ACWT): the /subagent-model command seam. Tests drive the
@@ -11614,12 +11818,18 @@ describe('/subagent-model command (PMR-ACWT)', () => {
   function commandCtx(options: {
     cwd: string
     select?: (title: string, labels: string[]) => Promise<string | undefined>
+    // AIDEV-NOTE (PMR-N2JZ): optional narrow registry mock. Omitted (→
+    // undefined) by every pre-PMR-N2JZ fixture, which is exactly what pins
+    // the no-registry degrade at the command seam: activation posts only
+    // the info notify when no registry is available.
+    modelRegistry?: { find(provider: string, modelId: string): unknown }
   }) {
     const notifications: NotifyCall[] = []
     const selectCalls: SelectCall[] = []
     const ctx = {
       hasUI: true,
       cwd: options.cwd,
+      modelRegistry: options.modelRegistry,
       ui: {
         notify(message: string, level: string) {
           notifications.push({ message, level })
@@ -12018,6 +12228,108 @@ describe('/subagent-model command (PMR-ACWT)', () => {
         '{not json',
       )
       assert.equal(command.getArgumentCompletions(''), null)
+      clearSlot()
+    })
+  })
+
+  // ── PMR-N2JZ: registry-based unknown-id warning at activation time ──
+  // Activation stays a hard win by design (the spawn path is never gated on
+  // this) — the set activates and the ONE warning is the fix.
+  it('unknown model id: activates anyway and posts ONE warning naming set, agent, and id (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      const configPath = writeModelSetsConfig(projectDir, {
+        fast: { scout: 'github-copilot/claude-haiku-5-5' },
+      })
+      const configBefore = readFileSync(configPath, 'utf8')
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({
+        cwd: projectDir,
+        modelRegistry: {
+          find() {
+            return undefined
+          },
+        },
+      })
+
+      await command.handler('fast', ctx)
+
+      const record = readActiveModelSet()
+      assert.ok(record)
+      assert.equal(record.set, 'fast')
+      assert.equal(getActiveSlot(), 'fast')
+      assert.equal(notifications.length, 2)
+      assert.equal(notifications[0].level, 'info')
+      assert.equal(notifications[1].level, 'warning')
+      assert.match(
+        notifications[1].message,
+        /^Model set "fast" activated, but the model registry does not know: scout → github-copilot\/claude-haiku-5-5 — those agents will fail to spawn while this set is active/,
+      )
+      assert.match(notifications[1].message, /\/subagent-model off/)
+      assert.equal(readFileSync(configPath, 'utf8'), configBefore)
+      clearActiveModelSet()
+      clearSlot()
+    })
+  })
+
+  it('unknown provider prefix: activates anyway and posts ONE warning naming agent and provider/model id (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: { worker: 'nosuchprovider/gpt-x' },
+      })
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({
+        cwd: projectDir,
+        modelRegistry: {
+          find() {
+            return undefined
+          },
+        },
+      })
+
+      await command.handler('fast', ctx)
+
+      assert.ok(readActiveModelSet())
+      assert.equal(notifications.length, 2)
+      assert.equal(notifications[1].level, 'warning')
+      assert.match(
+        notifications[1].message,
+        /^Model set "fast" activated, but the model registry does not know: worker → nosuchprovider\/gpt-x/,
+      )
+      clearActiveModelSet()
+      clearSlot()
+    })
+  })
+
+  it('fully valid set with a knowing registry: only the info notify (PMR-N2JZ)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, {
+        fast: {
+          worker: 'eco/haiku',
+          scout: 'github-copilot/claude-haiku-5.5',
+        },
+      })
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({
+        cwd: projectDir,
+        modelRegistry: {
+          find(provider: string, modelId: string) {
+            const known = ['eco/haiku', 'github-copilot/claude-haiku-5.5']
+            if (known.includes(`${provider}/${modelId}`)) {
+              return { provider, modelId }
+            }
+            return undefined
+          },
+        },
+      })
+
+      await command.handler('fast', ctx)
+
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      clearActiveModelSet()
       clearSlot()
     })
   })

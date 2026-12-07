@@ -155,3 +155,44 @@ export function invalidModelSetEntries(
   }
   return invalid
 }
+
+/** A model-set entry the model registry cannot resolve (PMR-N2JZ). */
+export interface UnknownModelSetEntry {
+  agent: string
+  model: string
+}
+
+/**
+ * AIDEV-NOTE (PMR-N2JZ): registry-based unknown-id check, pure and
+ * injectable — `hasModel` is the narrow structural seam over
+ * ctx.modelRegistry.find(provider, modelId), so unit tests need no real
+ * registry. Split convention: a sane entry is `provider/model-id`, split at
+ * the FIRST separator; no separator at all (bare id) or an empty
+ * provider/model half is unknown by construction — the child pi process
+ * resolves provider/id, so a bare id never quietly passes. Insane strings
+ * are SKIPPED, not flagged: invalidModelSetEntries already warns for those
+ * agents and no agent may be double-warned. Known limitation: a provider id
+ * that itself contains '/' (URL-derived) splits wrong and may warn
+ * spuriously — acceptable because this only shapes a warning; the spawn
+ * path is untouched and never gated on it.
+ */
+export function unknownModelSetEntries(
+  entries: Record<string, string>,
+  hasModel: (provider: string, modelId: string) => boolean,
+): UnknownModelSetEntry[] {
+  const unknown: UnknownModelSetEntry[] = []
+  for (const [agent, model] of Object.entries(entries)) {
+    if (!isSaneModelString(model)) continue
+    const separator = model.indexOf('/')
+    if (separator <= 0 || separator === model.length - 1) {
+      unknown.push({ agent, model })
+      continue
+    }
+    const provider = model.slice(0, separator)
+    const modelId = model.slice(separator + 1)
+    if (!hasModel(provider, modelId)) {
+      unknown.push({ agent, model })
+    }
+  }
+  return unknown
+}

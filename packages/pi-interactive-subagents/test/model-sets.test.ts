@@ -18,6 +18,7 @@ import {
   isSaneModelString,
   readActiveModelSet,
   resolveModelSetRemap,
+  unknownModelSetEntries,
   writeActiveModelSet,
 } from '../pi-extension/subagents/model-sets.ts'
 import { mkTmpDir } from './tmpdir.ts'
@@ -203,5 +204,91 @@ describe('invalidModelSetEntries', () => {
 
   it('returns an empty list for a fully sane set', () => {
     assert.deepEqual(invalidModelSetEntries({ scout: 'glm-4.7' }), [])
+  })
+})
+
+// AIDEV-NOTE (PMR-N2JZ): registry-based unknown-id check. `hasModel` is the
+// injectable lookup seam (the narrow structural view of
+// ctx.modelRegistry.find), so these cases need no real registry — the
+// catalog helper records every (provider, modelId) pair it is handed so the
+// split convention is pinned too.
+describe('unknownModelSetEntries (PMR-N2JZ)', () => {
+  function catalog(...known: string[]) {
+    const lookups: Array<{ provider: string; modelId: string }> = []
+    const knownPairs = new Set(known)
+    const hasModel = (provider: string, modelId: string): boolean => {
+      lookups.push({ provider, modelId })
+      return knownPairs.has(`${provider}/${modelId}`)
+    }
+    return { hasModel, lookups }
+  }
+
+  it('flags an entry whose model id the registry lookup rejects (the real repro: hyphens vs dots)', () => {
+    const { hasModel } = catalog('github-copilot/claude-haiku-5.5')
+    assert.deepEqual(
+      unknownModelSetEntries(
+        { scout: 'github-copilot/claude-haiku-5-5' },
+        hasModel,
+      ),
+      [{ agent: 'scout', model: 'github-copilot/claude-haiku-5-5' }],
+    )
+  })
+
+  it('flags an unknown provider prefix the same way', () => {
+    const { hasModel } = catalog('eco/haiku')
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'nosuch/gpt-x' }, hasModel),
+      [{ agent: 'worker', model: 'nosuch/gpt-x' }],
+    )
+  })
+
+  it('a fully valid set is silent', () => {
+    const { hasModel } = catalog('eco/haiku', 'github-copilot/claude-haiku-5.5')
+    assert.deepEqual(
+      unknownModelSetEntries(
+        {
+          worker: 'eco/haiku',
+          scout: 'github-copilot/claude-haiku-5.5',
+        },
+        hasModel,
+      ),
+      [],
+    )
+  })
+
+  it('hands the lookup the provider/modelId split at the first separator', () => {
+    const { hasModel, lookups } = catalog('a/b')
+    unknownModelSetEntries({ worker: 'a/b' }, hasModel)
+    assert.deepEqual(lookups, [{ provider: 'a', modelId: 'b' }])
+  })
+
+  it('flags an entry with no provider separator without consulting the registry', () => {
+    const { hasModel, lookups } = catalog()
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'claude-haiku' }, hasModel),
+      [{ agent: 'worker', model: 'claude-haiku' }],
+    )
+    assert.deepEqual(lookups, [])
+  })
+
+  it('flags an empty provider or empty model id without consulting the registry', () => {
+    const { hasModel, lookups } = catalog()
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: '/gpt', scout: 'eco/' }, hasModel),
+      [
+        { agent: 'worker', model: '/gpt' },
+        { agent: 'scout', model: 'eco/' },
+      ],
+    )
+    assert.deepEqual(lookups, [])
+  })
+
+  it('skips insane entries — invalidModelSetEntries already flags those agents (no double warning)', () => {
+    const { hasModel, lookups } = catalog()
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: '', planner: 'a b' }, hasModel),
+      [],
+    )
+    assert.deepEqual(lookups, [])
   })
 })

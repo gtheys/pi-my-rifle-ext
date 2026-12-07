@@ -82,6 +82,7 @@ import {
   type ModelSetRemap,
   readActiveModelSet,
   resolveModelSetRemap,
+  unknownModelSetEntries,
   writeActiveModelSet,
 } from './model-sets.ts'
 import { sendPeerMessage } from './peers.ts'
@@ -2652,11 +2653,22 @@ function setActiveModelSetSlot(set: string | undefined): void {
   ;(globalThis as Record<symbol, unknown>)[ACTIVE_MODEL_SET_KEY] = set
 }
 
+// AIDEV-NOTE (PMR-N2JZ): narrow structural view of the model registry —
+// only the sync find() lookup the unknown-id warning needs, never the full
+// Pi type. Optional by contract: mock ctxs (and any degraded runtime
+// without a registry) skip the unknown-id check silently — a display
+// warning must never depend on registry availability, mirroring the
+// refresh's total-by-construction discipline.
+type ModelSetRegistryLookup = {
+  find(provider: string, modelId: string): unknown
+}
+
 // AIDEV-NOTE (PMR-ACWT): narrow structural ctx for the slot refresh — the
 // session_start ExtensionContext is far wider than what this reads, and a
 // narrow shape keeps the seam testable against a mock notify sink.
 type ModelSetSlotRefreshContext = {
   cwd: string
+  modelRegistry?: ModelSetRegistryLookup
   ui: { notify(message: string, level: 'info' | 'warning' | 'error'): void }
 }
 
@@ -2670,6 +2682,10 @@ type ModelSetSlotRefreshContext = {
 // config no longer defines clears the slot and names BOTH recoveries (never
 // substitutes another set), and a set with insane entries KEEPS the slot —
 // the sane entries still remap — while naming only the offending agents.
+// Since PMR-N2JZ a set with entries the registry cannot resolve ALSO keeps
+// the slot and gets its own ONE warning (agent → id pairs, spawns will
+// FAIL — unlike insane entries those ids still hard-win); a ctx without a
+// modelRegistry skips that check.
 function refreshActiveModelSetSlot(ctx: ModelSetSlotRefreshContext): void {
   try {
     const active = readActiveModelSet()
@@ -2698,6 +2714,26 @@ function refreshActiveModelSetSlot(ctx: ModelSetSlotRefreshContext): void {
         `Model set "${active.set}" has invalid entries for ${invalid.join(', ')} — those agents keep their own model (fix the set or run /subagent-model off)`,
         'warning',
       )
+    }
+    // AIDEV-NOTE (PMR-N2JZ): registry-based unknown-id warning at
+    // session-start/config-load time. Different failure class from the
+    // insane-entry warning above: unknown ids still hard-win and the child
+    // pi process dies on them, so this warning says spawns will FAIL while
+    // the slot stays. The optional registry keeps mock/degraded ctxs
+    // silent; the whole body stays try/caught — display must never abort
+    // session startup.
+    const registry = ctx.modelRegistry
+    if (registry !== undefined) {
+      const unknown = unknownModelSetEntries(
+        modelSets[active.set],
+        (provider, modelId) => registry.find(provider, modelId) !== undefined,
+      )
+      if (unknown.length > 0) {
+        ctx.ui.notify(
+          `Model set "${active.set}" has model ids the model registry does not know: ${unknown.map((entry) => `${entry.agent} → ${entry.model}`).join(', ')} — those agents will fail to spawn while this set is active (fix the set or run /subagent-model off)`,
+          'warning',
+        )
+      }
     }
   } catch {}
 }
@@ -4992,6 +5028,29 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           `Model set "${name}" active — applies from the NEXT subagent spawn (entries override agent models and the model parameter). /subagent-model off disables.`,
           'info',
         )
+        // AIDEV-NOTE (PMR-N2JZ): registry-based unknown-id warning at
+        // activation time. Activation stays a hard win by design (the
+        // spawn path resolveActiveSpawnRemap is NOT gated on this) — the
+        // set activates and this ONE warning is the fix. try/caught: a
+        // registry hiccup must never fail the switch; a ctx without a
+        // modelRegistry (harness mocks) skips the check via the optional
+        // narrow lookup type.
+        try {
+          const registry: ModelSetRegistryLookup | undefined = ctx.modelRegistry
+          if (registry !== undefined) {
+            const unknown = unknownModelSetEntries(
+              modelSets[name],
+              (provider, modelId) =>
+                registry.find(provider, modelId) !== undefined,
+            )
+            if (unknown.length > 0) {
+              ctx.ui.notify(
+                `Model set "${name}" activated, but the model registry does not know: ${unknown.map((entry) => `${entry.agent} → ${entry.model}`).join(', ')} — those agents will fail to spawn while this set is active (check provider/model-id spelling or run /subagent-model off)`,
+                'warning',
+              )
+            }
+          }
+        } catch {}
       }
 
       const deactivateSets = () => {
