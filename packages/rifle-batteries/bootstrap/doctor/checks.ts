@@ -688,6 +688,10 @@ export function checkBinaries(env: DoctorEnv): CheckResult[] {
 // pi (under env.repoRoot — the documented default state, e.g. the bun
 // workspace node_modules/.bin shim) or a mise-owned install (/mise/installs/
 // or /mise/shims path segments, generic across npm backends and shims).
+// PMR-BW61: the shims match requires a directory boundary (a trailing
+// segment or a following slash) — a shims-SUFFIX dir like
+// ~/.local/share/mise/shims-backup is not mise-managed and must not
+// false-pass.
 // The original package-specific marker mirrored a dead mise _.path entry
 // and always warned — including on the reference machine. First PATH hit
 // wins (shell semantics); warnings never flip the exit code (engine
@@ -708,7 +712,11 @@ export function checkPiShadow(env: DoctorEnv): CheckResult[] {
       passRow('pi shadow', "PATH resolves pi to the repo's lock-pinned pi"),
     ]
   }
-  if (hit.includes('/mise/installs/') || hit.includes('/mise/shims')) {
+  if (
+    hit.includes('/mise/installs/') ||
+    hit.includes('/mise/shims/') ||
+    hit.endsWith('/mise/shims')
+  ) {
     return [passRow('pi shadow', 'PATH resolves pi to a mise-managed install')]
   }
   return [
