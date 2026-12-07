@@ -163,36 +163,124 @@ export interface UnknownModelSetEntry {
 }
 
 /**
+ * Narrow structural view of one registry model (PMR-N2JZ) — the pi `Model`
+ * fields the unknown-id check reads. `Model<Api>` from pi-ai satisfies this
+ * structurally, so seams pass ctx.modelRegistry.getAll() straight through.
+ */
+export interface KnownModelRef {
+  provider: string
+  id: string
+  name?: string
+}
+
+/**
  * AIDEV-NOTE (PMR-N2JZ): registry-based unknown-id check, pure and
- * injectable — `hasModel` is the narrow structural seam over
- * ctx.modelRegistry.find(provider, modelId), so unit tests need no real
- * registry. Split convention: a sane entry is `provider/model-id`, split at
- * the FIRST separator; no separator at all (bare id) or an empty
- * provider/model half is unknown by construction — the child pi process
- * resolves provider/id, so a bare id never quietly passes. Insane strings
- * are SKIPPED, not flagged: invalidModelSetEntries already warns for those
- * agents and no agent may be double-warned. Known limitation: a provider id
- * that itself contains '/' (URL-derived) splits wrong and may warn
- * spuriously — acceptable because this only shapes a warning; the spawn
- * path is untouched and never gated on it.
+ * injectable — `knownModels` is the narrow structural catalog (provider,
+ * id, name) each seam builds ONCE from ctx.modelRegistry.getAll(), so unit
+ * tests need no real registry. Matching mirrors pi's child-side resolution
+ * (pi-coding-agent dist/core/model-resolver.js selectReference +
+ * fuzzyMatches), case-insensitively, so the check never flags an id the
+ * child would actually resolve: (1) a FULL-TEXT id match on any provider —
+ * this is what makes bare ids ("claude-haiku") and gateway ids
+ * ("zai/glm-5.3") resolve; (2) an exact provider/id match, split against
+ * KNOWN providers longest-first because provider ids may themselves
+ * contain '/'; (3) pi's fuzzy fallback — a registry id or name CONTAINS
+ * the entry text (scoped to the named provider's models for prefixed
+ * entries, whole catalog otherwise). Insane strings are SKIPPED, not
+ * flagged: invalidModelSetEntries already warns for those agents and no
+ * agent may be double-warned. The check is deliberately NOT authoritative
+ * — claude-kind agents (cli: claude) take bare names the pi registry can
+ * never validate, and fuzzy edge cases exist — so callers word their
+ * warnings "may fail to spawn", never "will". The spawn path is untouched
+ * and never gated on it.
  */
 export function unknownModelSetEntries(
   entries: Record<string, string>,
-  hasModel: (provider: string, modelId: string) => boolean,
+  knownModels: ReadonlyArray<KnownModelRef>,
 ): UnknownModelSetEntry[] {
   const unknown: UnknownModelSetEntry[] = []
   for (const [agent, model] of Object.entries(entries)) {
     if (!isSaneModelString(model)) continue
-    const separator = model.indexOf('/')
-    if (separator <= 0 || separator === model.length - 1) {
-      unknown.push({ agent, model })
-      continue
-    }
-    const provider = model.slice(0, separator)
-    const modelId = model.slice(separator + 1)
-    if (!hasModel(provider, modelId)) {
+    if (!entryResolvesInCatalog(model, knownModels)) {
       unknown.push({ agent, model })
     }
   }
   return unknown
+}
+
+/** pi selectReference mirror: can the child resolve this entry text? */
+function entryResolvesInCatalog(
+  entry: string,
+  knownModels: ReadonlyArray<KnownModelRef>,
+): boolean {
+  const lowerEntry = entry.toLowerCase()
+  // pi raw match: the whole text is a model id on some provider.
+  for (const known of knownModels) {
+    if (known.id.toLowerCase() === lowerEntry) return true
+  }
+  // pi named match: provider/rest where provider is a KNOWN provider.
+  const split = splitProviderPrefix(entry, knownModels)
+  if (split !== undefined) {
+    const lowerModelText = split.modelText.toLowerCase()
+    for (const known of knownModels) {
+      if (known.provider !== split.provider) continue
+      if (known.id.toLowerCase() === lowerModelText) return true
+      if (catalogEntryContains(known, lowerModelText)) return true
+    }
+  }
+  // pi fuzzy fallback: a registry id or name contains the whole entry.
+  for (const known of knownModels) {
+    if (catalogEntryContains(known, lowerEntry)) return true
+  }
+  return false
+}
+
+/** pi fuzzyMatches mirror: id or name contains the (lowercased) text. */
+function catalogEntryContains(
+  known: KnownModelRef,
+  lowerText: string,
+): boolean {
+  if (known.id.toLowerCase().includes(lowerText)) return true
+  if (
+    typeof known.name === 'string' &&
+    known.name.toLowerCase().includes(lowerText)
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * pi splitProviderPrefix mirror, verbatim semantics: provider ids may
+ * contain '/' (URL-derived ids), so match KNOWN providers longest-first;
+ * returns the canonical provider plus the trimmed rest, or undefined when
+ * no known provider prefixes the text (an empty rest never splits).
+ */
+function splitProviderPrefix(
+  text: string,
+  knownModels: ReadonlyArray<KnownModelRef>,
+): { provider: string; modelText: string } | undefined {
+  const lowerText = text.toLowerCase()
+  let best: { provider: string; modelText: string } | undefined
+  for (const known of knownModels) {
+    const prefix = known.provider.trim().toLowerCase()
+    if (
+      prefix === '' ||
+      (best !== undefined && best.provider.length >= known.provider.length)
+    ) {
+      continue
+    }
+    const slashIndex = lowerText.indexOf('/', prefix.length)
+    if (
+      slashIndex === -1 ||
+      lowerText.substring(0, slashIndex).trim() !== prefix
+    ) {
+      continue
+    }
+    const modelText = text.substring(slashIndex + 1).trim()
+    if (modelText !== '') {
+      best = { provider: known.provider, modelText }
+    }
+  }
+  return best
 }
