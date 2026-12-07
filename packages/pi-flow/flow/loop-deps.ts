@@ -6,7 +6,11 @@
 // test harness keep resolving them from flow/loop.ts unchanged.
 
 import type { PlanEvalRunOutcome } from '../plan-eval/trigger.ts'
-import type { EvalGateOutcome, FlowRunEvent } from '../run-state.ts'
+import type {
+  EvalGateOutcome,
+  FlowRunEvent,
+  GateVerdicts,
+} from '../run-state.ts'
 import type { FlowEnv } from './attribution.ts'
 import type { PrEffectProbe } from './lifecycle-policy.ts'
 import type { Phase } from './orchestrate.ts'
@@ -21,6 +25,19 @@ export interface FlowLoopState {
   awaitingOutcome: boolean
   /** PMR-69V8: implement re-injections used this run (budget = MAX_ATTEMPTS - 1). */
   blockerRetries: number
+  /**
+   * AIDEV-NOTE: PMR-RFYW — the DEVIATION gate's own route-back budget, the
+   * twin of `blockerRetries` and deliberately INDEPENDENT of it (the PMR-XAS2
+   * independent-budget rule, now applied per validate gate): a deviation round
+   * never spends a blocker retry and vice versa. Like the PMR-54FN re-arm
+   * counters it is deliberately NOT journaled — the loop-state record, its
+   * validator and the resume seed would all need a new field, and a restart
+   * cannot silently loop: the route-back resets BOTH completion labels, so a
+   * restarted run re-enters validate and can only route back again on a FRESH
+   * `deviation-verdict` inside the current validate window. Worst case a
+   * restart buys one extra round-trip, and restarts are human actions.
+   */
+  deviationRetries: number
   /**
    * AIDEV-NOTE: PMR-54FN — benign re-arm counters for the CURRENT phase
    * (answered-ask round-trips and empty turns). Deliberately NOT journaled:
@@ -79,6 +96,12 @@ export interface FlowLoopDeps {
    * reason naming the note-format problem instead of falling through to the
    * generic label_miss halt. Booleans keep their old meaning so existing
    * harnesses and consumers need no changes.
+   * AIDEV-NOTE: PMR-RFYW — this read is the review gate's FALLBACK only: the
+   * settle calls it only while the run has journalled no `review-verdict` for
+   * the current epoch + validate window. Once a structured verdict exists the
+   * note's FORMAT has no say in loop control flow (the dep is not even called).
+   * It survives because a lost best-effort journal write must not turn a
+   * blocked gate into a silent advance.
    */
   hasFreshBlockers?(
     ref: string,
@@ -110,6 +133,17 @@ export interface FlowLoopDeps {
     ref: string,
     sinceIso: string,
   ): Promise<EvalGateOutcome | null>
+  /**
+   * AIDEV-NOTE: PMR-RFYW — the validate gates' structured verdict read: the
+   * freshest `review-verdict` and `deviation-verdict` for the ref inside BOTH
+   * the current run epoch and the validate window (sinceIso = the current
+   * validate round, exactly the eval-record discipline). Optional: ABSENT (or a
+   * THROWING dep, which the caller wraps to null) means "no structured verdict
+   * available", and the settle then answers through the PMR-4R5W lenient
+   * blockers NOTE scan — the fail-safe fallback for runs whose gates emitted no
+   * verdict events. A `null` FIELD is never read as 0.
+   */
+  readGateVerdicts?(ref: string, sinceIso: string): Promise<GateVerdicts | null>
   /**
    * AIDEV-NOTE: PMR-8W15 — the plan.spec-approval pause's best-effort
    * plan-quality eval trigger (the `createPlanEvalTrigger` product from

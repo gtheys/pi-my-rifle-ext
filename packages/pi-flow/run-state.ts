@@ -552,6 +552,41 @@ export type FlowRunEvent =
     }
   | {
       /**
+       * AIDEV-NOTE: PMR-RFYW — the REVIEW gate's structured verdict. JOURNAL-ONLY
+       * (isJournalOnlyEvent membership), the eval-record pattern the ticket names
+       * as proven: the gate tool knows the blockers count at the seam that parses
+       * the artifact, so the validate settle consumes THIS line for its
+       * route-back and never has to scrape agent-written note text. The
+       * `blockersCount` field is the artifact contract's `blockers_count:`
+       * (validate/review-gate.ts) lifted into the journal — never a count read
+       * out of a note. Consumers scan the raw journal via the pure fold
+       * `gateVerdictsFromEvents`; the projection never models it and old readers
+       * ignore the unknown kind (PMR-Z2K7). Freshness is the settle's contract
+       * (current run epoch AND the current validate window), see that fold.
+       */
+      kind: 'review-verdict'
+      at: string
+      ref: string
+      blockersCount: number
+    }
+  | {
+      /**
+       * AIDEV-NOTE: PMR-RFYW — the DEVIATION gate's structured verdict, the twin
+       * of `review-verdict` above: `deviationsCount` is the deviation artifact
+       * contract's `deviations_count:` (validate/deviation-gate.ts) lifted into
+       * the journal by the deviation_review tool. It makes the deviation gate a
+       * member of the validate route-back family with its OWN budget — the
+       * settle routes a positive count back to implement without consuming a
+       * blocker retry (independent budgets, the PMR-XAS2 eval-gate rule).
+       * JOURNAL-ONLY: never projected, old readers ignore the kind.
+       */
+      kind: 'deviation-verdict'
+      at: string
+      ref: string
+      deviationsCount: number
+    }
+  | {
+      /**
        * AIDEV-NOTE: PMR-VDVJ — effect declaration: journaled BEFORE a
        * side-effecting action may run (push / pr create / worktree create /
        * remove / workspace close). Carries the recovery recipe so undo
@@ -590,6 +625,9 @@ export type FlowRunEvent =
  * models it. PMR-8W15: 'plan-eval-record' joins for the same reason —
  * plan-quality eval evidence is decision support scanned by the
  * latestPlanEvalSinceRunStart fold; the projection never models it.
+ * PMR-RFYW: 'review-verdict' and 'deviation-verdict' join for the same reason —
+ * the validate gates' structured route-back evidence, scanned by the pure
+ * gateVerdictsFromEvents fold; the projection never models either.
  */
 type JournalOnlyKind =
   | 'main-session'
@@ -599,6 +637,8 @@ type JournalOnlyKind =
   | 'step-stop'
   | 'eval-record'
   | 'plan-eval-record'
+  | 'review-verdict'
+  | 'deviation-verdict'
 
 export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
   const kinds: JournalOnlyKind[] = [
@@ -609,6 +649,8 @@ export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
     'step-stop',
     'eval-record',
     'plan-eval-record',
+    'review-verdict',
+    'deviation-verdict',
   ]
   return kinds.some((k) => k === event.kind)
 }
@@ -2290,6 +2332,139 @@ export async function readLatestEvalRecord(
   const events = await readRunEvents(agentDir, ref)
   if (events === null) return null
   return latestEvalSince(events, ref, sinceIso)
+}
+
+/**
+ * AIDEV-NOTE: PMR-RFYW — the validate gates' structured verdict read. Both
+ * gates publish a journal event at the seam that PARSES their artifact
+ * (`review-verdict{blockersCount}` from the review tool's delivered artifact,
+ * `deviation-verdict{deviationsCount}` from the deviation_review tool), so the
+ * settle routes back off those lines instead of scraping agent-written notes
+ * (the PMR-4R5W note scan stays the fallback for a run whose gate emitted no
+ * verdict). A `null` field means NO verdict for the current window — it is
+ * NEVER 0 (a silent 0 would skip a real route-back).
+ * TWO freshness bounds, both required, the eval-record discipline:
+ *   1. run epoch — an event before the latest run-start belongs to a superseded
+ *      run and is invisible (no run-start journaled = no epoch bound to break);
+ *   2. validate window — an event before `sinceIso` (the settle's
+ *      validateStartedAt) belongs to an earlier validate round and must never
+ *      retrigger a route-back.
+ * An event whose `at` does not parse is skipped (fail-safe toward the note
+ * fallback): an undatable verdict cannot be placed in either window.
+ *
+ * `DeviationVerdict.accepted` is the journal fact that a `flow_phase_complete`
+ * receipt for validate landed AFTER the deviation verdict — the D5 human
+ * "accept" route, i.e. the phase legitimately completed. A deviation verdict
+ * is a GATE transition, never a phase completion: the settle routes back only
+ * when count > 0 AND not accepted, so an accepted deviation is never undone by
+ * a reset, while a stale 'review-passed' LABEL cannot mask an open deviation
+ * either (the receipt, not the label, closes the gate).
+ */
+export interface DeviationVerdict {
+  count: number
+  accepted: boolean
+}
+
+export interface GateVerdicts {
+  reviewBlockers: number | null
+  deviation: DeviationVerdict | null
+}
+
+/** One gate's structured verdict event (both kinds share the same read). */
+type GateVerdictEvent =
+  | Extract<FlowRunEvent, { kind: 'review-verdict' }>
+  | Extract<FlowRunEvent, { kind: 'deviation-verdict' }>
+
+/** A verdict line inside BOTH the current run epoch and the validate window. */
+function verdictInWindow(
+  at: string,
+  epochStartAt: string | null,
+  sinceIso: string,
+): boolean {
+  if (Number.isNaN(Date.parse(at))) return false
+  if (epochStartAt !== null && !atOrAfter(at, epochStartAt)) return false
+  return atOrAfter(at, sinceIso)
+}
+
+/**
+ * True-latest scan of one verdict kind for `ref` inside both windows (the
+ * `>=` PMR-5HTN tie: equal stamps, the later journal line wins).
+ */
+function latestVerdict<K extends GateVerdictEvent['kind']>(
+  events: readonly FlowRunEvent[],
+  ref: string,
+  sinceIso: string,
+  kind: K,
+): Extract<GateVerdictEvent, { kind: K }> | null {
+  type Match = Extract<GateVerdictEvent, { kind: K }>
+  let epochStartAt: string | null = null
+  let latestAt: string | null = null
+  let latest: Match | null = null
+  for (const event of events) {
+    if (event.ref !== ref) continue
+    if (event.kind === 'run-start') {
+      epochStartAt = event.at
+      latestAt = null
+      latest = null
+      continue
+    }
+    if (event.kind !== kind) continue
+    if (!verdictInWindow(event.at, epochStartAt, sinceIso)) continue
+    if (latestAt !== null && !atOrAfter(event.at, latestAt)) continue
+    latestAt = event.at
+    latest = event as Match
+  }
+  return latest
+}
+
+/** True when a flow_phase_complete receipt for validate landed at/after `at`. */
+function validateCompletedAfter(
+  events: readonly FlowRunEvent[],
+  ref: string,
+  at: string,
+): boolean {
+  for (const event of events) {
+    if (event.kind !== 'command-receipt') continue
+    if (event.ref !== ref) continue
+    if (event.command !== 'flow_phase_complete') continue
+    if (event.target !== 'validate') continue
+    if (atOrAfter(event.at, at)) return true
+  }
+  return false
+}
+
+export function gateVerdictsFromEvents(
+  events: readonly FlowRunEvent[],
+  ref: string,
+  sinceIso: string,
+): GateVerdicts {
+  let reviewBlockers: number | null = null
+  const review = latestVerdict(events, ref, sinceIso, 'review-verdict')
+  if (review !== null) {
+    reviewBlockers = review.blockersCount
+  }
+  let deviation: DeviationVerdict | null = null
+  const latest = latestVerdict(events, ref, sinceIso, 'deviation-verdict')
+  if (latest !== null) {
+    deviation = {
+      count: latest.deviationsCount,
+      accepted: validateCompletedAfter(events, ref, latest.at),
+    }
+  }
+  return { reviewBlockers, deviation }
+}
+
+/** Async wrapper for the settle dep (index.ts wires exactly this).
+ *  Fail-soft: an unreadable/missing journal is `null`, which the settle treats
+ *  as "no structured verdict anywhere" and answers through the note fallback. */
+export async function readGateVerdicts(
+  agentDir: string,
+  ref: string,
+  sinceIso: string,
+): Promise<GateVerdicts | null> {
+  const events = await readRunEvents(agentDir, ref)
+  if (events === null) return null
+  return gateVerdictsFromEvents(events, ref, sinceIso)
 }
 
 /** The FlowRunEvent member carrying a plan-eval-record (narrowed via Extract). */

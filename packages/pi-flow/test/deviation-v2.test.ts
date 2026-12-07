@@ -215,6 +215,16 @@ function gateDecisions(events: FlowRunEvent[]) {
   )
 }
 
+// PMR-RFYW: the deviation gate's published counts, in journal order.
+function deviationVerdicts(events: FlowRunEvent[]): number[] {
+  return events
+    .filter(
+      (event): event is Extract<FlowRunEvent, { kind: 'deviation-verdict' }> =>
+        event.kind === 'deviation-verdict',
+    )
+    .map((event) => event.deviationsCount)
+}
+
 const PINNED = {
   kind: 'step-start',
   phase: 'validate',
@@ -236,10 +246,19 @@ test('accepted verdict journals step-start then step-stop', async () => {
   assert.notEqual(result.isError, true)
   assert.deepEqual(v2View(h.events), [PINNED, VERDICT])
   // The v1 gate evidence stream is untouched: gate-target and gate-decision
-  // still bracket the step events on the SAME writer.
+  // still bracket the step events on the SAME writer. PMR-RFYW: the stream
+  // gains ONE new line — the first-class `deviation-verdict` count event the
+  // settle consumes for its route-back (the ticket's whole point: the tool
+  // knows the count, so it journals it instead of the loop scraping notes).
   assert.deepEqual(
     h.events.map((event) => event.kind),
-    ['gate-target', 'step-start', 'gate-decision', 'step-stop'],
+    [
+      'gate-target',
+      'step-start',
+      'deviation-verdict',
+      'gate-decision',
+      'step-stop',
+    ],
   )
 })
 
@@ -291,6 +310,41 @@ test('a parse failure journals no gate-decision at all', async () => {
   const result = await h.run()
   assert.equal(result.isError, true)
   assert.deepEqual(gateDecisions(h.events), [])
+})
+
+// AIDEV-NOTE: PMR-RFYW — the deviation gate's FIRST-CLASS verdict event. The
+// tool knows `deviations_count` at the seam that parses the artifact, so it
+// publishes the count for BOTH outcomes (0 included — the settle must be able
+// to tell "the gate published a clean verdict" from "the gate published
+// nothing", null vs 0). A parse failure publishes NOTHING: an error result is
+// not a verdict, and the settle then falls back to the note scan.
+test('the deviation gate publishes its count, zero included', async () => {
+  const clean = harness({
+    review: async () => artifact(ECHO, 'deviations_count: 0\n'),
+  })
+  await clean.run()
+  assert.deepEqual(deviationVerdicts(clean.events), [0])
+
+  const dirty = harness({
+    review: async () =>
+      artifact(
+        ECHO,
+        'deviations_count: 2\n' +
+          '- deviation: skipped retry budget | why: spec demands it (inferred: none) | src/retry.ts:12\n' +
+          '- deviation: missing audit note | why: D5 requires it (inferred: absent) | src/audit.ts:40\n',
+      ),
+  })
+  await dirty.run()
+  assert.deepEqual(deviationVerdicts(dirty.events), [2])
+})
+
+test('a deviation parse failure publishes no verdict event (the note fallback stays)', async () => {
+  const h = harness({
+    review: async () => artifact(ECHO, 'no count line at all\n'),
+  })
+  const result = await h.run()
+  assert.equal(result.isError, true)
+  assert.deepEqual(deviationVerdicts(h.events), [])
 })
 
 test('reviewer that echoed the wrong range journals the rerun wait', async () => {

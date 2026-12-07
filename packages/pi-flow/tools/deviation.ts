@@ -735,6 +735,31 @@ export function registerDeviationReviewTool(
         if (mapped.isError === true) {
           await journalGateRerun(params.ref)
         } else {
+          // AIDEV-NOTE: PMR-RFYW — the deviation gate's FIRST-CLASS verdict
+          // event. The tool parsed the artifact strictly, so it knows the
+          // count: journal it here and the validate settle routes back off
+          // THIS line instead of scraping the agent's note text (the eval-record
+          // pattern the ticket names as proven). Journal-only + best-effort
+          // (ISC-A-5: a failed write never changes the gate result); the
+          // PMR-SPND gate-decision above stays the human-chosen pass/fail
+          // surface — this line is the machine-readable count, present for 0
+          // too, which is what lets the settle distinguish "gate published"
+          // from "no verdict published" (null vs 0).
+          if (mapped.details.ok) {
+            try {
+              await journalGateEvent(
+                {
+                  kind: 'deviation-verdict',
+                  at: new Date().toISOString(),
+                  ref: params.ref,
+                  deviationsCount: mapped.details.deviationsCount,
+                },
+                writer,
+              )
+            } catch {
+              // best-effort — the gate verdict stands on its own
+            }
+          }
           // AIDEV-NOTE: PMR-SPND — gate-decision verdict semantics (human-
           // chosen, closed pass/fail vocabulary, ISC-A-1 — no new status):
           //   pass = the gate ran, the artifact parsed strictly, 0 deviations

@@ -315,6 +315,9 @@ class FlowLoopImpl implements FlowLoop {
       currentPhase: input.phase,
       awaitingOutcome: false,
       blockerRetries: 0,
+      // PMR-RFYW — the deviation gate's independent route-back budget (the
+      // field note in flow/loop-deps.ts explains why it is not journaled).
+      deviationRetries: 0,
       // PMR-54FN — benign re-arm counters (flow/loop-settle.ts rearmBenignSettle)
       // start at zero for the FIRST phase attempt; sendPhasePrompt resets them on
       // every later phase change. Deliberately not journaled (see the field note

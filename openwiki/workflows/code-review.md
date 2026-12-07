@@ -70,6 +70,22 @@ Beyond `/review`, validate runs one more gate (`packages/pi-flow/tools/`):
   route-back-to-implement wording (no human mid-run), everyone else the
   ask-the-human D5 decision (`tools/deviation.ts`, journaled autonomy bit,
   fail-closed read).
+- **Journal verdict events (PMR-RFYW).** Each validate gate publishes a
+  first-class run-journal event at the seam that parses its own artifact —
+  `review-verdict{blockersCount}` from the review tool's delivered-result path
+  (`review/verdict.ts:publishReviewVerdict`, pinned reviews only, never an
+  unverified one) and `deviation-verdict{deviationsCount}` from
+  `deviation_review` — beside the existing `eval-record` ledger. The validate
+  settle consumes those events for its route-backs (`run-state.ts:
+  gateVerdictsFromEvents`, wired as `FlowLoopDeps.readGateVerdicts`), one
+  independent budget per gate: review blockers spend `blockerRetries`,
+  deviations spend `deviationRetries`, eval rounds live in the `eval-record`
+  ledger. A deviation verdict followed by a `flow_phase_complete` receipt for
+  validate counts as accepted (the human D5 "accept" route) and never routes
+  back. Aven notes stay the human-facing record of what to fix — the old
+  `reviewed-at:` note scan (`aven/client.ts:readFreshBlockers`) is only the
+  fail-safe fallback for a run whose gate journalled no verdict. See
+  [pi-flow observability](../../docs/pi-flow-observability.md).
 - `code_review` (`tools/code-review.ts`, `code-review-parse.ts`) — since
   PMR-V31Z 7.2 a STANDALONE ad-hoc human-review tool, NOT a validate gate:
   no flow phase calls it and its verdict carries no run-journal authority.

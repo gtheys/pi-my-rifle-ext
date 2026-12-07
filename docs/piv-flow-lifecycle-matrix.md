@@ -110,11 +110,13 @@ now unmarked — they shipped.
 | external aven edit (outside process) | U → reconciled by the M consumers above (labels are claims, not proof) | same | same |
 | oneshot skill route (implement-plan-aven) | n/a — never writes lifecycle labels (status-only close-out) | same | same |
 
-### Route-back (validate → implement on fresh blockers)
+### Route-back (validate → implement on a gate verdict)
 
 | Entrypoint | Classification |
 | --- | --- |
-| live settle route-back | M — `hasFreshBlockers` + PMR-HG75 budget + two-label reset (existing, unchanged) |
+| live settle review gate | M — `review-verdict{blockersCount}` journal event → blocker budget + two-label reset; the PMR-4R5W `hasFreshBlockers` note scan is the FALLBACK only when no verdict was journalled (PMR-RFYW) |
+| live settle deviation gate | M — `deviation-verdict{deviationsCount}` journal event → its OWN budget (`deviationRetries`, independent of the blocker budget) + the same two-label reset; an accepted deviation (a `flow_phase_complete` receipt for validate after the verdict) is never routed back (PMR-RFYW) |
+| live settle eval gate | M — `eval-record` ledger → `evalRoundSuffix`, journal budget (PMR-XAS2, unchanged) |
 
 ### Landing route selection (SUPERSEDED by PMR-V31Z)
 

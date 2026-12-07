@@ -101,7 +101,7 @@ import {
   buildSemReviewGuidance,
   getSemToolAvailability,
 } from './sem-guidance.mjs'
-import { REVIEW_VERDICT_INSTRUCTIONS } from './verdict.ts'
+import { publishReviewVerdict, REVIEW_VERDICT_INSTRUCTIONS } from './verdict.ts'
 
 // State to track fresh session review (where we branched from).
 // Module-level state means only one review can be active at a time.
@@ -1958,6 +1958,25 @@ export default function reviewExtension(
         },
         { triggerTurn: true, deliverAs: 'steer' },
       )
+      // AIDEV-NOTE: PMR-RFYW — the review gate's FIRST-CLASS verdict event,
+      // published by the tool that holds the reviewer artifact. Every guard
+      // (no active flow, failed/unverified verdict, unparsable artifact,
+      // best-effort write) lives in review/verdict.ts publishReviewVerdict so
+      // the contract has one tested home; here the tool just hands over what
+      // it knows: the artifact, the active flow ref, and whether the verdict
+      // was verified against the pinned range.
+      await publishReviewVerdict({
+        artifact: result.summary,
+        ref: getActiveFlowRef(),
+        unverified: failed || verificationFailed,
+        // The pin is what makes a review a GATE review: buildReviewGatePin
+        // returns null for unpinnable targets (uncommitted / folder / custom),
+        // i.e. an ad-hoc review. Publishing its count could suppress the note
+        // fallback inside a validate window and let a blocked gate advance
+        // (fail-open), so only a pinned review is gate evidence.
+        pinned: pin !== null && pin !== undefined,
+        record: (event) => writer.record(event),
+      })
     })()
   }
 
