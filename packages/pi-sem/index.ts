@@ -282,20 +282,31 @@ export default function (pi: ExtensionAPI) {
       ),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
+      // AIDEV-NOTE: tsc 7 infers StringEnum's static type as unknown, so scope
+      // is narrowed with a runtime guard before reaching the narrowly-typed
+      // buildImpactArgs (core.mjs whitelists scope values itself).
+      let scope = 'all'
+      if (typeof params.scope === 'string') {
+        scope = params.scope
+      }
       onUpdate?.({
         content: [
           { type: 'text', text: `Running sem impact for ${params.entity}...` },
         ],
-        details: { entity: params.entity, scope: params.scope ?? 'all' },
+        details: { entity: params.entity, scope },
       })
-      const args = buildImpactArgs(params)
+      const args = buildImpactArgs({
+        entity: params.entity,
+        file: params.file,
+        scope,
+      })
       const result = await runSem(pi, ctx.cwd, args, signal)
       const payload = parseJson('sem impact', result.stdout)
       return formatJsonResult(
         'sem-impact',
         `sem impact (${params.entity})`,
         [
-          `- scope: ${params.scope ?? 'all'}`,
+          `- scope: ${scope}`,
           `- file: ${params.file ?? 'auto'}`,
           `- command: ${formatCommand(result.invocation, args)}`,
         ],
@@ -303,7 +314,7 @@ export default function (pi: ExtensionAPI) {
         {
           entity: params.entity,
           file: params.file,
-          scope: params.scope ?? 'all',
+          scope,
           command: formatCommand(result.invocation, args),
           commandSource: result.invocation.source,
         },
