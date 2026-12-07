@@ -639,18 +639,27 @@ export async function checkLockVerify(env: DoctorEnv): Promise<CheckResult[]> {
 // mirroring how a shell resolves PATH lookups (first hit wins).
 const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'acli', 'tuicr', 'sem']
 
-function isExecutableIn(pathDirs: string[], binary: string): boolean {
+// AIDEV-NOTE: PMR-7X8M — the first-hit PATH walk with shell semantics:
+// returns the first dir whose <binary> exists AND passes the X_OK probe,
+// or null when no dir resolves it. isExecutableIn below is the boolean
+// view of the same walk, so the two can never disagree about what "on
+// PATH" means.
+function firstExecutableDir(pathDirs: string[], binary: string): string | null {
   for (const dir of pathDirs) {
     const candidate = join(dir, binary)
     if (!existsSync(candidate)) continue
     try {
       accessSync(candidate, constants.X_OK)
-      return true
+      return dir
     } catch {
       // exists but not executable for this user — keep looking
     }
   }
-  return false
+  return null
+}
+
+function isExecutableIn(pathDirs: string[], binary: string): boolean {
+  return firstExecutableDir(pathDirs, binary) !== null
 }
 
 export function checkBinaries(env: DoctorEnv): CheckResult[] {
@@ -672,6 +681,30 @@ export function checkBinaries(env: DoctorEnv): CheckResult[] {
     ]
   }
   return [passRow('binaries', `all present: ${present.join(', ')}`)]
+}
+
+// AIDEV-NOTE: PMR-7X8M — warn-only shadow probe. The marker mirrors
+// mise.toml [env] _.path's first entry (keep both in sync): the distro's
+// designated pi lives under mise/installs/npm-earendil-works-pi-coding-agent.
+// First PATH hit wins (shell semantics); anything else resolving first
+// means a plain shell would run a foreign pi. Warnings never flip the exit
+// code (engine exitCode contract).
+const MISE_PI_DIR_MARKER = 'mise/installs/npm-earendil-works-pi-coding-agent'
+
+export function checkPiShadow(env: DoctorEnv): CheckResult[] {
+  const hit = firstExecutableDir(env.pathDirs, 'pi')
+  if (hit === null) {
+    return [passRow('pi shadow', 'no pi on PATH (see the pi row above)')]
+  }
+  if (hit.includes(MISE_PI_DIR_MARKER)) {
+    return [passRow('pi shadow', 'PATH resolves pi to the distro toolchain')]
+  }
+  return [
+    warnRow(
+      'pi shadow',
+      `pi on PATH resolves to ${join(hit, 'pi')} — outside the mise toolchain; it can shadow the distro pi in plain shells (prefer 'rifle pi')`,
+    ),
+  ]
 }
 
 type SettingsRead =
