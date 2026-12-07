@@ -8,8 +8,11 @@
 // Subcommands:
 //   setup-case <case-id> --arm A|B  scratch-clone the repo at the case base
 //                                   SHA, rewrite origin to the real GitHub
-//                                   URL, arm flowEval in the CLONE's own
-//                                   config, create a fresh aven replay ticket,
+//                                   URL, detect the base's config schema
+//                                   vintage (PMR-3SVS) and arm flowEval in
+//                                   the CLONE's own config (base-valid +
+//                                   armed sidecars for strict-vintage bases),
+//                                   create a fresh aven replay ticket,
 //                                   record the replay in replays.json
 //   run <case-id> --arm A|B         preflight the prompt-variant seam in the
 //                                   MAIN checkout, then launch interactive pi
@@ -19,7 +22,10 @@
 //   cleanup <case-id> | --all       close recorded PRs (gh, delete branch),
 //                                   delete the scratch clones, mark the replay
 //                                   tickets canceled — tickets and journals
-//                                   stay on disk as evidence
+//                                   stay on disk as evidence. Every ledger
+//                                   write reloads replays.json and merges by
+//                                   case+arm (PMR-3SVS) so a cleanup racing a
+//                                   finish write cannot drop the outcome.
 //   report [<ref>]                  read replays.json + every replay's run
 //                                   journal, compute the research metrics per
 //                                   case x arm (first-pass validate, blocker
@@ -49,7 +55,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -93,8 +99,9 @@ const PAGE_REASONS = ['escalation', 'human_ask_pending', 'subagent_ask_pending']
 // The clone-local config written by setup-case, verbatim from the plan: land
 // test command stays the repo default; the ONLY behavioral arm is flowEval on
 // the validate phase. Written unconditionally into the CLONE — never into the
-// main checkout.
-const CLONE_CONFIG = {
+// main checkout. For strict-vintage bases it is NOT what lands in
+// .pi/pi-flow/config.json first — see baseValidConfigFor (PMR-3SVS).
+export const CLONE_CONFIG = {
 	// AIDEV-NOTE: PMR-CQ35 4.2 — workRoots: [] is REQUIRED for bases that pin
 	// the pre-M4D5 schema (5563/M4D5/8YDK bases predate the mode-registry
 	// migration; their suites validate the checkout's own config and fail 134
@@ -106,6 +113,101 @@ const CLONE_CONFIG = {
 	landTestCommand: ['bun', 'run', 'test'],
 	modes: { personal: { features: { validate: { flowEval: true } } } },
 };
+
+// AIDEV-NOTE: PMR-3SVS 2 — config-vintage detection. The batch exposed two
+// schema generations that reject parts of CLONE_CONFIG when the CLONE's own
+// test suite validates its checkout config: pre-M4D5 bases REQUIRE top-level
+// workRoots (satisfied since 115343a, and their top level tolerates the new
+// keys), while the M4D5..E3HC generation carries a modes block whose STRICT
+// per-phase features block only knows `plan` — modes.*.features.validate is a
+// config error there (E3HC base c81b5ca threw, parking runs on asks and
+// painting 134/59 suite failures at base). classifyConfigVintage reads the
+// BASE commit's config.ts schema surface (git show, not date guesses) and
+// baseValidConfigFor returns the shape that survives that base's validation.
+// For 'strict-features' bases the flowEval arming then rides the run-time
+// swap in openConfigSwap (the mechanized E3HC-B trick): base-valid config on
+// disk whenever tests run, armed config only during the run-start window,
+// because the live extension reads config once at /flow start and journals
+// the per-phase feature snapshot that governs the gates afterwards.
+
+// Classifier markers, pinned against the real case-set bases (the same
+// properties classifyConfigVintage returns; verified on 545bae0/e85ad6f/
+// ff6f407/41e8a62 = pre-modes, c81b5ca = strict-features, HEAD = current):
+//   modes block          `^  modes: Type.` present in the config schema
+//   validate feature key `^    validate: Type.Optional(` inside the strict
+//                        per-phase features block (only post-E3HC has it)
+//   workRoots required   `^  workRoots: Type.Array(` — REQUIRED, i.e. not
+//                        wrapped in Type.Optional (the pre-M4D5 shape)
+export function classifyConfigVintage(configSource) {
+	const hasModesBlock = /^\s+modes: Type\./m.test(configSource);
+	const hasValidateFeature = /^\s+validate: Type\.Optional\(/m.test(configSource);
+	const workRootsRequired = /^\s+workRoots: Type\.Array\(/m.test(configSource);
+	if (hasModesBlock && hasValidateFeature) return 'current';
+	if (hasModesBlock) return 'strict-features';
+	if (workRootsRequired) return 'pre-modes';
+	return 'unknown';
+}
+
+// The config variant a base of the given vintage accepts. 'current' and
+// 'pre-modes' take CLONE_CONFIG verbatim (pre-modes top level is tolerant,
+// and workRoots: [] satisfies its required key); 'strict-features' gets the
+// merged shape minus the modes block — defaultMode/workRoots/landTestCommand
+// are all declared at that schema surface, so the live extension still gets
+// its land-test command and mode defaults while the base suite stays green.
+export function baseValidConfigFor(vintage) {
+	if (vintage === 'strict-features') {
+		const baseValid = { ...CLONE_CONFIG };
+		delete baseValid.modes;
+		return baseValid;
+	}
+	return CLONE_CONFIG;
+}
+
+// The sidecar the run-time swap (and a manual retry) toggles config.json
+// against. Written as plain node so it runs without bun in the clone.
+export const TOGGLE_FLOW_ARM_SOURCE = `#!/usr/bin/env node
+// AIDEV-NOTE: generated by scripts/flow-optimize.mjs (PMR-3SVS) for
+// strict-vintage replay clones only. Toggles this clone's .pi/pi-flow/
+// config.json between the base-valid variant (what the base's own suite
+// accepts; the default while tests run) and the armed variant (what the
+// LIVE pi-flow extension reads at /flow run start to journal flowEval into
+// the per-phase feature snapshot). The run driver arms before launching pi
+// and restores base-valid once the run-start event is journaled; before a
+// manual /flow rerun in the pane, re-arm first:
+//   node .pi/pi-flow/toggle-flow-arm.mjs armed
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const dir = dirname(fileURLToPath(import.meta.url));
+const live = join(dir, 'config.json');
+const mode = process.argv[2];
+if (mode === 'armed' || mode === 'base') {
+	writeFileSync(live, readFileSync(join(dir, mode === 'armed' ? 'config.armed.json' : 'config.base-valid.json')));
+	console.log('pi-flow: config.json set to the ' + mode + ' variant');
+} else if (mode === undefined) {
+	let current = null;
+	try {
+		current = readFileSync(live, 'utf8');
+	} catch {
+		current = null;
+	}
+	const same = (p) => {
+		try {
+			return readFileSync(p, 'utf8') === current;
+		} catch {
+			return false;
+		}
+	};
+	if (current === null) console.log('config.json: missing');
+	else if (same(join(dir, 'config.armed.json'))) console.log('config.json: armed');
+	else if (same(join(dir, 'config.base-valid.json'))) console.log('config.json: base-valid');
+	else console.log('config.json: custom (matches neither sidecar)');
+} else {
+	console.error('usage: node toggle-flow-arm.mjs [armed|base]');
+	process.exit(1);
+}
+`;
 
 const violations = [];
 function violation(step, msg) {
@@ -134,7 +236,8 @@ function render(cmd) {
 // — not even the read-only aven export — executes under --dry-run. The only
 // dry-run exceptions are pure file reads that produce the printed values
 // (case-set.md, replays.json) plus the read-only `git remote get-url` /
-// `git rev-parse` lookups that fill in printed URLs and HEAD.
+// `git rev-parse` / `git show <base>:packages/pi-flow/config.ts` lookups that
+// fill in printed URLs, HEAD, and the config-vintage detection.
 function makeRunner(sub, dryRun) {
 	function run(step, cmd, { cwd, capture = false } = {}) {
 		if (dryRun) {
@@ -218,6 +321,20 @@ function agentDir() {
 	// override, default ~/.pi/agent) without importing the pi package — this
 	// script stays dependency-free by design.
 	return process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
+}
+
+// AIDEV-NOTE: read-only base-commit lookup that dry-run DOES execute (same
+// exception class as originUrlOf): `git show` only fills in the printed /
+// planned config-vintage detection, it mutates nothing. Reading config.ts
+// from the base SHA instead of the clone's working tree means the detection
+// runs before any write and works under --dry-run, where no clone exists.
+function showBaseConfigSource(mainCheckout, baseSha) {
+	const res = spawnSync('git', ['-C', mainCheckout, 'show', `${baseSha}:packages/pi-flow/config.ts`], {
+		encoding: 'utf8',
+		maxBuffer: 16 * 1024 * 1024,
+	});
+	if (res.status !== 0) return null;
+	return res.stdout ?? '';
 }
 
 // ---------------------------------------------------------------------------
@@ -321,11 +438,42 @@ function findEntry(ledger, caseRef, arm) {
 	return ledger.replays.find((e) => e.case === caseRef && e.arm === arm);
 }
 
-function upsertEntry(ledger, patch, step) {
-	const idx = ledger.replays.findIndex((e) => e.case === patch.case && e.arm === patch.arm);
-	if (idx === -1) ledger.replays.push(patch);
-	else ledger.replays[idx] = { ...ledger.replays[idx], ...patch };
-	saveReplays(ledger, step);
+// Pure merge half of the reload-and-merge ledger contract: returns a NEW
+// ledger with `patch` merged into the entry identified by case+arm (appended
+// when absent). Exported for the race repro test (scripts/flow-optimize.
+// test.mjs). Null entries never match the identity and pass through.
+export function mergeLedgerPatch(ledger, patch) {
+	const replays = [...ledger.replays];
+	const idx = replays.findIndex((e) => e && e.case === patch.case && e.arm === patch.arm);
+	if (idx === -1) replays.push(patch);
+	else replays[idx] = { ...replays[idx], ...patch };
+	return { ...ledger, replays };
+}
+
+// AIDEV-NOTE: PMR-3SVS 1 — reload-and-merge replaces the old whole-snapshot
+// save (the 5563-A cleanup race). Interleaving it prevents: t0 cleanup loads
+// replays.json (entry has no outcome yet); t1 the supervisor's settle-
+// delayed finish write lands outcome=done + prNumber + landed; t2 cleanup
+// used to save its WHOLE stale t0 snapshot with cleanedAt added — t1 was
+// clobbered, the ledger showed no PR, and the real PR stayed open (worked
+// around by waiting ~20 s after done). EVERY ledger write now reloads the
+// file immediately before writing and merges the patch by case+arm, in all
+// four call sites (setup-case record, page marker, finish outcome, cleanup
+// cleanedAt), so an interleaved cross-process write survives in both
+// directions. Residual race: the load→save pair is not atomic, so two writes
+// landing within microseconds of each other could still lose one — five
+// orders of magnitude smaller than the cleanup-loop window this closes, and
+// both affected commands stay re-runnable. A corrupt reload fails loud
+// (loadReplays violation) and SKIPS the write rather than clobbering.
+function mergeUpsertEntry(patch, step) {
+	const fresh = loadReplays(step);
+	if (!fresh) {
+		console.error(
+			`flow-optimize: ${step}: skipping the ${REPLAYS_PATH} write — the ledger could not be re-read (see violations above)`,
+		);
+		return;
+	}
+	saveReplays(mergeLedgerPatch(fresh, patch), step);
 }
 
 // ---------------------------------------------------------------------------
@@ -440,6 +588,50 @@ function cloneDirFor(kase, arm) {
 	return join(REPLAYS_ROOT, `${kase.ref.toLowerCase()}-${arm.toLowerCase()}`);
 }
 
+// Vintage detection kept out of cmdSetupCase so the fail-loud paths stay
+// readable: null result means a violation was recorded (missing SHA or an
+// unrecognized schema surface — never a guessed vintage).
+function detectBaseVintage(mainCheckout, kase, step) {
+	const baseConfigSrc = showBaseConfigSource(mainCheckout, kase.baseSha);
+	if (baseConfigSrc === null) {
+		violation(
+			step,
+			`git show ${kase.baseSha}:packages/pi-flow/config.ts failed in ${mainCheckout} — cannot detect the base config vintage`,
+		);
+		return null;
+	}
+	const vintage = classifyConfigVintage(baseConfigSrc);
+	if (vintage === 'unknown') {
+		violation(
+			step,
+			`unrecognized config schema vintage at ${kase.baseSha} — neither the modes block nor the required-workRoots marker matched; refusing to guess the clone config`,
+		);
+		return null;
+	}
+	return vintage;
+}
+
+// The config writes of step (2), split out so current/pre-modes vintages
+// stay byte-identical to the pre-PMR-3SVS single write (CLONE_CONFIG verbatim
+// — baseValidConfigFor returns it unchanged) and only strict-features bases
+// grow the armed/base sidecars plus the toggle helper.
+function writeCloneConfig(runner, step, cloneDir, vintage) {
+	const configDir = join(cloneDir, '.pi', 'pi-flow');
+	runner.write(
+		`${step}:config`,
+		join(configDir, 'config.json'),
+		`${JSON.stringify(baseValidConfigFor(vintage))}\n`,
+	);
+	if (vintage !== 'strict-features') return;
+	runner.write(`${step}:config-armed`, join(configDir, 'config.armed.json'), `${JSON.stringify(CLONE_CONFIG)}\n`);
+	runner.write(
+		`${step}:config-base`,
+		join(configDir, 'config.base-valid.json'),
+		`${JSON.stringify(baseValidConfigFor(vintage))}\n`,
+	);
+	runner.write(`${step}:config-toggle`, join(configDir, 'toggle-flow-arm.mjs'), TOGGLE_FLOW_ARM_SOURCE);
+}
+
 function cmdSetupCase({ caseId, arm, dryRun, mainCheckout }) {
 	const step = 'setup-case';
 	const runner = makeRunner(step, dryRun);
@@ -455,6 +647,10 @@ function cmdSetupCase({ caseId, arm, dryRun, mainCheckout }) {
 	if (!originUrl) {
 		violation(step, `git remote get-url origin failed in ${mainCheckout} — cannot rewrite the clone's origin`);
 	}
+	// PMR-3SVS 2: detect the base's config schema vintage BEFORE anything is
+	// written — an unrecognized surface aborts setup instead of guessing a
+	// config the base suite would reject.
+	const vintage = kase ? detectBaseVintage(mainCheckout, kase, step) : null;
 	if (kase?.planPath && !existsSync(kase.planPath)) {
 		violation(step, `plan.md for ${kase.ref} not found on disk: ${kase.planPath}`);
 	}
@@ -474,6 +670,7 @@ function cmdSetupCase({ caseId, arm, dryRun, mainCheckout }) {
 	console.log(
 		`flow-optimize: ${step}: case ${kase.ref} (#${kase.num ?? '?'}) arm ${arm} — base ${kase.baseSha.slice(0, 12)}`,
 	);
+	console.log(`flow-optimize: ${step}: base config vintage ${vintage} (schema surface of ${kase.baseSha.slice(0, 12)})`);
 
 	// (1) scratch clone at the case base SHA.
 	runner.run(`${step}:clone`, ['git', 'clone', mainCheckout, cloneDir]);
@@ -484,12 +681,11 @@ function cmdSetupCase({ caseId, arm, dryRun, mainCheckout }) {
 	runner.run(`${step}:remote-url`, ['git', '-C', cloneDir, 'remote', 'set-url', 'origin', originUrl]);
 
 	// (2) arm flowEval in the CLONE's config — the main checkout's config is
-	// never touched; arming travels with the scratch clone only.
-	runner.write(
-		`${step}:config`,
-		join(cloneDir, '.pi', 'pi-flow', 'config.json'),
-		`${JSON.stringify(CLONE_CONFIG)}\n`,
-	);
+	// never touched; arming travels with the scratch clone only. For strict-
+	// vintage bases the LIVE file is the base-valid variant so the clone's own
+	// suite passes at all times; the armed variant lands as a sidecar and the
+	// run driver swaps it in only around the run-start snapshot (PMR-3SVS 2).
+	writeCloneConfig(runner, step, cloneDir, vintage);
 
 	// (3) fresh aven ticket (isolated, swappable — see seedReplayTicket).
 	const ref = seedReplayTicket(runner, { kase, arm, sourceRef: kase.ref, dryRun });
@@ -498,10 +694,13 @@ function cmdSetupCase({ caseId, arm, dryRun, mainCheckout }) {
 	if (dryRun) {
 		console.log(
 			`flow-optimize: ${step}: would update ${REPLAYS_PATH} — append ` +
-				`{case: ${kase.ref}, arm: ${arm}, ref: ${ref}, clone: ${cloneDir}, startedAt: <now>}`,
+				`{case: ${kase.ref}, arm: ${arm}, ref: ${ref}, clone: ${cloneDir}, configVintage: ${vintage}, startedAt: <now>}`,
 		);
 	} else if (ref) {
-		upsertEntry(ledger, { case: kase.ref, arm, ref, clone: cloneDir, startedAt: nowIso() }, step);
+		mergeUpsertEntry(
+			{ case: kase.ref, arm, ref, clone: cloneDir, configVintage: vintage, startedAt: nowIso() },
+			step,
+		);
 		console.log(
 			`flow-optimize: ${step}: recorded ${kase.ref} arm ${arm} → ticket ${ref}, clone ${cloneDir}`,
 		);
@@ -642,12 +841,17 @@ function cmdRun({ caseId, arm, dryRun, mainCheckout, timeoutMin, attachPane }) {
 			`flow-optimize: ${step}: would create a herdr tab (cwd=${entry.clone}${arm === 'B' ? ', env ' + envNote : ''}) and type: pi "/flow ${entry.ref} --yolo"`,
 		);
 		if (arm === 'A') console.log(`flow-optimize: ${step}: env ${envNote}`);
+		if (entry.configVintage === 'strict-features') {
+			console.log(
+				`flow-optimize: ${step}: strict-vintage swap — would write .pi/pi-flow/config.armed.json over the clone's config.json before launch, then restore config.base-valid.json once the first run-start event is journaled`,
+			);
+		}
 		console.log(
 			`flow-optimize: ${step}: would poll ${join(agentDir(), 'pi-flow', 'runs', `${entry.ref}.json`)} currentState every ${POLL_SECONDS}s, timeout ${timeoutMin}min`,
 		);
 		return;
 	}
-	superviseReplay(ledger, entry, { arm, timeoutMin, attachPane });
+	superviseReplay(entry, { arm, timeoutMin, attachPane });
 }
 
 // AIDEV-NOTE: PMR-CQ35 4.1 — pi --print cannot drive the flow loop: the
@@ -719,7 +923,10 @@ function herdrPane(args, step) {
 }
 
 // Fold the final journal verdict + PR evidence into the replay ledger entry.
-function recordOutcome(ledger, entry, { timedOut, startedAt }) {
+// PMR-3SVS 1: the ledger is no longer passed in — the write reloads and
+// merges, so a cleanup interleaving between run start and finish cannot drop
+// this record (nor can this record drop a concurrent cleanedAt marker).
+function recordOutcome(entry, { timedOut, startedAt }) {
 	const step = 'run';
 	const journal = readJournal(entry.ref);
 	const { state } = journalState(journal);
@@ -739,7 +946,7 @@ function recordOutcome(ledger, entry, { timedOut, startedAt }) {
 	};
 	if (evidence.prUrl) update.prUrl = evidence.prUrl;
 	if (evidence.prNumber !== undefined) update.prNumber = evidence.prNumber;
-	upsertEntry(ledger, update, step);
+	mergeUpsertEntry(update, step);
 	console.log(
 		`flow-optimize: ${step}: finished ${entry.case} arm ${entry.arm} — outcome ${outcome}` +
 			(evidence.prUrl ? `, PR ${evidence.prUrl}` : '') +
@@ -748,11 +955,102 @@ function recordOutcome(ledger, entry, { timedOut, startedAt }) {
 	return outcome;
 }
 
-function superviseReplay(ledger, entry, { arm, timeoutMin, attachPane }) {
+// AIDEV-NOTE: PMR-3SVS 2 — the run-time half of the strict-vintage config
+// swap (see classifyConfigVintage for the setup-side rationale). Sequence in
+// superviseReplay: arm (write config.armed.json over config.json) BEFORE pi
+// is launched so the live extension's /flow-start feature snapshot carries
+// flowEval; restore (write config.base-valid.json back) the moment the first
+// run-start event is visible in the journal — restoring earlier loses the
+// arming (the snapshot is taken as run-start is journaled), restoring later
+// only re-opens the window where the clone's own suite sees the modes block
+// it rejects. A retry epoch is journaled from whatever is on disk AT ITS OWN
+// start, which the driver cannot pre-arm (no signal precedes a human rerun),
+// so the poll loop warns and the toggle sidecar covers the manual re-arm.
+const ARM_RESTORE_WINDOW_MS = 90_000;
+
+function runStartCount(ref) {
+	return readJournalEvents(ref).filter((e) => e && e.kind === 'run-start').length;
+}
+
+// Returns null when the entry needs no swap (current/pre-modes vintage, or
+// legacy batch entries without configVintage), otherwise the swap state.
+export function openConfigSwap(entry, step) {
+	if (entry.configVintage !== 'strict-features') return null;
+	const dir = join(entry.clone, '.pi', 'pi-flow');
+	let armedText;
+	let baseText;
+	try {
+		armedText = readFileSync(join(dir, 'config.armed.json'), 'utf8');
+		baseText = readFileSync(join(dir, 'config.base-valid.json'), 'utf8');
+		writeFileSync(join(dir, 'config.json'), armedText);
+	} catch (err) {
+		violation(
+			step,
+			`strict-vintage swap could not arm ${join(dir, 'config.json')}: ${err?.message ?? err} — re-run setup-case or toggle with .pi/pi-flow/toggle-flow-arm.mjs armed before launching`,
+		);
+		return null;
+	}
+	console.log(
+		`flow-optimize: ${step}: strict-vintage base — armed clone config written; the base-valid config returns as soon as the run-start snapshot is journaled`,
+	);
+	return { armed: true, baseText, epochsAtRestore: 0 };
+}
+
+export function restoreConfigSwap(entry, swap, step, why) {
+	try {
+		writeFileSync(join(entry.clone, '.pi', 'pi-flow', 'config.json'), swap.baseText);
+		swap.armed = false;
+		swap.epochsAtRestore = runStartCount(entry.ref);
+		console.log(`flow-optimize: ${step}: base-valid clone config restored (${why})`);
+	} catch (err) {
+		violation(step, `restoring the base-valid clone config failed: ${err?.message ?? err}`);
+	}
+}
+
+// 1s-granularity wait for the first run-start event, restoring the base-valid
+// config the moment it lands (the feature snapshot has been taken). Lapsing
+// the window is not an error: the poll loop re-checks every tick.
+function awaitArmedSwapRestore(entry, swap, step) {
+	const deadline = Date.now() + ARM_RESTORE_WINDOW_MS;
+	while (swap.armed && Date.now() < deadline && runStartCount(entry.ref) === 0) {
+		spawnSync('sleep', ['1']);
+	}
+	if (swap.armed && runStartCount(entry.ref) >= 1) {
+		restoreConfigSwap(entry, swap, step, 'run-start journaled');
+	} else if (swap.armed) {
+		console.log(
+			`flow-optimize: ${step}: no run-start event within ${ARM_RESTORE_WINDOW_MS / 1000}s — keeping the armed config; every poll tick re-checks`,
+		);
+	}
+}
+
+// Per-tick swap upkeep (PMR-3SVS 2): late restore if the fast window lapsed,
+// and a loud reminder when a NEW run-start epoch was journaled from the
+// base-valid config (retry epochs re-snapshot from disk, and the driver
+// cannot pre-arm an un-signalled human rerun — the toggle sidecar does).
+function maintainConfigSwap(entry, swap, step) {
+	if (!swap) return;
+	if (swap.armed) {
+		if (runStartCount(entry.ref) >= 1) restoreConfigSwap(entry, swap, step, 'run-start journaled (late window)');
+		return;
+	}
+	const epochs = runStartCount(entry.ref);
+	if (epochs > swap.epochsAtRestore) {
+		console.log(
+			`flow-optimize: ${step}: WARNING — run-start epoch #${epochs} was journaled from the base-valid config; flowEval is NOT armed for it. Re-arm before rerunning /flow in the pane: node ${join(entry.clone, '.pi', 'pi-flow', 'toggle-flow-arm.mjs')} armed`,
+		);
+		swap.epochsAtRestore = epochs;
+	}
+}
+
+function superviseReplay(entry, { arm, timeoutMin, attachPane }) {
 	const step = 'run';
 	// Arm A leaves PI_FLOW_PROMPT_VARIANT fully unset — an empty string would
 	// not count as "unset" for the seam's env check; arm B's env rides the
 	// herdr tab (--env), so no child env is composed here at all.
+	// PMR-3SVS 2: arm the strict-vintage config BEFORE the pane types the pi
+	// command, so the /flow-start snapshot captures flowEval.
+	const swap = openConfigSwap(entry, step);
 	let pane = attachPane ?? null;
 	if (pane !== null) {
 		console.log(`flow-optimize: ${step}: attaching to existing pane ${pane} for ${entry.ref} — arm ${arm}, timeout ${timeoutMin}min`);
@@ -794,6 +1092,15 @@ function superviseReplay(ledger, entry, { arm, timeoutMin, attachPane }) {
 		finish();
 	});
 
+	// Fast restore window (PMR-3SVS 2): pi boots and journals run-start within
+	// seconds, so poll at 1s granularity until the armed→base-valid swap can
+	// happen, instead of leaving the modes block on disk for up to a full
+	// 30s poll tick of the main loop. If the window lapses the poll loop
+	// re-checks every tick and the clone simply waits.
+	if (swap) {
+		awaitArmedSwapRestore(entry, swap, step);
+	}
+
 	const startedAt = Date.now();
 	let lastKey = '';
 	let pagedKey = '';
@@ -802,11 +1109,13 @@ function superviseReplay(ledger, entry, { arm, timeoutMin, attachPane }) {
 		if (finished) return;
 		finished = true;
 		clearTimers();
-		const outcome = recordOutcome(ledger, entry, { timedOut, startedAt });
+		if (swap && swap.armed) restoreConfigSwap(entry, swap, step, 'run finished before the swap window closed');
+		const outcome = recordOutcome(entry, { timedOut, startedAt });
 		process.exit(outcome === 'done' && violations.length === 0 ? 0 : 1);
 	};
 
 	const poll = () => {
+		maintainConfigSwap(entry, swap, step);
 		const { state, reason } = journalState(readJournal(entry.ref));
 		const key = `${state}|${reason}`;
 		const elapsedMin = ((Date.now() - startedAt) / 60_000).toFixed(1);
@@ -819,11 +1128,7 @@ function superviseReplay(ledger, entry, { arm, timeoutMin, attachPane }) {
 		if (needsPage && key !== pagedKey) {
 			pagedKey = key;
 			loudPage(entry, state, reason);
-			upsertEntry(
-				ledger,
-				{ case: entry.case, arm: entry.arm, page: { state, reason, at: nowIso() } },
-				step,
-			);
+			mergeUpsertEntry({ case: entry.case, arm: entry.arm, page: { state, reason, at: nowIso() } }, step);
 		}
 		if (state === 'done' || state === 'halted') {
 			// Terminal in the journal: the interactive pane stays open (pi sits
@@ -892,7 +1197,7 @@ function cmdCleanup({ caseId, all, dryRun }) {
 			'A/B replay artifact — see report.md',
 			...ws,
 		]);
-		if (!dryRun) upsertEntry(ledger, { case: entry.case, arm: entry.arm, cleanedAt: nowIso() }, step);
+		if (!dryRun) mergeUpsertEntry({ case: entry.case, arm: entry.arm, cleanedAt: nowIso() }, step);
 	}
 	exitOnViolations(step);
 }
@@ -1717,14 +2022,24 @@ function parseArgs(argv, dryRunFromPrefix) {
 }
 
 const argv = process.argv.slice(2);
-if (argv.length === 0) {
-	usage();
-	process.exit(1);
-}
 
-try {
-	await dispatch(argv);
-} catch (err) {
-	console.error(`flow-optimize: unexpected failure: ${err?.message ?? err}`);
-	process.exit(1);
+// AIDEV-NOTE: PMR-3SVS — the bootstrap runs only on direct invocation, so
+// scripts/flow-optimize.test.mjs can import the pure seams
+// (mergeLedgerPatch, classifyConfigVintage, baseValidConfigFor, CLONE_CONFIG)
+// without executing a subcommand or tripping the empty-argv usage exit.
+const invokedDirectly =
+	process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (invokedDirectly) {
+	if (argv.length === 0) {
+		usage();
+		process.exit(1);
+	}
+
+	try {
+		await dispatch(argv);
+	} catch (err) {
+		console.error(`flow-optimize: unexpected failure: ${err?.message ?? err}`);
+		process.exit(1);
+	}
 }
