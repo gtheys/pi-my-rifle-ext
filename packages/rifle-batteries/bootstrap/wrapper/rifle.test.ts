@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -194,6 +195,25 @@ function makeFixture(
   }
 }
 
+// AIDEV-NOTE: PMR-7X8M — move the fixture's bare origin ahead of the local
+// clone from a throwaway second clone (unique new file per call, so pulls
+// never conflict with the fixture's untracked bin/rifle + install.sh).
+function pushUpstreamCommit(fix: Fixture, name: string): void {
+  const pusher = path.join(fix.base, `pusher-${name}`)
+  execFileSync('git', ['clone', path.join(fix.base, 'origin.git'), pusher])
+  writeFileSync(path.join(pusher, `${name}.md`), `# ${name}\n`, 'utf8')
+  execFileSync('git', ['add', `${name}.md`], { cwd: pusher })
+  execFileSync('git', [...GIT_IDENTITY, 'commit', '-m', name], { cwd: pusher })
+  execFileSync('git', ['push', 'origin', 'main'], { cwd: pusher })
+}
+
+function headOf(repo: string, ref = 'HEAD'): string {
+  return execFileSync('git', ['rev-parse', ref], {
+    cwd: repo,
+    encoding: 'utf8',
+  }).trim()
+}
+
 describe('bin/rifle', () => {
   it('is executable in the real checkout (exec-bit canary, ISC-1)', () => {
     const mode = lstatSync(path.join(REPO_ROOT, 'bin', 'rifle')).mode
@@ -378,6 +398,135 @@ describe('bin/rifle', () => {
       expect(result.code).toBe(1)
       expect(result.stderr).toContain('mise.jdx.dev')
       expect(existsSync(fix.miseLog)).toBe(false)
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('update has no --force flag and no lock-moving pi update (ISC-3, ISC-A-1)', () => {
+    const source = readFileSync(path.join(REPO_ROOT, 'bin', 'rifle'), 'utf8')
+    // AIDEV-NOTE: PMR-7X8M — judge executable lines only: the plan-mandated
+    // AIDEV-NOTE legitimately names `pi update` to document its absence.
+    const code = source
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n')
+    expect(code).not.toContain('--force')
+    expect(code).not.toContain('pi update')
+  })
+
+  it('update chains pull → mise run setup → install.sh and fast-forwards to origin (ISC-4)', () => {
+    const fix = makeFixture()
+    try {
+      pushUpstreamCommit(fix, 'upstream-new')
+      const before = headOf(fix.repo)
+      const result = fix.run(['update'])
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('==> 1/3')
+      expect(result.stdout).toContain('==> 2/3')
+      expect(result.stdout).toContain('==> 3/3')
+      expect(readFileSync(fix.miseLog, 'utf8')).toContain('run setup')
+      expect(readFileSync(fix.installLog, 'utf8')).toContain('install.sh')
+      const after = headOf(fix.repo)
+      expect(after).not.toBe(before)
+      expect(after).toBe(headOf(path.join(fix.base, 'origin.git'), 'main'))
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('update tolerates untracked files (ISC-3)', () => {
+    const fix = makeFixture()
+    try {
+      pushUpstreamCommit(fix, 'untracked-ok')
+      writeFileSync(path.join(fix.repo, 'stray.txt'), 'stray\n', 'utf8')
+      const result = fix.run(['update'])
+      expect(result.code).toBe(0)
+      expect(readFileSync(fix.installLog, 'utf8')).toContain('install.sh')
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('update refuses unstaged tracked changes before any step runs (ISC-3)', () => {
+    const fix = makeFixture()
+    try {
+      const before = headOf(fix.repo)
+      appendFileSync(path.join(fix.repo, 'README.md'), 'dirty\n', 'utf8')
+      const result = fix.run(['update'])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('tracked changes')
+      expect(result.stdout).not.toContain('==> 1/3')
+      expect(existsSync(fix.miseLog)).toBe(false)
+      expect(existsSync(fix.installLog)).toBe(false)
+      expect(headOf(fix.repo)).toBe(before)
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('update refuses staged tracked changes too (ISC-3)', () => {
+    const fix = makeFixture()
+    try {
+      const before = headOf(fix.repo)
+      appendFileSync(path.join(fix.repo, 'README.md'), 'staged\n', 'utf8')
+      execFileSync('git', ['add', 'README.md'], { cwd: fix.repo })
+      const result = fix.run(['update'])
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('tracked changes')
+      expect(result.stdout).not.toContain('==> 1/3')
+      expect(existsSync(fix.miseLog)).toBe(false)
+      expect(existsSync(fix.installLog)).toBe(false)
+      expect(headOf(fix.repo)).toBe(before)
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('update stops the chain when mise run setup fails (ISC-4)', () => {
+    const fix = makeFixture({ miseExitCode: 7 })
+    try {
+      const result = fix.run(['update'])
+      expect(result.code).toBe(7)
+      expect(result.stdout).toContain('==> 1/3')
+      expect(result.stdout).toContain('==> 2/3')
+      expect(result.stdout).not.toContain('==> 3/3')
+      expect(readFileSync(fix.miseLog, 'utf8')).toContain('run setup')
+      expect(existsSync(fix.installLog)).toBe(false)
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('update stops the chain when git pull --ff-only cannot fast-forward (ISC-4)', () => {
+    const fix = makeFixture()
+    try {
+      // AIDEV-NOTE: PMR-7X8M — a local commit alone still exits 0 (verified:
+      // strictly-ahead local is already a fast-forward situation). True
+      // divergence needs BOTH legs: an unpushed local commit AND a
+      // competing upstream commit.
+      writeFileSync(
+        path.join(fix.repo, 'local-divergence.md'),
+        'local\n',
+        'utf8',
+      )
+      execFileSync('git', ['add', 'local-divergence.md'], { cwd: fix.repo })
+      execFileSync(
+        'git',
+        [...GIT_IDENTITY, 'commit', '-m', 'local divergence'],
+        {
+          cwd: fix.repo,
+        },
+      )
+      pushUpstreamCommit(fix, 'remote-divergence')
+      const before = headOf(fix.repo)
+      const result = fix.run(['update'])
+      expect(result.code).not.toBe(0)
+      expect(result.stdout).toContain('==> 1/3')
+      expect(result.stdout).not.toContain('==> 2/3')
+      expect(existsSync(fix.miseLog)).toBe(false)
+      expect(existsSync(fix.installLog)).toBe(false)
+      expect(headOf(fix.repo)).toBe(before)
     } finally {
       fix.cleanup()
     }
