@@ -25,7 +25,7 @@ die() {
   exit 1
 }
 
-echo "==> 1/8 Checking prerequisites"
+echo "==> 1/9 Checking prerequisites"
 missing=0
 if ! command -v mise >/dev/null 2>&1; then
   echo "error: mise is not on PATH. Install it from https://mise.jdx.dev/getting-started.html" >&2
@@ -42,20 +42,20 @@ fi
 
 cd -- "$REPO_ROOT"
 
-echo "==> 2/8 Installing the pinned toolchain"
+echo "==> 2/9 Installing the pinned toolchain"
 mise install
 hash -r
 if ! command -v pi >/dev/null 2>&1; then
   die "pi is no longer on PATH after mise install. Add pi's bin directory to PATH and re-run ./install.sh."
 fi
 
-echo "==> 3/8 Installing repository dependencies and git hooks"
+echo "==> 3/9 Installing repository dependencies and git hooks"
 mise run setup
 
-echo "==> 4/8 Installing external pi packages"
+echo "==> 4/9 Installing external pi packages"
 mise run pi-install
 
-echo "==> 5/8 Registering this repository in $SETTINGS"
+echo "==> 5/9 Registering this repository in $SETTINGS"
 mkdir -p -- "$PI_AGENT_DIR"
 SETTINGS_TMP="$(mktemp "$PI_AGENT_DIR/.settings.json.install.XXXXXX")"
 settings_created=0
@@ -138,7 +138,7 @@ else
   settings_summary="unchanged; repository already registered"
 fi
 
-echo "==> 6/8 Linking agents/AGENTS.md"
+echo "==> 6/9 Linking agents/AGENTS.md"
 AGENTS_SOURCE="$REPO_ROOT/agents/AGENTS.md"
 AGENTS_TARGET="$PI_AGENT_DIR/AGENTS.md"
 [[ -f "$AGENTS_SOURCE" ]] || die "missing AGENTS source: $AGENTS_SOURCE"
@@ -162,14 +162,47 @@ else
   agents_summary="created symlink to $AGENTS_SOURCE"
 fi
 
-echo "==> 7/8 Verifying the installation (doctor)"
+echo "==> 7/9 Exposing the rifle wrapper on PATH"
+# AIDEV-NOTE: PMR-7X8M — idempotent, never clobbers: only ln -s when the
+# target is absent or dangling; an existing foreign link/file warns and
+# skips (same policy as the AGENTS.md step above). ~/.local/bin is created
+# on demand; a missing-PATH warning never fails the install.
+RIFLE_SOURCE="$REPO_ROOT/bin/rifle"
+RIFLE_TARGET="$HOME/.local/bin/rifle"
+[[ -f "$RIFLE_SOURCE" ]] || die "missing rifle wrapper: $RIFLE_SOURCE"
+mkdir -p -- "$HOME/.local/bin"
+if [[ -L "$RIFLE_TARGET" ]]; then
+  current_target="$(readlink "$RIFLE_TARGET")"
+  if [[ "$current_target" == "$RIFLE_SOURCE" ]]; then
+    rifle_summary="already linked to $RIFLE_SOURCE"
+  elif [[ -e "$RIFLE_TARGET" ]]; then
+    echo "warning: $RIFLE_TARGET points to $current_target; leaving the existing link unchanged." >&2
+    rifle_summary="skipped; existing symlink points elsewhere"
+  else
+    rm -- "$RIFLE_TARGET"
+    ln -s -- "$RIFLE_SOURCE" "$RIFLE_TARGET"
+    rifle_summary="repaired dangling symlink"
+  fi
+elif [[ -e "$RIFLE_TARGET" ]]; then
+  echo "warning: $RIFLE_TARGET is a real file; leaving it unchanged." >&2
+  rifle_summary="skipped; a real file already exists"
+else
+  ln -s -- "$RIFLE_SOURCE" "$RIFLE_TARGET"
+  rifle_summary="created symlink to $RIFLE_SOURCE"
+fi
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) echo "warning: $HOME/.local/bin is not on PATH — add it to use the 'rifle' command." >&2 ;;
+esac
+
+echo "==> 8/9 Verifying the installation (doctor)"
 # AIDEV-NOTE: doctor is read-only. Drift rows are warn-only and never block
 # install; exit 1 (hard failures) aborts here, before the summary.
 if ! mise exec -- bun run doctor; then
   die "doctor found problems (see the table above). Fix them and re-run ./install.sh."
 fi
 
-echo "==> 8/8 Bootstrap summary"
+echo "==> 9/9 Bootstrap summary"
 cat <<EOF
 ┌────────────────────────────────────────────────────────────
 │ pi distro bootstrap complete
@@ -179,6 +212,7 @@ cat <<EOF
 │ External packages: installed or already present
 │ settings.json:   $settings_summary
 │ AGENTS.md:       $agents_summary
+│ rifle:           $rifle_summary
 │
 │ Next: start pi to load the distro.
 └────────────────────────────────────────────────────────────
