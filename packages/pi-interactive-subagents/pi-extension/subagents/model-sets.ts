@@ -184,15 +184,21 @@ export interface KnownModelRef {
  * this is what makes bare ids ("claude-haiku") and gateway ids
  * ("zai/glm-5.3") resolve; (2) an exact provider/id match, split against
  * KNOWN providers longest-first because provider ids may themselves
- * contain '/'; (3) pi's fuzzy fallback — a registry id or name CONTAINS
- * the entry text (scoped to the named provider's models for prefixed
- * entries, whole catalog otherwise). Insane strings are SKIPPED, not
- * flagged: invalidModelSetEntries already warns for those agents and no
- * agent may be double-warned. The check is deliberately NOT authoritative
- * — claude-kind agents (cli: claude) take bare names the pi registry can
- * never validate, and fuzzy edge cases exist — so callers word their
- * warnings "may fail to spawn", never "will". The spawn path is untouched
- * and never gated on it.
+ * contain '/' — that is the splitProviderPrefix mirror below); (3) pi's
+ * fuzzy fallback — a registry id or name CONTAINS the entry text (scoped to
+ * the named provider's models for prefixed entries, whole catalog
+ * otherwise); (4) PMR-S8QX: when the whole text fails to match, a VALID
+ * thinking suffix is split off (splitThinkingSuffix mirror of pi's
+ * resolveText recursion under thinkingSuffix "strict" — the --model seam,
+ * resolveCliModel) and the base is retried, so "claude-haiku-4.5:high" and
+ * "openrouter/kimi:low" resolve like the child does while an invalid or
+ * wrongly-cased suffix stays part of the id and still flags. Insane
+ * strings are SKIPPED, not flagged: invalidModelSetEntries already warns
+ * for those agents and no agent may be double-warned. The check is
+ * deliberately NOT authoritative — claude-kind agents (cli: claude) take
+ * bare names the pi registry can never validate, and fuzzy edge cases
+ * exist — so callers word their warnings "may fail to spawn", never
+ * "will". The spawn path is untouched and never gated on it.
  */
 export function unknownModelSetEntries(
   entries: Record<string, string>,
@@ -210,6 +216,22 @@ export function unknownModelSetEntries(
 
 /** pi selectReference mirror: can the child resolve this entry text? */
 function entryResolvesInCatalog(
+  entry: string,
+  knownModels: ReadonlyArray<KnownModelRef>,
+): boolean {
+  // pi resolveText order: match the WHOLE text first; only a failed whole
+  // text falls through to the thinking-suffix strip.
+  if (entryTextMatchesCatalog(entry, knownModels)) return true
+  const thinking = splitThinkingSuffix(entry)
+  if (thinking === undefined) return false
+  // pi strips a valid suffix and recursively resolves the base, so stacked
+  // valid suffixes strip too ("model:high:off"); the base is strictly
+  // shorter, so this terminates.
+  return entryResolvesInCatalog(thinking.base, knownModels)
+}
+
+/** One resolveText pass over the entry: raw id, provider-prefixed, fuzzy. */
+function entryTextMatchesCatalog(
   entry: string,
   knownModels: ReadonlyArray<KnownModelRef>,
 ): boolean {
@@ -283,4 +305,36 @@ function splitProviderPrefix(
     }
   }
   return best
+}
+
+// AIDEV-NOTE (PMR-S8QX): pi VALID_THINKING_LEVELS + isValidThinkingLevel
+// (pi-coding-agent dist/cli/args.js) — an EXACT, case-sensitive match; the
+// suffix compares against the raw case, unlike the id matching above which
+// is lowercased.
+const VALID_THINKING_LEVELS: ReadonlySet<string> = new Set([
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+])
+
+/**
+ * pi splitThinkingSuffix mirror, verbatim semantics (pi-coding-agent
+ * dist/core/model-resolver.js): split at the LAST colon and only when the
+ * suffix is exactly one of pi's thinking levels — anything else (no colon,
+ * an invalid level like "turbo", wrong case like "HIGH", an empty suffix)
+ * leaves the text unsplit, matching pi's strict resolution where an
+ * invalid suffix stays part of the id and the id fails to resolve.
+ */
+function splitThinkingSuffix(
+  text: string,
+): { base: string; thinkingLevel: string } | undefined {
+  const colonIndex = text.lastIndexOf(':')
+  if (colonIndex === -1) return undefined
+  const suffix = text.substring(colonIndex + 1)
+  if (!VALID_THINKING_LEVELS.has(suffix)) return undefined
+  return { base: text.substring(0, colonIndex), thinkingLevel: suffix }
 }
