@@ -46,12 +46,20 @@ interface Fixture {
   wrapper: string
   installLog: string
   miseLog: string
-  run: (args: string[], entry?: string) => RunResult
+  noMiseBin: string
+  run: (
+    args: string[],
+    entry?: string,
+    extraEnv?: Record<string, string>,
+  ) => RunResult
   cleanup: () => void
 }
 
-function makeFixture(options: { installExitCode?: number } = {}): Fixture {
+function makeFixture(
+  options: { installExitCode?: number; miseExitCode?: number } = {},
+): Fixture {
   const installExitCode = options.installExitCode ?? 0
+  const miseExitCode = options.miseExitCode ?? 0
   const base = mkdtempSync(path.join(tmpdir(), 'rifle-wrapper-'))
   const originGit = path.join(base, 'origin.git')
   const repo = path.join(base, 'repo')
@@ -87,7 +95,8 @@ function makeFixture(options: { installExitCode?: number } = {}): Fixture {
   )
   chmodSync(installSh, 0o755)
 
-  // stub mise: logs argv, always exits 0 (subtasks 1.2/1.3 exercise it)
+  // stub mise: logs argv, honors the doctor/pi spec knobs, then exits with
+  // the fixture-configured code (subtask 1.3 exercises the rest)
   mkdirSync(stubDir, { recursive: true })
   const miseStub = path.join(stubDir, 'mise')
   writeFileSync(
@@ -95,12 +104,33 @@ function makeFixture(options: { installExitCode?: number } = {}): Fixture {
     [
       '#!/usr/bin/env bash',
       `printf '%s\\n' "$*" >> ${JSON.stringify(miseLog)}`,
-      'exit 0',
+      // AIDEV-NOTE: PMR-7X8M — env knobs set on the child by the specs:
+      // RIFLE_TEST_MISE_PI_MISSING fails the `pi --version` probe (simulates
+      // a missing pi); RIFLE_TEST_MISE_PI_EXIT codes a real pi call so the
+      // wrapper must propagate pi's own exit code, not the refusal.
+      'if [[ -n "$RIFLE_TEST_MISE_PI_MISSING" && "$*" == *pi\\ --version* ]]; then',
+      '  exit 1',
+      'fi',
+      'if [[ -n "$RIFLE_TEST_MISE_PI_EXIT" && "$*" == *\\ pi* && "$*" != *--version* ]]; then',
+      '  exit "$RIFLE_TEST_MISE_PI_EXIT"',
+      'fi',
+      `exit ${miseExitCode}`,
       '',
     ].join('\n'),
     'utf8',
   )
   chmodSync(miseStub, 0o755)
+
+  // PATH stub WITHOUT mise (for the require_mise specs): only the externals
+  // bin/rifle needs before its guard. mise is a real /usr/bin binary on dev
+  // machines, so omitting the stub is not enough — the child PATH must not
+  // contain it at all. Node resolves 'bash' via the child env PATH, hence
+  // the bash symlink.
+  const noMiseBin = path.join(base, 'no-mise-bin')
+  mkdirSync(noMiseBin, { recursive: true })
+  for (const tool of ['bash', 'realpath', 'dirname']) {
+    symlinkSync(path.join('/usr/bin', tool), path.join(noMiseBin, tool))
+  }
 
   // AIDEV-NOTE: PMR-7X8M — spawn via execFileSync, NOT execFile:
   // desktop-notify/notify.test.ts installs a process-global
@@ -110,11 +140,19 @@ function makeFixture(options: { installExitCode?: number } = {}): Fixture {
   // the actual module — the exact house precedent sudo/index.test.ts uses
   // ("real fake binaries on a tmpdir PATH, NOT mock.module"). Exit status
   // comes from error.status; stdout/stderr are captured as strings.
-  const run = (args: string[], entry: string = wrapper): RunResult => {
+  const run = (
+    args: string[],
+    entry: string = wrapper,
+    extraEnv: Record<string, string> = {},
+  ): RunResult => {
     try {
       const stdout = execFileSync('bash', [entry, ...args], {
         cwd: repo,
-        env: { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ''}` },
+        env: {
+          ...process.env,
+          PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+          ...extraEnv,
+        },
         timeout: 30_000,
         encoding: 'utf8',
       })
@@ -144,7 +182,16 @@ function makeFixture(options: { installExitCode?: number } = {}): Fixture {
     rmSync(base, { recursive: true, force: true })
   }
 
-  return { base, repo, wrapper, installLog, miseLog, run, cleanup }
+  return {
+    base,
+    repo,
+    wrapper,
+    installLog,
+    miseLog,
+    noMiseBin,
+    run,
+    cleanup,
+  }
 }
 
 describe('bin/rifle', () => {
@@ -219,6 +266,118 @@ describe('bin/rifle', () => {
       const result = fix.run(['install'])
       expect(result.code).toBe(3)
       expect(readFileSync(fix.installLog, 'utf8')).toContain('install.sh')
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('doctor runs the pinned bun doctor through mise (ISC-5)', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run(['doctor'])
+      expect(result.code).toBe(0)
+      const lines = readFileSync(fix.miseLog, 'utf8')
+        .split('\n')
+        .filter((line) => line.length > 0)
+      expect(lines).toContain('exec -- bun run doctor')
+      expect(existsSync(fix.installLog)).toBe(false)
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('doctor forwards args to the mise bun doctor (ISC-5)', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run(['doctor', '--no-drift'])
+      expect(result.code).toBe(0)
+      const lines = readFileSync(fix.miseLog, 'utf8')
+        .split('\n')
+        .filter((line) => line.length > 0)
+      expect(lines).toContain('exec -- bun run doctor --no-drift')
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('doctor propagates the mise exit code (ISC-5)', () => {
+    const fix = makeFixture({ miseExitCode: 5 })
+    try {
+      const result = fix.run(['doctor'])
+      expect(result.code).toBe(5)
+      expect(readFileSync(fix.miseLog, 'utf8')).toContain(
+        'exec -- bun run doctor',
+      )
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('pi probes the mise pi, then forwards args to it (ISC-6)', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run(['pi', 'hello', 'world'])
+      expect(result.code).toBe(0)
+      const lines = readFileSync(fix.miseLog, 'utf8')
+        .split('\n')
+        .filter((line) => line.length > 0)
+      expect(lines[0]).toBe('exec -- pi --version')
+      expect(lines.at(-1)).toBe('exec -- pi hello world')
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('pi refuses with a rifle install remedy when the mise pi is missing (ISC-6)', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run(['pi', 'hello', 'world'], fix.wrapper, {
+        RIFLE_TEST_MISE_PI_MISSING: '1',
+      })
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('rifle install')
+      // only the probe ran — the refusal fired before any real pi call
+      const lines = readFileSync(fix.miseLog, 'utf8')
+        .split('\n')
+        .filter((line) => line.length > 0)
+      expect(lines).toEqual(['exec -- pi --version'])
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('pi propagates its own exit code instead of the missing-pi refusal (ISC-6)', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run(['pi', 'hello', 'world'], fix.wrapper, {
+        RIFLE_TEST_MISE_PI_EXIT: '42',
+      })
+      expect(result.code).toBe(42)
+      expect(result.stderr).not.toContain('rifle install')
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('doctor dies pointing at the mise install docs when mise is missing', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run(['doctor'], fix.wrapper, { PATH: fix.noMiseBin })
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('mise.jdx.dev')
+      expect(existsSync(fix.miseLog)).toBe(false)
+    } finally {
+      fix.cleanup()
+    }
+  })
+
+  it('pi dies pointing at the mise install docs when mise is missing', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run(['pi'], fix.wrapper, { PATH: fix.noMiseBin })
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('mise.jdx.dev')
+      expect(existsSync(fix.miseLog)).toBe(false)
     } finally {
       fix.cleanup()
     }
