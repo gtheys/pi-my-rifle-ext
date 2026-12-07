@@ -303,7 +303,19 @@ phases, never the model.
   exactly as before.
 - **Flags are two-token and trailing** (`parseFlowArgs`, `flow/args.ts:53`):
   `/flow <ref> --yolo` skips the receipt gates (personal mode only — work
-  refuses at loop start, `flow/loop.ts:251`); `/flow <ref> --autonomous`
+  refuses at loop start, `flow/loop.ts:251`). A yolo run also stops PARKING on
+  questions when the operator declares a policy: the `yoloAskPolicy` rules
+  (`config.ts`, strict `{id, pattern, answer}` list) are resolved once at
+  `/flow` start and frozen on the `run-start` journal (`askPolicy`), and
+  `flow/ask-policy.ts` short-circuits any `ask_user_question` whose question
+  contains a rule's `pattern` (case-insensitive substring, first rule in list
+  order wins) — journalling `ask-answer{ruleId}` BEFORE delivering the answer,
+  so batch/replay arms resolve a known conflict class identically instead of
+  waiting on ad-hoc human answers. Everything else still pages: a policy miss,
+  a non-yolo run and a tool-owned (nested) ask (the code_review gate keeps its
+  human verdict). Mid-flow config edits change nothing — the journal is the
+  freeze boundary (`mergeSeedAskPolicy`, `flow/resume.ts`); see
+  [`pi-flow-observability.md`](pi-flow-observability.md); `/flow <ref> --autonomous`
   (PMR-CPZK) starts a self-driving work-mode run, enabled per run by the flag
   or always-on via the `modes.work.autonomous` config (`resolveAutonomy`,
   `flow/args.ts:35`; the config is read work-scoped — PMR-ZNDM: personal runs

@@ -55,6 +55,7 @@ import {
   resolveModeWithRegistry,
   resolveNotifySettings,
   resolveRunServerEnabled,
+  resolveYoloAskPolicy,
   saveViewerPlacement,
 } from './config.ts'
 import {
@@ -71,6 +72,13 @@ import {
   resolveAutonomy,
 } from './flow/args.ts'
 import { createAskEmitter } from './flow/ask-emitter.ts'
+// AIDEV-NOTE: PMR-MJ3Q — the yolo ask-answer policy: the run-start snapshot
+// writer (askPolicySnapshotForJournal) and the tool_call interceptor
+// (createAskAutoAnswer). Contract + registration-order rule live in that module.
+import {
+  askPolicySnapshotForJournal,
+  createAskAutoAnswer,
+} from './flow/ask-policy.ts'
 import { spawnJournalTarget } from './flow/attribution.ts'
 import {
   consumeAwaitingSpecApproval,
@@ -139,6 +147,7 @@ import {
   trackingRef,
 } from './flow/ref-kind.ts'
 import {
+  mergeSeedAskPolicy,
   mergeSeedFeatures,
   mergeSeedInput,
   resumeSeedFromEvents,
@@ -298,6 +307,7 @@ export {
   resolveMode,
   resolveNotifySettings,
   resolveRunServerEnabled,
+  resolveYoloAskPolicy,
   saveViewerPlacement,
 } from './config.ts'
 
@@ -1722,6 +1732,37 @@ export default function (
     now: () => new Date().toISOString(),
     renewLease: (ref) => loop.renewLiveWaitLease(ref),
   })
+  // AIDEV-NOTE: PMR-MJ3Q — the yolo ask-answer policy interceptor (see
+  // flow/ask-policy.ts for the full contract: config rules frozen on run-start,
+  // read fail-closed from the journal). REGISTRATION ORDER IS LOAD-BEARING: this
+  // handler is wired BEFORE askEmitter.onToolCall because pi's emitToolCall
+  // (extensions/runner.js) runs handlers in registration order and RETURNS at the
+  // first block — so a policy hit short-circuits the ask before the emitter can
+  // journal state-change{waiting_human, human_ask_pending}, arm the live-wait
+  // lease or start its heartbeat for a wait nobody is waiting on. A miss (or a
+  // non-yolo run, or a nested tool-owned ask) returns undefined here and the
+  // emitter parks the run exactly as before PMR-MJ3Q — that pin lives in
+  // test/ask-policy.test.ts. Journal writes ride THE wrapped fan-out writer
+  // (single-writer rule, same note as the emitter above), and `notify` rides the
+  // late-bound notifyUser holder (session_start populates it before any turn).
+  const askAutoAnswer = createAskAutoAnswer({
+    getActiveRef: () => loop.activeRef(),
+    writer,
+    readEvents: (ref) => readRunEvents(getAgentDir(), ref),
+    now: () => new Date().toISOString(),
+    notify: (message, level) => {
+      if (notifyUser !== null) {
+        notifyUser(message, level)
+      }
+    },
+    // PMR-MJ3Q — feed the PMR-54FN evidence window: a blocked policy answer is
+    // an `isError` transcript result the message_end read cannot see, so without
+    // this a turn ending on a policy answer would halt label_miss instead of
+    // re-arming like the human answer it replaces (settleEvidence is built
+    // above, before the loop and these hooks).
+    onAnswered: () => settleEvidence.observePolicyAnswer(),
+  })
+  pi.on('tool_call', (event) => askAutoAnswer.onToolCall(event))
   pi.on('tool_call', askEmitter.onToolCall)
   pi.on('tool_result', askEmitter.onToolFinalized)
   pi.on('tool_execution_end', askEmitter.onToolFinalized)
@@ -3061,6 +3102,22 @@ export default function (
       const journalFeatures = featuresSnapshotForJournal(mode, runFeatures)
       if (journalFeatures !== undefined) {
         runStartEvent.features = journalFeatures
+      }
+      // AIDEV-NOTE: PMR-MJ3Q — the ask-answer POLICY freeze, written at the
+      // same seam and under the same contract as the features snapshot: the
+      // freshly resolved config list (resolveYoloAskPolicy) loses to the
+      // JOURNALED one (mergeSeedAskPolicy) so a restart of a live run keeps the
+      // epoch's rules, and askPolicySnapshotForJournal OMITS the key for the
+      // empty list — a default-config run-start line stays byte-identical to
+      // the pre-MJ3Q shape. This is the ONLY live config read of the policy;
+      // flow/ask-policy.ts reads the journal from here on (freeze boundary).
+      const runAskPolicy = mergeSeedAskPolicy(
+        resolveYoloAskPolicy(config),
+        seed,
+      )
+      const journalAskPolicy = askPolicySnapshotForJournal(runAskPolicy)
+      if (journalAskPolicy !== undefined) {
+        runStartEvent.askPolicy = journalAskPolicy
       }
       // Omit the title key entirely when unresolved (never write undefined)
       // so old journals and title-less runs stay byte-identical.

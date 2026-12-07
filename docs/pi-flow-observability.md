@@ -142,6 +142,8 @@ only release, exactly the PMR-422Q latch rule that keeps `spec_approval_pending`
 - `step-start` / `step-stop` — `{kind, at, ref, phase, step}` — **journal-only** (`isJournalOnlyEvent` true), like
   `main-session`/`spawn-record`/`step-output`: boundary evidence, never modelled in the projection.
 - `eval-record` — `{kind, at, ref, tool: 'flow_eval', outcome: 'passed' | 'below' | 'escalate', attempts, score, threshold, baseSha, headSha, diffSha256}` — **journal-only** (PMR-XAS2): the `flow_eval` budget ledger, last-wins per ref. Consumers scan the raw journal via the pure folds `latestEvalSince` / `evalAttemptsSinceRunStart` (`run-state.ts`); the projection never models it, old readers ignore the unknown kind, and the sha triple pins the exact diff bytes scored (`outcome: 'escalate'` = the 3rd below-threshold score; the settle halt it feeds is `eval_budget_exhausted`).
+- `ask-answer` — `{kind, at, ref, ruleId, question, answer, toolCallId}` — **journal-only** (PMR-MJ3Q): one ask the journaled yolo ask-answer policy resolved WITHOUT a human. Written by the `tool_call` interceptor (`flow/ask-policy.ts::createAskAutoAnswer`) BEFORE the answer is delivered, so an arm never carries an unexplained answer and a replay can diff which rule fired per question. The policy itself is a `run-start` freeze field (see §run-start records), never live config at read time. `question`/`answer` are the matched ask text and the fixed answer as delivered — evidence for the batch report, never a gate input, and never projected.
+
 - `review-verdict` — `{kind, at, ref, blockersCount}` and `deviation-verdict` — `{kind, at, ref, deviationsCount}` — **journal-only** (PMR-RFYW): the validate gates' structured route-back evidence, each published by the gate tool that PARSES the artifact (the review tool's delivered-result seam via `publishReviewVerdict` — pinned reviews only, so an ad-hoc unpinned `/review` is never gate evidence — and the `deviation_review` tool's verdict fork) rather than by note text. Consumers scan the raw journal through the pure fold `gateVerdictsFromEvents` / the dep `readGateVerdicts`, which bound every read by BOTH the latest `run-start` (a superseded run's verdict is invisible) and the caller's validate window (an earlier round's verdict never retriggers). `null` = the gate published nothing — and only then does the settle fall back to the PMR-4R5W lenient blockers-note scan. A `flow_phase_complete` receipt for validate landing AFTER a `deviation-verdict` marks that verdict accepted, so the D5 human "accept" route is never undone by a route-back. The deviation route-back carries its OWN budget (distinct from `blockerRetries`); its exhaustion halt reuses the closed reason `retry_budget_exhausted` (PMR-54FN precedent: no new vocabulary value, so the metric label set is unchanged).
 
 ## 4. The three-renderer architecture + data flow
@@ -208,6 +210,7 @@ session has. See §8.
 | `tools/run-attempt.ts` escalation outcome | `state-change{waiting_human, escalation}` (escalate only) | `deps.journalV2` → writer (wrapped) |
 | `tools/deviation.ts` `journalGateEvent` | pin → `step-start{validate.deviation}`, verdict → `step-stop`, rerun → `state-change{waiting_machine, deviation_gate_rerun}` | `journalGateEvent(event, writer)` → `writer.record` (wrapped) |
 | `flow/ask-emitter.ts` generic ask emitter (wired in `index.ts` on the `tool_call` / `tool_result` / `tool_execution_end` hooks) | any `ask_user_question` while a run is bound → `state-change{waiting_human, human_ask_pending}` **before** the ask blocks; `state-change{running}` (no reason) when the call finalizes | `pi.on(...)` hooks → `writer.record` (wrapped, same seam as the code-review gate) |
+| `flow/ask-policy.ts` yolo ask-answer interceptor (PMR-MJ3Q; wired in `index.ts` on `tool_call`, registered **before** the generic ask emitter above) | a policy-matched `ask_user_question` in a CURRENTLY-YOLO run → `ask-answer{ruleId}` and the call is BLOCKED with the policy answer as its `reason` (so NO `waiting_human{human_ask_pending}` is ever journalled — pi stops the handler chain at the first block); a miss / non-yolo / nested ask → nothing, the ask parks as today | `pi.on('tool_call')` → `writer.record` (wrapped) |
 
 Two **audited, deliberately unrouted** fallbacks: `run-attempt.ts`'s direct `recordRunEvent` attempt-ledger fallback
 writes `attempt-record` (not a v2 kind), and `flow-submit.ts`'s fallback writes `step-output` (not a v2 kind); both
@@ -979,6 +982,16 @@ ref (journal filename, aven ops); `PI_FLOW_TRACK_REF` and `PI_FLOW_MODE` are sta
 `StampExtras`), cleared with the rest, and forwarded to workers by `applyFlowEnv`. The `run-start` journal event carries
 `trackRef`; `/flow-cost`, the auto push and the v2 gauges all read it from the LAST run-start (old journals: aven ref, personal).
 So the v2 `ref` label is the tracking ref, exactly like the cost family.
+
+**Ask-answer policy freeze (PMR-MJ3Q).** The `run-start` event also carries `askPolicy` — the `yoloAskPolicy` rules
+resolved from config (`config.ts::resolveYoloAskPolicy`) at the `/flow` entry, journalled once by
+`askPolicySnapshotForJournal` (`flow/ask-policy.ts`) with the same omit-when-default discipline as the `features`
+snapshot: an empty resolved list OMITS the key, so a default-config `run-start` line stays byte-identical to the
+pre-MJ3Q shape. That is the freeze boundary — the interceptor reads the JOURNAL (`askPolicyFromEvents`, last
+run-start wins per ref, corrupt snapshot → fail closed) and never config, and a restart re-journals the FROZEN rules
+(`mergeSeedAskPolicy`, `flow/resume.ts`) even after the operator edits the list away, so a mid-flow config edit can
+neither start nor stop auto-answering a live run. An absent key therefore means "frozen: never auto-answer", not
+"fall back to config".
 
 **Telemetry.** `flow.ref` = tracking ref (so phase/session/step span names and every dashboard automatically show the Jira key),
 `flow.aven_ref` when different, `flow.mode`, and `flow.url` = `telemetry.jiraBaseUrl` + Jira key (work mode only; the config

@@ -2640,3 +2640,159 @@ test('flow handler: personal non-yolo resume with review-passed starts at feedba
   })
   writeFileSync(HANDLER_LABELS, '')
 })
+
+// --- PMR-MJ3Q: the journaled yolo ask-answer policy at the REAL seams ---
+// AIDEV-NOTE: Handler-level pins for the two halves of PMR-MJ3Q that the
+// module-level suite (test/ask-policy.test.ts) cannot reach:
+//   1. the /flow entry journals the config policy ON the run-start event (the
+//      freeze write seam, index.ts runStartEvent), and a restart of a live run
+//      re-journals the FROZEN rules even after the config was edited away —
+//      the same journaled-wins proof mergeSeedAskPolicy gives at the pure level;
+//   2. the tool_call hook ORDER: index.ts registers the policy interceptor
+//      BEFORE flow/ask-emitter.ts, and pi stops at the first block (extensions/
+//      runner.js emitToolCall), so a policy hit answers the ask WITHOUT ever
+//      journaling state-change{waiting_human, human_ask_pending}. A miss must
+//      still park exactly as before PMR-MJ3Q — the same fire-in-order loop
+//      proves both directions against the real registrations.
+// fireToolCall mirrors pi's fan-out exactly (sequential handlers, stop at the
+// first {block:true}); the harness only ever wired index.ts's own handlers.
+async function fireToolCall(
+  handlers: CapturedEventHandler[],
+  event: unknown,
+): Promise<Record<string, unknown> | undefined> {
+  for (const handler of handlers) {
+    const result = (await handler(event, {})) as
+      | Record<string, unknown>
+      | undefined
+    if (result !== undefined && result.block === true) {
+      return result
+    }
+  }
+  return undefined
+}
+
+const MJ3Q_RULE = {
+  id: 'clone-config-vs-pinned-schema',
+  pattern: 'which config schema',
+  answer: 'Keep the harness-written clone config.',
+}
+
+test('flow handler: /flow --yolo journals the config ask policy on run-start (PMR-MJ3Q)', async (t) => {
+  const ref = 'PMR-ASKPOL1'
+  writeDoneLabels(ref, ['planned'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    writeHandlerConfig({
+      workRoots: [],
+      runServer: { enabled: false },
+      yoloAskPolicy: [MJ3Q_RULE],
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_LABELS, '')
+    })
+    const { handler, events } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(`${ref} --yolo`, flowCtx(notifications))
+    const runStart = journalEvents(ref).find(
+      (event) => event.kind === 'run-start',
+    )
+    assert.notEqual(runStart, undefined, 'run-start was not journaled')
+    assert.deepEqual(runStart?.askPolicy, [MJ3Q_RULE])
+
+    // THE ORDER PIN: the policy interceptor is registered before the ask
+    // emitter, so a matched ask blocks and NOTHING parks the run.
+    const handlers = events.get('tool_call')
+    assert.notEqual(handlers, undefined, 'no tool_call handlers registered')
+    if (handlers === undefined) return
+    const before = journalEvents(ref).length
+    const decision = await fireToolCall(handlers, {
+      type: 'tool_call',
+      toolName: 'ask_user_question',
+      toolCallId: 'mj3q-ask-1',
+      input: { question: 'Which config schema should the clone use?' },
+    })
+    assert.equal(decision?.block, true)
+    assert.ok(String(decision?.reason).includes(MJ3Q_RULE.id))
+    assert.ok(String(decision?.reason).includes(MJ3Q_RULE.answer))
+    // Filter to the ASK-relevant kinds: the loop journals its own phase-start
+    // asynchronously (journalSerial), so an exact-equality pin here would race
+    // the loop. What must hold is: the ask-answer line landed and NO wait line
+    // did (the interceptor is registered before the ask emitter, so pi never
+    // reaches the emitter's handler for a blocked call).
+    const appended = journalEvents(ref)
+      .slice(before)
+      .map((event) => String(event.kind))
+      .filter((kind) => kind === 'ask-answer' || kind === 'state-change')
+    assert.deepEqual(
+      appended,
+      ['ask-answer'],
+      'a policy hit journals ONLY the ask-answer audit line — never a wait',
+    )
+
+    // A MISS parks exactly as today: no block, and the emitter still opens the
+    // waiting_human{human_ask_pending} wait PMR-0NRH introduced.
+    const beforeMiss = journalEvents(ref).length
+    const miss = await fireToolCall(handlers, {
+      type: 'tool_call',
+      toolName: 'ask_user_question',
+      toolCallId: 'mj3q-ask-2',
+      input: { question: 'Should I split the module first?' },
+    })
+    assert.equal(miss, undefined)
+    const parked = journalEvents(ref).slice(beforeMiss)
+    assert.ok(
+      parked.some(
+        (event) =>
+          event.kind === 'state-change' &&
+          event.state === 'waiting_human' &&
+          event.reason === 'human_ask_pending',
+      ),
+      `an unmatched ask must still park, got: ${String(
+        parked.map((event) => event.kind),
+      )}`,
+    )
+    assert.ok(
+      !parked.some((event) => event.kind === 'ask-answer'),
+      'a miss never journals an ask-answer',
+    )
+  })
+})
+
+test('flow handler: a restart keeps the FROZEN ask policy after the config edit (PMR-MJ3Q)', async (t) => {
+  const ref = 'PMR-ASKPOL2'
+  writeDoneLabels(ref, ['planned'])
+  writeFileSync(HANDLER_WORKTREE, '')
+  restoreFlowBinding({ ref: null, worktree: null })
+  await withHandlerEnv(async () => {
+    writeHandlerConfig({
+      workRoots: [],
+      runServer: { enabled: false },
+      yoloAskPolicy: [MJ3Q_RULE],
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_LABELS, '')
+    })
+    const first = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await first.handler(`${ref} --yolo`, flowCtx(notifications))
+    const epoch1 = journalEvents(ref).find(
+      (event) => event.kind === 'run-start',
+    )
+    assert.deepEqual(epoch1?.askPolicy, [MJ3Q_RULE])
+
+    // The mid-flow edit: the policy is REMOVED from config. A restart of the
+    // still-live run must re-journal the FROZEN rules (journaled wins), not
+    // silently start parking the run on asks it used to answer.
+    writeHandlerConfig({ workRoots: [], runServer: { enabled: false } })
+    const second = captureFlowCommand()
+    await second.handler(`${ref} --yolo`, flowCtx(notifications))
+    const starts = journalEvents(ref).filter(
+      (event) => event.kind === 'run-start',
+    )
+    assert.ok(starts.length >= 2, 'the restart must re-journal run-start')
+    assert.deepEqual(starts[1]?.askPolicy, [MJ3Q_RULE])
+  })
+})
