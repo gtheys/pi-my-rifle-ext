@@ -26,7 +26,7 @@
       "A": {
         "datasourceUID": "PBFA97CFB590B2093",
         "model": {
-          "expr": "(pi_flow_blocker_retries >= 2) or (pi_flow_retry_attempts >= 2)",
+          "expr": "((pi_flow_blocker_retries >= 2) or (pi_flow_retry_attempts >= 2)) and on(ref) (pi_flow_state{state!~\"stale|done\"} == 1)",
           "instant": true,
           "intervalMs": 1000,
           "maxDataPoints": 43200,
