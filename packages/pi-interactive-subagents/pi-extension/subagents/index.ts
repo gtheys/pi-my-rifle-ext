@@ -5102,14 +5102,21 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           )
           return
         }
-        const rows = setNames.map((name) => {
-          const agents = Object.keys(modelSets[name])
-          let label = name
-          if (agents.length > 0) {
-            label = `${name} (${agents.join(', ')})`
-          }
-          return { label, value: name }
-        })
+        // AIDEV-NOTE (PMR-WCCX): 'off' is reserved by the command path
+        // (/subagent-model off always deactivates), so a set literally
+        // named 'off' is skipped here — an EMPTY such set would otherwise
+        // render the bare label 'off' twice and the exact-label lookup
+        // below would return the set row instead of the deactivate row.
+        const rows = setNames
+          .filter((name) => name !== 'off')
+          .map((name) => {
+            const agents = Object.keys(modelSets[name])
+            let label = name
+            if (agents.length > 0) {
+              label = `${name} (${agents.join(', ')})`
+            }
+            return { label, value: name }
+          })
         rows.push({ label: 'off', value: 'off' })
         let title = 'Model set (none active)'
         try {
