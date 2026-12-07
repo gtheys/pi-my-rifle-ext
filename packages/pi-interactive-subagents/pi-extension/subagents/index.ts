@@ -3762,9 +3762,15 @@ export default function subagentsExtension(pi: ExtensionAPI) {
     // honored on the next session. Throws on invalid config — fail fast.
     loadAndCacheStatusConfig(ctx.cwd)
     // AIDEV-NOTE (PMR-ACWT): active-model-set display-slot refresh. Shares
-    // the child-session gate below with the retention sweep (children must
-    // not notify, and must not overwrite a slot they never render) and is
-    // fully try/caught — display state may never abort session startup.
+    // the child-session gate below with the retention sweep and is fully
+    // try/caught — display state may never abort session startup. The
+    // child gate does NOT mean children never render: latestCtx is set and
+    // updateWidget() runs unconditionally in every session (so a child
+    // spawning grandchildren DOES draw the footer/widget), but the gated
+    // refresh leaves their display slot empty — intentionally, so a
+    // child's footer/widget omit '· set:' while the spawn remap
+    // (resolveActiveSpawnRemap live-reads active.json) and subagents_list
+    // still apply the set to its spawns.
     const isChildSession =
       !!process.env.PI_SUBAGENT_SESSION || !!process.env.PI_SUBAGENT_ID
     if (!isChildSession) {
