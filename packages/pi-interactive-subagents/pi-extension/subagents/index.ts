@@ -3128,8 +3128,10 @@ async function launchSubagent(
   // knows the agent (herdsman's pendingStartEntries pattern). ──
   // AIDEV-NOTE (PMR-ACWT): the remap part is composed OUTSIDE the literal so
   // the key stays ABSENT when no remap applied (tests pin absence, not
-  // undefined) without a ternary spread. Carried on the entry for the ack
-  // surface (phase 4); this subtask only transports the data.
+  // undefined) without a ternary spread. Consumed by formatSpawnAck (below),
+  // which appends the remap sentence to the launched-ack text; the spawn
+  // tool's execute call site feeds it running.modelSetRemap (plus
+  // params.model so the ack can name the overridden source — PMR-PHDJ).
   const modelSetRemapPart: Pick<RunningSubagent, 'modelSetRemap'> = {}
   if (modelSetRemap !== null) {
     modelSetRemapPart.modelSetRemap = modelSetRemap
