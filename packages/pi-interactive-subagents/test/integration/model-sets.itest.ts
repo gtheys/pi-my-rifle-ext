@@ -142,27 +142,26 @@ function writeModelSetsConfig(
 // AIDEV-NOTE (PMR-ACWT): mock launch ctx. launchSubagent's parameter is the
 // full ExtensionContext, which is far wider than what this launch path reads
 // (verified: the body reaches only ctx.cwd and ctx.sessionManager, and the
-// UI no-ops fire through latestCtx), so the stub declares exactly the
-// members it provides and is asserted ONCE here to the live parameter type
-// instead of an untyped cast at every call site. Parameters<…>[1] keeps the
-// shape pinned to launchSubagent's real signature.
+// UI no-ops fire through latestCtx). Parameters<…>[1] keeps the shape
+// pinned to launchSubagent's real signature, and the mock interface
+// DERIVES from that type via Pick (PMR-W654) so a rename of cwd/hasUI/ui/
+// sessionManager on ExtensionContext, or a parameter change on
+// launchSubagent, breaks this file's typecheck instead of passing green and
+// failing at runtime with an opaque undefined read. cwd and hasUI are
+// picked verbatim; ui and sessionManager are widened to Pick subsets of the
+// live member types because the mock intentionally supplies only the
+// no-op methods the launch path touches.
 type LaunchSubagentContext = Parameters<
   typeof subagentsModule.launchSubagent
 >[1]
 
-interface MockLaunchContext {
-  cwd: string
-  hasUI: boolean
-  ui: {
-    notify(): void
-    setWidget(): void
-    setStatus(): void
-  }
-  sessionManager: {
-    getSessionFile(): string
-    getSessionId(): string
-    getSessionDir(): string
-  }
+interface MockLaunchContext
+  extends Pick<LaunchSubagentContext, 'cwd' | 'hasUI'> {
+  ui: Pick<LaunchSubagentContext['ui'], 'notify' | 'setWidget' | 'setStatus'>
+  sessionManager: Pick<
+    LaunchSubagentContext['sessionManager'],
+    'getSessionFile' | 'getSessionId' | 'getSessionDir'
+  >
 }
 
 function makeCtx(env: ModelSetEnv): LaunchSubagentContext {
