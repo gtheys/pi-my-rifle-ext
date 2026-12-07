@@ -99,7 +99,7 @@ has a one-command lifecycle from any directory:
 | `rifle install` | re-runs `./install.sh` — safe to repeat |
 | `rifle update` | refuses if tracked files are modified, then `git pull --ff-only` → `mise run setup` → `./install.sh`, stopping at the first failure |
 | `rifle doctor` | the installation doctor, run with the pinned toolchain (`--no-drift` forwarded) |
-| `rifle pi` | the distro's pinned `pi`, always resolved through mise — never a PATH-shadowed foreign pi |
+| `rifle pi` | the distro's pinned `pi`, always resolved through mise — never a PATH-shadowed foreign pi (opens pi with the distro repo as cwd) |
 
 The wrapper resolves its own checkout through the symlink, so it always
 operates on the repository it was installed from.

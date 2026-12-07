@@ -1596,8 +1596,11 @@ describe('checkConfigs', () => {
 describe('checkPiShadow', () => {
   // AIDEV-NOTE: same fixture style as checkBinaries' makeBinDir — real tmp
   // dirs with real chmod, so the existsSync + X_OK probe runs against the
-  // actual filesystem (not stubbed). The mise-shaped fixture mirrors
-  // mise.toml [env] _.path's first entry (the marker lives in checks.ts).
+  // actual filesystem (not stubbed). Fix-round semantics (review P1/P3):
+  // the pass set is the repo's own node_modules/.bin (the documented
+  // default state) plus generic mise-owned dirs (/mise/installs/ or
+  // /mise/shims) — the old package-specific marker mirrored a dead mise
+  // _.path entry and always warned.
   async function makePiDir(prefix: string): Promise<string> {
     const dir = await mkdtemp(path.join(tmpdir(), prefix))
     const stub = path.join(dir, 'pi')
@@ -1624,6 +1627,16 @@ describe('checkPiShadow', () => {
     return { dir, root }
   }
 
+  async function makeMiseShimsPiDir(): Promise<{ dir: string; root: string }> {
+    const root = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-shims-'))
+    const dir = path.join(root, 'mise', 'shims')
+    await mkdir(dir, { recursive: true })
+    const stub = path.join(dir, 'pi')
+    await writeFile(stub, '#!/bin/sh\n', 'utf8')
+    await chmod(stub, 0o755)
+    return { dir, root }
+  }
+
   it('warns naming the foreign dir when an executable pi resolves first', async () => {
     const foreign = await makePiDir('rifle-doctor-pishadow-foreign-')
     try {
@@ -1631,25 +1644,60 @@ describe('checkPiShadow', () => {
         const row = expectSingleRow(checkPiShadow(env))
         expect(row.id).toBe('pi shadow')
         expect(row.status).toBe('warn')
-        expect(row.detail).toContain(foreign)
-        expect(row.detail).toContain('shadow the distro pi')
+        expect(row.detail).toContain(path.join(foreign, 'pi'))
+        expect(row.detail).toContain('outside the distro checkout and mise')
       })
     } finally {
       await rm(foreign, { recursive: true, force: true })
     }
   })
 
-  it('passes when PATH resolves pi to the mise distro toolchain', async () => {
+  // AIDEV-NOTE: fix-round gap closure (review P1) — the documented default
+  // state is the repo's own node_modules/.bin resolving first; this spec
+  // pins it as a PASS so the check can never warn on the reference
+  // install again. The stub lives under withEnv's fixture repoRoot, whose
+  // finally-rm cleans it up with the rest of the root.
+  it('passes on the repo node_modules/.bin shim (the documented default state)', async () => {
+    await withEnv({}, async (env) => {
+      const repoBin = path.join(env.repoRoot, 'node_modules', '.bin')
+      await mkdir(repoBin, { recursive: true })
+      const stub = path.join(repoBin, 'pi')
+      await writeFile(stub, '#!/bin/sh\n', 'utf8')
+      await chmod(stub, 0o755)
+      const row = expectSingleRow(
+        checkPiShadow({ ...env, pathDirs: [repoBin] }),
+      )
+      expect(row.id).toBe('pi shadow')
+      expect(row.status).toBe('pass')
+      expect(row.detail).toBe("PATH resolves pi to the repo's lock-pinned pi")
+    })
+  })
+
+  it('passes when PATH resolves pi to a mise-managed install', async () => {
     const mise = await makeMisePiDir()
     try {
       await withEnv({ pathDirs: [mise.dir] }, async (env) => {
         const row = expectSingleRow(checkPiShadow(env))
         expect(row.id).toBe('pi shadow')
         expect(row.status).toBe('pass')
-        expect(row.detail).toContain('distro toolchain')
+        expect(row.detail).toBe('PATH resolves pi to a mise-managed install')
       })
     } finally {
       await rm(mise.root, { recursive: true, force: true })
+    }
+  })
+
+  it('passes when PATH resolves pi through the mise shims dir', async () => {
+    const shims = await makeMiseShimsPiDir()
+    try {
+      await withEnv({ pathDirs: [shims.dir] }, async (env) => {
+        const row = expectSingleRow(checkPiShadow(env))
+        expect(row.id).toBe('pi shadow')
+        expect(row.status).toBe('pass')
+        expect(row.detail).toBe('PATH resolves pi to a mise-managed install')
+      })
+    } finally {
+      await rm(shims.root, { recursive: true, force: true })
     }
   })
 
@@ -1660,7 +1708,7 @@ describe('checkPiShadow', () => {
       await withEnv({ pathDirs: [mise.dir, foreign] }, async (env) => {
         const row = expectSingleRow(checkPiShadow(env))
         expect(row.status).toBe('pass')
-        expect(row.detail).toContain('distro toolchain')
+        expect(row.detail).toBe('PATH resolves pi to a mise-managed install')
       })
     } finally {
       await rm(mise.root, { recursive: true, force: true })
@@ -1687,7 +1735,7 @@ describe('checkPiShadow', () => {
       await withEnv({ pathDirs: [dirA, mise.dir] }, async (env) => {
         const row = expectSingleRow(checkPiShadow(env))
         expect(row.status).toBe('pass')
-        expect(row.detail).toContain('distro toolchain')
+        expect(row.detail).toBe('PATH resolves pi to a mise-managed install')
       })
     } finally {
       await rm(dirA, { recursive: true, force: true })
