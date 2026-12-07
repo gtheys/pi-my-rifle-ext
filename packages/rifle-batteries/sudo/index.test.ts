@@ -592,6 +592,46 @@ describe('notifyAttention shared-funnel reroute (PMR-DNF3 2.3)', () => {
     }
   })
 
+  // AIDEV-NOTE: PMR-J74T — a throwing identity dependency (here
+  // sessionManager.getSessionName, part of the gatherIdentity call path)
+  // must degrade the LINE to '', never drop the page: the auto-deny
+  // dead-man's switch makes a lost page a silent denial. The ledger must
+  // show the plain-body 'Root approval: <command>' dispatch on both
+  // default channels.
+  test('identity dependency throws → ledger still shows the plain-body page', async () => {
+    const { binDir, ledger, cleanup } = makeBinLedger()
+    const cwd = mkdtempSync(path.join(tmpdir(), 'sudo-ident-'))
+    try {
+      await withLedgerEnv(
+        binDir,
+        ledger,
+        { HERDR_PANE_ID: undefined },
+        async () => {
+          const ctx = {
+            cwd,
+            sessionManager: {
+              getEntries: () => [],
+              getSessionName: () => {
+                throw new Error('identity boom')
+              },
+            },
+          } as unknown as Parameters<typeof notifyAttention>[1]
+          await expect(notifyAttention('ls', ctx)).resolves.toBeUndefined()
+        },
+      )
+      const rows = readLedger(ledger)
+      const desktop = rows.find((r) => r.channel === 'notify-send')
+      const herdr = rows.find((r) => r.channel === 'herdr')
+      expect(desktop?.args[4]).toBe('Root approval: ls')
+      expect(herdr?.args).toContain('--body')
+      const bodyIdx = herdr?.args.indexOf('--body') ?? -1
+      expect(herdr?.args[bodyIdx + 1]).toBe('Root approval: ls')
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+      cleanup()
+    }
+  })
+
   test('never rejects when a dependency throws (sessionManager.getEntries)', async () => {
     const { binDir, ledger, cleanup } = makeBinLedger()
     try {
