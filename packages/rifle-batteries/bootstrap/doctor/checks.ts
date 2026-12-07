@@ -7,7 +7,7 @@ import {
   readFileSync,
   readlinkSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { IsSchema, type TSchema } from 'typebox'
 import { Value } from 'typebox/value'
 import { scanCleanup } from '../cleanup/core.ts'
@@ -683,26 +683,38 @@ export function checkBinaries(env: DoctorEnv): CheckResult[] {
   return [passRow('binaries', `all present: ${present.join(', ')}`)]
 }
 
-// AIDEV-NOTE: PMR-7X8M — warn-only shadow probe. The marker mirrors
-// mise.toml [env] _.path's first entry (keep both in sync): the distro's
-// designated pi lives under mise/installs/npm-earendil-works-pi-coding-agent.
-// First PATH hit wins (shell semantics); anything else resolving first
-// means a plain shell would run a foreign pi. Warnings never flip the exit
-// code (engine exitCode contract).
-const MISE_PI_DIR_MARKER = 'mise/installs/npm-earendil-works-pi-coding-agent'
+// AIDEV-NOTE: PMR-7X8M — warn-only shadow probe (fix-round semantics,
+// review P1/P3). Pass when the first PATH hit is the repo's own lock-pinned
+// pi (under env.repoRoot — the documented default state, e.g. the bun
+// workspace node_modules/.bin shim) or a mise-owned install (/mise/installs/
+// or /mise/shims path segments, generic across npm backends and shims).
+// The original package-specific marker mirrored a dead mise _.path entry
+// and always warned — including on the reference machine. First PATH hit
+// wins (shell semantics); warnings never flip the exit code (engine
+// exitCode contract).
+function isUnder(dir: string, root: string): boolean {
+  const rel = relative(root, dir)
+  if (rel === '') return true
+  return !rel.startsWith('..') && !isAbsolute(rel)
+}
 
 export function checkPiShadow(env: DoctorEnv): CheckResult[] {
   const hit = firstExecutableDir(env.pathDirs, 'pi')
   if (hit === null) {
     return [passRow('pi shadow', 'no pi on PATH (see the pi row above)')]
   }
-  if (hit.includes(MISE_PI_DIR_MARKER)) {
-    return [passRow('pi shadow', 'PATH resolves pi to the distro toolchain')]
+  if (isUnder(hit, env.repoRoot)) {
+    return [
+      passRow('pi shadow', "PATH resolves pi to the repo's lock-pinned pi"),
+    ]
+  }
+  if (hit.includes('/mise/installs/') || hit.includes('/mise/shims')) {
+    return [passRow('pi shadow', 'PATH resolves pi to a mise-managed install')]
   }
   return [
     warnRow(
       'pi shadow',
-      `pi on PATH resolves to ${join(hit, 'pi')} — outside the mise toolchain; it can shadow the distro pi in plain shells (prefer 'rifle pi')`,
+      `pi on PATH resolves to ${join(hit, 'pi')} — outside the distro checkout and mise; a plain shell may run a different pi than the distro's lock-pinned copy (rifle pi runs the distro pi from the repo root)`,
     ),
   ]
 }

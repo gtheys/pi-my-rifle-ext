@@ -26,6 +26,8 @@ commands:
   update    git pull --ff-only, then mise run setup, then ./install.sh
   doctor    run the installation doctor (args forwarded, e.g. --no-drift)
   pi        run the distro's mise-toolchain pi (args forwarded)
+
+note: rifle pi opens pi with the distro repo as the working directory.
 USAGE
 }
 

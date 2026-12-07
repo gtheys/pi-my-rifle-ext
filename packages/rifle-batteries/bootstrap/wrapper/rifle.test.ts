@@ -255,6 +255,22 @@ describe('bin/rifle', () => {
     }
   })
 
+  // AIDEV-NOTE: review P2 (PMR-7X8M fix round) — rifle pi runs pi with the
+  // distro repo as cwd (the cd to REPO_ROOT is load-bearing: mise resolves
+  // config by walking up from cwd, so a foreign cwd breaks distro pi
+  // resolution). The mechanics stay; the usage text must disclose it.
+  it('usage discloses the repo-root cwd for rifle pi (P2)', () => {
+    const fix = makeFixture()
+    try {
+      const result = fix.run([])
+      expect(result.stderr).toContain(
+        'note: rifle pi opens pi with the distro repo as the working directory.',
+      )
+    } finally {
+      fix.cleanup()
+    }
+  })
+
   it('install runs install.sh and never calls mise (ISC-2)', () => {
     const fix = makeFixture()
     try {
