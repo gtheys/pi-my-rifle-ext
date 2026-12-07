@@ -18,7 +18,11 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   sources. Install any of them manually if you still rely on one.
 
 ### Added
-- (nothing yet)
+- `bin/rifle` lifecycle wrapper (`install` / `update` / `doctor` / `pi`), exposed
+  on PATH by `./install.sh` via an idempotent `~/.local/bin` symlink. `rifle
+  update` is the one-command update path (`git pull --ff-only`, `mise run setup`,
+  `./install.sh`) with a tracked-changes dirty guard. The doctor gained a
+  warn-only `pi shadow` check for PATH-shadowed foreign pi installs.
 
 ## [0.2.0] - 2026-12-02
 

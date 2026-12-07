@@ -68,12 +68,13 @@ What `./install.sh` does:
 4. Installs the external pi packages pinned in `rifle.lock.json`.
 5. Registers this repo in `~/.pi/agent/settings.json` (backs up the file first).
 6. Links `agents/AGENTS.md` into `~/.pi/agent`.
-7. Runs the doctor self-check. Hard failures stop the install with a problem list.
-8. Prints a summary. Then start `pi`.
+7. Exposes the `rifle` wrapper on PATH (`~/.local/bin` symlink, idempotent).
+8. Runs the doctor self-check. Hard failures stop the install with a problem list.
+9. Prints a summary. Then start `pi`.
 
 The installer is safe to repeat. Changed the lock file? Re-run it.
 
-Check the installation at any time:
+Check the installation at any time (or `rifle doctor`):
 
 ```bash
 bun run doctor
@@ -84,6 +85,24 @@ bun run doctor
 ```bash
 git pull && mise run setup && ./install.sh
 ```
+
+`rifle update` (exposed on PATH by the installer) runs exactly this sequence, refusing first when tracked files are modified.
+
+### The rifle wrapper
+
+`./install.sh` symlinks `bin/rifle` into `~/.local/bin` (created on demand; warn
+if that directory is not on your PATH), so after the first install the distro
+has a one-command lifecycle from any directory:
+
+| Command | Does |
+|---|---|
+| `rifle install` | re-runs `./install.sh` — safe to repeat |
+| `rifle update` | refuses if tracked files are modified, then `git pull --ff-only` → `mise run setup` → `./install.sh`, stopping at the first failure |
+| `rifle doctor` | the installation doctor, run with the pinned toolchain (`--no-drift` forwarded) |
+| `rifle pi` | the distro's pinned `pi`, always resolved through mise — never a PATH-shadowed foreign pi |
+
+The wrapper resolves its own checkout through the symlink, so it always
+operates on the repository it was installed from.
 
 ## Features
 
@@ -119,6 +138,7 @@ A bun workspace monorepo. Each package lives under `packages/*`, declares `pi.ex
 
 ```
 pi-my-rifle-ext/
+├── bin/               # rifle lifecycle wrapper (install | update | doctor | pi)
 ├── packages/          # Workspace packages (each a pi extension group)
 │   ├── pi-test-runner/      # run_tests tool + /test-runner command
 │   ├── pi-interactive-subagents/ # subagent orchestration (scout/worker/planner/…)
@@ -375,4 +395,4 @@ The mux (herdr) can be absent at runtime. Each call site then falls back: review
 
 ### Repository Layout
 
-The root `package.json` lists every workspace under `pi.extensions`. To add a package: create `packages/pi-<name>/` with a manifest (`pi.extensions` + `peerDependencies`), then register its entry point in the root manifest. Run `mise run check` before you push.
+The root `package.json` lists every workspace under `pi.extensions`. To add a package: create `packages/pi-<name>/` with a manifest (`pi.extensions` + `peerDependencies`), then register its entry point in the root manifest. `bin/` holds the `rifle` lifecycle wrapper — it is not a workspace. Run `mise run check` before you push.
