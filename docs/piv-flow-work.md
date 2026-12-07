@@ -450,8 +450,14 @@ autonomous (`buildValidatePrompt` `autonomous` flag — work mode only,
   (`buildDeviationGateSection` autonomous branch, `validate/prompt.ts:348-368`):
   more than 0 deviations → record the report as an aven note with
   `reviewed-at: <git rev-parse HEAD>` and STOP — deviations ALWAYS route back
-  to implement via the blocker-retry loop; never auto-accept, never present
+  to implement; never auto-accept, never present
   the report to a human and WAIT. The 0-deviation route is untouched.
+  Since PMR-RFYW the loop drives that route-back from the
+  `deviation-verdict{deviationsCount}` journal event the `deviation_review`
+  tool publishes, and it spends the DEVIATION budget (`deviationRetries`), not
+  the review-blocker budget — the prompt's "blocker-retry loop" wording is the
+  generic retry-loop phrase, the budgets are independent (3 attempts, then the
+  `retry_budget_exhausted` halt).
 
 A work config with `features.validate.humanGate: 'human'` cannot drive an
 autonomous run — the combination refuses at run start (`index.ts:2921`).

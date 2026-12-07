@@ -935,5 +935,16 @@ ${buildDeviationGateSection(
 // AIDEV-NOTE: PMR-4R5W — the marker ships as BLOCKERS_NOTE_TEMPLATE (the
 // boxed single-line ISO-8601 contract above), never as per-site prose: the
 // old `<git rev-parse HEAD>` placeholder produced SHA-valued notes, the
-// loop could not date them, and validate halted label_miss. Keep every new
+// loop could not date them, and validate halted label_miss.
+// AIDEV-NOTE: PMR-RFYW — the note is now HUMAN-FACING CONTEXT, not the loop's
+// control signal. Each validate gate publishes a first-class journal verdict
+// (`review-verdict{blockersCount}` from the review tool's delivered artifact,
+// `deviation-verdict{deviationsCount}` from the deviation_review tool) and the
+// settle routes back off those lines; the note scan above is only the
+// fail-safe fallback for a run whose gate journalled no verdict. So the prose
+// "the flow loop re-runs implement" stays TRUE (it still does), but a new fail
+// route needs a VERDICT EVENT to join the route-back family — writing a note
+// alone is not enough once the gates journal. Budgets are per gate: review
+// blockers spend the blocker retries, deviations spend their own
+// (`deviationRetries`), and the eval gate lives in the eval-record ledger. Keep every new
 // fail route interpolating BLOCKERS_NOTE_TEMPLATE verbatim.

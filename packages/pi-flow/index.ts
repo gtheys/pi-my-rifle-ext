@@ -213,6 +213,7 @@ import {
   isYoloRun,
   isYoloRunCurrent,
   projectRunState,
+  readGateVerdicts,
   readLatestEvalRecord,
   readRunEvents,
   readRunMode,
@@ -1209,6 +1210,13 @@ export default function (
     // gate proceeds (fail-open, D3).
     readLatestEval: (ref, since) =>
       readLatestEvalRecord(getAgentDir(), ref, since),
+    // AIDEV-NOTE: PMR-RFYW — the validate gates' structured verdict read (the
+    // review / deviation route-backs consume `review-verdict` /
+    // `deviation-verdict` journal events instead of scraping note text). Like
+    // the eval gate the read is journal-backed; an unreadable journal is null
+    // and the settle falls back to the PMR-4R5W note scan (fail-safe).
+    readGateVerdicts: (ref, since) =>
+      readGateVerdicts(getAgentDir(), ref, since),
     // AIDEV-NOTE: PMR-8W15 — the plan.spec-approval pause runs the
     // plan-eval trigger BEFORE building the pause note (decision support,
     // never gates). The trigger product never rejects; the loop wraps the

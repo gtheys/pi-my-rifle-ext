@@ -13,6 +13,7 @@ import { BUILTIN_MODES } from '../mode-registry.ts'
 import type { PlanEvalRunOutcome } from '../plan-eval/trigger.ts'
 import {
   type EvalGateOutcome,
+  type GateVerdicts,
   type LoopRunStatus,
   readRunPhaseFeatures,
 } from '../run-state.ts'
@@ -256,7 +257,51 @@ export class FlowSettleEngine {
       // PMR-5THZ: hoisted above the label check, so the route-back also runs
       // when a stale 'review-passed' is present — the two-label reset
       // (retryAfterBlockers) consumes it instead of letting it advance.
-      if (this.deps.hasFreshBlockers !== undefined) {
+      //
+      // PMR-RFYW — PER-GATE SETTLE CONTRACTS. The validate phase stacks three
+      // gates (review / deviation / eval) and each one now decides its own
+      // route-back from a FIRST-CLASS journal verdict event, not from
+      // agent-written note text:
+      //   review    -> `review-verdict{blockersCount}`   (blocker budget)
+      //   deviation -> `deviation-verdict{deviationsCount}` (own budget)
+      //   eval      -> `eval-record` (unchanged, retryAfterEval below)
+      // A structured verdict wins whenever its gate published one for THIS run
+      // epoch AND this validate window (the fold's two bounds, run-state.ts
+      // gateVerdictsFromEvents). `null` means "the gate published no verdict"
+      // and is NEVER read as 0. The PMR-4R5W lenient blockers NOTE scan stays
+      // as the fail-safe fallback for runs whose gates journalled nothing; as
+      // soon as a verdict exists, note FORMAT cannot affect loop control flow.
+      const verdicts = await this.readGateVerdicts()
+      const reviewBlockers = verdicts?.reviewBlockers ?? null
+      // The deviation gate's structured verdict for THIS run epoch + validate
+      // window (null = the gate published nothing). An OPEN deviation
+      // (count > 0, no validate completion after it) routes back to implement
+      // on the DEVIATION budget; an ACCEPTED one (a flow_phase_complete receipt
+      // for validate landed after the verdict — the D5 human "accept" route)
+      // never does.
+      const deviation = verdicts?.deviation ?? null
+      if (reviewBlockers !== null && reviewBlockers > 0) {
+        // Review blockers are the harder signal: they win over any deviation
+        // verdict in the same window (the deviation gate only runs after a
+        // 0-blocker review) and they consume the BLOCKER budget.
+        const retried = await this.retryAfterBlockers(true)
+        if (retried) return
+      }
+      if (deviation !== null && deviation.count > 0 && !deviation.accepted) {
+        const routed = await this.retryAfterDeviations(deviation.count)
+        if (routed) return
+      }
+      if (reviewBlockers === null && this.deps.hasFreshBlockers !== undefined) {
+        // Fail-safe fallback, OWNED BY THE REVIEW GATE (which is where PMR-4R5W
+        // came from): this run journalled no review verdict (an older run, or
+        // the review tool's best-effort write failed), so the tri-state note
+        // scan still decides the blocker route — byte-for-byte the pre-PMR-RFYW
+        // behavior. A missing DEVIATION verdict does not open the note path:
+        // the D5 "fix" route shares the same reviewed-at marker, so scraping it
+        // would spend the BLOCKER budget on a deviation signal. Without a
+        // deviation event the settle simply halts on the missing label and asks
+        // the human — fail-closed, correct budget. Once a review verdict
+        // exists, note FORMAT cannot affect loop control flow at all.
         const blockers = await this.deps.hasFreshBlockers(
           this.runState.ref,
           this.runState.validateStartedAt,
@@ -591,6 +636,62 @@ export class FlowSettleEngine {
     }
   }
 
+  // AIDEV-NOTE: PMR-RFYW — the deviation gate's route-back: the twin of
+  // retryAfterBlockers with TWO deliberate differences. (1) The signal is the
+  // journaled `deviation-verdict` event, never note text — a positive count is
+  // the only trigger, and an ACCEPTED verdict (a flow_phase_complete receipt
+  // for validate landed after the event, the D5 human route) is skipped, so an
+  // accepted deviation is never undone by a reset. (2) The budget is its OWN
+  // counter (`deviationRetries`), so a deviation round never spends a blocker
+  // retry and vice versa — the PMR-XAS2 independent-budget rule applied per
+  // gate. The two-label reset reuses the shared helper VERBATIM (PMR-5THZ).
+  // The exhaustion halt reuses the closed v2 reason `retry_budget_exhausted`
+  // (the PMR-54FN precedent): no new vocabulary value, so the metric label set
+  // is unchanged, and the halt text names the deviation budget explicitly.
+  private async retryAfterDeviations(count: number): Promise<boolean> {
+    const state = this.runState
+    if (state === null) return false
+    if (state.deviationRetries >= MAX_ATTEMPTS - 1) {
+      await this.host.halt(
+        'validate',
+        `deviations persist after ${state.deviationRetries} implement retries (deviation budget exhausted)`,
+        'retry_budget_exhausted',
+      )
+      return true
+    }
+    if (!(await this.resetGateLabelsOrHalt(state.ref))) return true
+    state.deviationRetries += 1
+    const text = `validate left ${count} deviation(s) — re-running implement (deviation retry ${state.deviationRetries}/${MAX_ATTEMPTS - 1})`
+    this.deps.journal({ kind: 'note', at: now(), ref: state.ref, text })
+    // AIDEV-NOTE: journal AFTER incrementing so a restart restores the
+    // incremented budget, mirroring the blockers path (the counter itself is
+    // deliberately not in the loop-state snapshot — see the field note in
+    // flow/loop-deps.ts).
+    this.snapshot('running')
+    this.deps.notify(`/flow ${state.ref}: ${text}`, 'info')
+    await this.sendPhasePrompt('implement', fixRoundSuffix(state.ref))
+    return true
+  }
+
+  // AIDEV-NOTE: PMR-RFYW — the validate settle's structured verdict read.
+  // Fail-soft by contract (the throwing-optional-dep rule): an absent dep or a
+  // throwing read yields `null`, which the settle reads as "no gate published a
+  // verdict" and answers through the PMR-4R5W note fallback — a journal failure
+  // can never silently read a blocked gate as clean.
+  private async readGateVerdicts(): Promise<GateVerdicts | null> {
+    const state = this.runState
+    if (state === null) return null
+    if (this.deps.readGateVerdicts === undefined) return null
+    try {
+      return await this.deps.readGateVerdicts(
+        state.ref,
+        state.validateStartedAt,
+      )
+    } catch {
+      return null
+    }
+  }
+
   private async retryAfterBlockers(hasBlockers: boolean): Promise<boolean> {
     const state = this.runState
     if (state === null || !hasBlockers) return false
@@ -616,16 +717,10 @@ export class FlowSettleEngine {
     // skip a fresh validation and jump straight to feedback on the old
     // pass. Since PMR-XAS2 the reset mechanics live verbatim in
     // resetImplementAndValidateLabels — shared with the eval gate's
-    // route-back so both paths prove the identical reset semantics.
-    const reset = await this.resetImplementAndValidateLabels(state.ref)
-    if (!reset) {
-      await this.host.halt(
-        'validate',
-        `could not reset the stale "${PHASE_LABEL.implement}" and "${PHASE_LABEL.validate}" labels on ${state.ref} — the implement fix round would auto-advance on them; check aven and rerun /flow ${state.ref}`,
-        'label_reset_failed',
-      )
-      return true
-    }
+    // route-back so both paths prove the identical reset semantics. PMR-RFYW
+    // folded the halt itself into resetGateLabelsOrHalt so all THREE
+    // route-backs (blockers / deviation / eval) reset and halt identically.
+    if (!(await this.resetGateLabelsOrHalt(state.ref))) return true
     state.blockerRetries += 1
     this.deps.journal({
       kind: 'note',
@@ -647,16 +742,17 @@ export class FlowSettleEngine {
   }
 
   // AIDEV-NOTE: PMR-XAS2 — the PMR-5THZ two-label reset extracted VERBATIM
-  // from retryAfterBlockers so BOTH route-backs (review blockers and the
-  // eval gate) share the exact reset semantics: absent dep → false
-  // (fail-closed), both removals ('active' AND 'review-passed') inside one
-  // try/catch, conjunction decides. Behavior-identical to the pre-extraction
-  // body — the existing PMR-B033/PMR-5THZ pins in test/loop.test.ts prove it,
-  // and the eval-gate matrix in test/loop-eval-gate.test.ts reuses the same
-  // failure knobs. removeAvenLabel is idempotent for absent labels
-  // (aven/client.ts), so both removals run unconditionally; EITHER one
-  // failing (dep absent / false / throw) yields false and the CALLER halts
-  // fail-closed with label_reset_failed, consuming no retry.
+  // from retryAfterBlockers so the route-back families (review blockers, the
+  // deviation gate since PMR-RFYW, and the eval gate) share the exact reset
+  // semantics: absent dep → false (fail-closed), both removals ('active' AND
+  // 'review-passed') inside one try/catch, conjunction decides.
+  // Behavior-identical to the pre-extraction body — the existing
+  // PMR-B033/PMR-5THZ pins in test/loop.test.ts prove it, and the eval-gate
+  // matrix in test/loop-eval-gate.test.ts reuses the same failure knobs.
+  // removeAvenLabel is idempotent for absent labels (aven/client.ts), so both
+  // removals run unconditionally; EITHER one failing (dep absent / false /
+  // throw) yields false and the CALLER halts fail-closed with
+  // label_reset_failed, consuming no retry.
   private async resetImplementAndValidateLabels(ref: string): Promise<boolean> {
     const removeLabel = this.deps.removeAvenLabel
     let reset = false
@@ -670,6 +766,25 @@ export class FlowSettleEngine {
       }
     }
     return reset
+  }
+
+  // AIDEV-NOTE: PMR-RFYW — the ONE reset-then-fail-closed-halt step every
+  // validate route-back shares (blockers / deviation / eval): the PMR-5THZ
+  // two-label reset plus its label_reset_failed halt. True = the reset landed
+  // and the caller may consume its retry; false = it halted fail-closed and
+  // NO budget was spent. Folded out of the three call sites so the route-back
+  // family cannot drift apart — the halt text is byte-identical to the
+  // pre-extraction sites (test/loop.test.ts and test/loop-eval-gate.test.ts
+  // pin both the text and the zero-retry semantics).
+  private async resetGateLabelsOrHalt(ref: string): Promise<boolean> {
+    const reset = await this.resetImplementAndValidateLabels(ref)
+    if (reset) return true
+    await this.host.halt(
+      'validate',
+      `could not reset the stale "${PHASE_LABEL.implement}" and "${PHASE_LABEL.validate}" labels on ${ref} — the implement fix round would auto-advance on them; check aven and rerun /flow ${ref}`,
+      'label_reset_failed',
+    )
+    return false
   }
 
   // AIDEV-NOTE: PMR-XAS2 — the rubric-graded eval route-back, mirroring
@@ -708,15 +823,7 @@ export class FlowSettleEngine {
       )
       return true
     }
-    const reset = await this.resetImplementAndValidateLabels(state.ref)
-    if (!reset) {
-      await this.host.halt(
-        'validate',
-        `could not reset the stale "${PHASE_LABEL.implement}" and "${PHASE_LABEL.validate}" labels on ${state.ref} — the implement fix round would auto-advance on them; check aven and rerun /flow ${state.ref}`,
-        'label_reset_failed',
-      )
-      return true
-    }
+    if (!(await this.resetGateLabelsOrHalt(state.ref))) return true
     // AIDEV-NOTE: PMR-XAS2 — blockerRetries is deliberately NOT incremented:
     // the blockers budget and the eval budget are INDEPENDENT (the eval
     // budget lives in the journaled eval-record ledger, D1), so an eval

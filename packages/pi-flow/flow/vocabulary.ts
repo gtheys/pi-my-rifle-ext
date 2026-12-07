@@ -75,6 +75,13 @@ export type FlowState =
  * flow_decision_pause tool journals the waiting_human line and the loop's
  * settle branch snapshots the paused run; the operator resolves the
  * decision on the ticket and reruns /flow <ref>).
+ * AIDEV-NOTE: PMR-RFYW — NO new reason value was added for the deviation
+ * gate's own route-back budget: its exhaustion halt reuses
+ * `retry_budget_exhausted` (the PMR-54FN precedent for a budget that is not a
+ * gate-specific vocabulary event), and the free-text halt note names the
+ * deviation budget explicitly. `blocker_budget_exhausted` stays exclusively the
+ * REVIEW gate's budget so the two route-back families remain distinguishable in
+ * metrics.
  */
 export type FlowReason =
   | 'spec_approval_pending'
