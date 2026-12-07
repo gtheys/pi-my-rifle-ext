@@ -526,6 +526,65 @@ test('sink: OLD module without the identity functions → plain body, no note, c
   )
 })
 
+test('sink: throwing identity functions → plain body, no note, channel stays on (PMR-4QXG)', async () => {
+  // A module whose identity surface EXISTS (passes the typeof feature-check)
+  // but THROWS — the PMR-DNF3 review finding (P2): before 4QXG the throw ran
+  // inside the sink's outer catch, which set `off` and journaled 'desktop
+  // notify unavailable', permanently silencing waiting_human/halted paging
+  // for the session. Degradation must match rifle-batteries' own
+  // resolveIdentityLine: plain body ping, no onNote, channel stays live.
+  const dispatched: { summary: string; body: string }[] = []
+  const notes: { ref: string; error: string }[] = []
+  const module: DesktopNotifyModule = {
+    loadConfig: async () => ({ desktop: { enabled: true } }),
+    dispatchNotification: async (_config, summary, body) => {
+      dispatched.push({ summary, body })
+    },
+    gatherIdentity: async () => {
+      throw new Error('git exec exploded')
+    },
+    buildIdentityLine: (_parts) => {
+      throw new Error('line format exploded')
+    },
+  }
+  const sink = createNotifySink({
+    desktop: () => true,
+    cwd: () => SESSION_CWD,
+    sessionName: () => 'triage',
+    loadModule: async () => module,
+    onNote: (ref, error) => {
+      notes.push({ ref, error })
+    },
+  })
+
+  sink(WAITING_HUMAN)
+  await settle()
+  // A second event proves the channel stayed ON (the old outer-catch bug
+  // would have swallowed every later paging event for the session).
+  sink(HALTED)
+  await settle()
+
+  assert.deepEqual(
+    dispatched,
+    [
+      {
+        summary: 'pi-flow PMR-ZV9Y: waiting_human',
+        body: 'answer the code_review ask (pass/fail in this session) — reason: code_review_pending',
+      },
+      {
+        summary: 'pi-flow PMR-ZV9Y: halted',
+        body: 'reason: label_miss — recover with /flow PMR-ZV9Y',
+      },
+    ],
+    'both pings go out with the PLAIN body (notifyBody, no identity line)',
+  )
+  assert.deepEqual(
+    notes,
+    [],
+    'a throwing identity module is not a channel failure — no warn line',
+  )
+})
+
 test('sink: gatherIdentity returns {} → empty line → plain body, no trailing newline (PMR-DNF3 3.1)', async () => {
   const fake = identityNotifyFake({})
   const sink = identitySink(fake, () => 'triage')

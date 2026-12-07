@@ -495,6 +495,51 @@ export function notifyBody(event: StateChangeEvent): string {
 export type NotifySink = (event: StateChangeEvent) => void
 
 /**
+ * PMR-4QXG — the identity line for one event, best-effort by construction:
+ * mirrors rifle-batteries' resolveIdentityLine (the D4 degradation pattern).
+ * The `typeof … === 'function'` feature-check looks redundant next to the
+ * PARTIAL type (PMR-DNF3 1.1) but guards a version-skewed OLD published
+ * module — the TYPE comes from the workspace version, the RUNTIME module
+ * may predate the identity exports — so a missing function degrades to
+ * "no identity line" (ISC-10). The members are bound to LOCAL consts first:
+ * strict tsc does not keep property-access narrowing across the awaits
+ * below (the same reason the module is aliased to `notify` at the call
+ * site). A throwing identity module (a dead git exec is the realistic
+ * case) resolves to '' — the caller dispatches the plain notifyBody ping,
+ * the throw never reaches the sink's outer catch that would flip the
+ * channel off and journal 'desktop notify unavailable' for the session.
+ * An empty composed line appends nothing at the call site either. D5:
+ * rifle-batteries stays reachable ONLY through the dynamic `loadModule`
+ * seam — no static import of '@gtheys/rifle-batteries' may ever appear in
+ * this file (the textual guard in test/notify-hook.test.ts rejects it).
+ */
+async function resolveNotifyIdentityLine(
+  notify: DesktopNotifyModule,
+  deps: NotifySinkDeps,
+): Promise<string> {
+  const gatherIdentity = notify.gatherIdentity
+  const buildIdentityLine = notify.buildIdentityLine
+  if (
+    typeof gatherIdentity !== 'function' ||
+    typeof buildIdentityLine !== 'function'
+  ) {
+    return ''
+  }
+  try {
+    const parts = await gatherIdentity({
+      cwd: deps.cwd(),
+      sessionName: deps.sessionName?.(),
+      env: process.env,
+    })
+    return buildIdentityLine(parts)
+  } catch {
+    // never-throw (ISC-A-5): degrade the LINE, never the channel
+    // (PMR-4QXG) — the plain body still pages a human.
+    return ''
+  }
+}
+
+/**
  * Build the session's desktop-notify sink. ONE instance per session (like the
  * handler bag that composes it), so the once-guard and the cached module
  * import are exactly process-scoped.
@@ -531,37 +576,19 @@ export function createNotifySink(deps: NotifySinkDeps): NotifySink {
         // line is appended to the BODY only; notifySummary/notifyBody stay
         // byte-identical (the `pi-flow <ref>: <state>` grep prefix and the
         // action/reason format are pinned by the tests above). Composing
-        // HERE, inside the sink's own fire-and-forget block, keeps the git
-        // exec in gatherIdentity off the flow loop's critical path. The
-        // `typeof … === 'function'` feature-check looks redundant next to
-        // the PARTIAL type (1.1) but guards a version-skewed OLD published
-        // module — the TYPE comes from the workspace version, the RUNTIME
-        // module may predate the identity exports — so a missing function
-        // degrades to "no identity line", never a TypeError into the catch
-        // that would flip the channel off (ISC-10). The members are bound to
-        // LOCAL consts first: strict tsc does not keep property-access
-        // narrowing across the awaits below (the same reason the module is
-        // aliased to `notify` above). An empty composed line appends
-        // nothing. D5: rifle-batteries stays reachable ONLY through the
-        // dynamic `loadModule` seam — no static import of
-        // '@gtheys/rifle-batteries' may ever appear in this file (the
-        // textual guard in test/notify-hook.test.ts rejects it).
-        const gatherIdentity = notify.gatherIdentity
-        const buildIdentityLine = notify.buildIdentityLine
+        // inside the sink's own fire-and-forget block keeps the git exec in
+        // gatherIdentity off the flow loop's critical path. The line itself
+        // resolves through resolveNotifyIdentityLine below, which owns its
+        // try/catch (PMR-4QXG): a THROWING identity module (a dead git exec
+        // is the realistic case) degrades to the plain notifyBody ping —
+        // the throw never reaches the outer catch that would flip the
+        // channel off and journal 'desktop notify unavailable' for the
+        // session (rifle-batteries' resolveIdentityLine sets the same
+        // pattern; pinned by test/notify-hook.test.ts).
+        const identityLine = await resolveNotifyIdentityLine(notify, deps)
         let body = notifyBody(event)
-        if (
-          typeof gatherIdentity === 'function' &&
-          typeof buildIdentityLine === 'function'
-        ) {
-          const parts = await gatherIdentity({
-            cwd: deps.cwd(),
-            sessionName: deps.sessionName?.(),
-            env: process.env,
-          })
-          const line = buildIdentityLine(parts)
-          if (line !== '') {
-            body = `${body}\n${line}`
-          }
+        if (identityLine !== '') {
+          body = `${body}\n${identityLine}`
         }
         await notify.dispatchNotification(config, notifySummary(event), body)
       } catch (error) {
