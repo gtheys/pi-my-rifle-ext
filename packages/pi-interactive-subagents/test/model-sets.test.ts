@@ -352,6 +352,62 @@ describe('unknownModelSetEntries (PMR-N2JZ)', () => {
     assert.deepEqual(unknownModelSetEntries({ worker: '/gpt' }, known), [])
   })
 
+  // PMR-S8QX: pi's strict resolution (--model seam, dist/core/
+  // model-resolver.js resolveCliModel) strips a VALID ":<level>" thinking
+  // suffix and retries the base via resolveText recursion, so a suffixed
+  // entry on an otherwise-known id must not be flagged unknown. The mirror
+  // lives in entryResolvesInCatalog (splitThinkingSuffix).
+  it('a valid thinking suffix on a fuzzy-resolvable bare id is silent (real repro: claude-haiku-4.5:high)', () => {
+    const known = [model('anthropic', 'claude-haiku-4.5')]
+    assert.deepEqual(
+      unknownModelSetEntries({ scout: 'claude-haiku-4.5:high' }, known),
+      [],
+    )
+  })
+
+  it('a valid thinking suffix on a provider-prefixed id is silent (real repro: openrouter/kimi:low)', () => {
+    const known = [
+      model('openrouter', 'moonshotai/kimi-k2.7-code'),
+      model('moonshotai', 'kimi-k2.7-code'),
+    ]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'openrouter/kimi:low' }, known),
+      [],
+    )
+  })
+
+  it('stacked valid thinking suffixes strip recursively (pi resolveText recursion)', () => {
+    const known = [model('anthropic', 'claude-haiku-4.5')]
+    assert.deepEqual(
+      unknownModelSetEntries({ scout: 'claude-haiku-4.5:high:off' }, known),
+      [],
+    )
+  })
+
+  it('a valid thinking suffix on a genuinely unknown id is still flagged', () => {
+    const known = [model('anthropic', 'claude-haiku-4.5')]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'nosuch-model:high' }, known),
+      [{ agent: 'worker', model: 'nosuch-model:high' }],
+    )
+  })
+
+  it('an invalid thinking suffix stays part of the id and is flagged (pi strict)', () => {
+    const known = [model('anthropic', 'claude-haiku-4.5')]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'claude-haiku-4.5:turbo' }, known),
+      [{ agent: 'worker', model: 'claude-haiku-4.5:turbo' }],
+    )
+  })
+
+  it('suffix validation is case-sensitive (pi isValidThinkingLevel)', () => {
+    const known = [model('anthropic', 'claude-haiku-4.5')]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'claude-haiku-4.5:HIGH' }, known),
+      [{ agent: 'worker', model: 'claude-haiku-4.5:HIGH' }],
+    )
+  })
+
   it('skips insane entries — invalidModelSetEntries already flags those agents (no double warning)', () => {
     assert.deepEqual(
       unknownModelSetEntries({ worker: '', planner: 'a b' }, []),
