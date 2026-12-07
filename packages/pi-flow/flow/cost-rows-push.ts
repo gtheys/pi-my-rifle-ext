@@ -9,6 +9,7 @@ import type { FlowRunEvent } from '../run-state.ts'
 import { agentRole } from './agent-role.ts'
 import type { PhaseDuration } from './cost-rows-journal.ts'
 import type { WorkerRow } from './cost-rows-rows.ts'
+import { mergeRowsByIdentity } from './cost-rows-rows.ts'
 import { renderRunHealthLines } from './run-health.ts'
 
 // AIDEV-NOTE: exported so flow/run-health.ts reuses the exact escaping
@@ -34,6 +35,12 @@ export function labelString(labels: Record<string, string>): string {
  * run-health lines (flow/run-health.ts) after the cost/duration lines. When
  * omitted the body is byte-identical to the historical output — existing
  * push consumers rely on that.
+ *
+ * AIDEV-NOTE (PMR-NWWS): same-identity rows are merged (summed) before
+ * rendering — the pushgateway 400s the WHOLE body on any duplicate label set
+ * (the sessionFileId collision emptied a done run's group). Duplicate-free
+ * input passes through mergeRowsByIdentity untouched, preserving the
+ * byte-stable contract.
  */
 export function buildPushBody(
   ref: string,
@@ -44,7 +51,7 @@ export function buildPushBody(
   const lines: string[] = []
   const roleSeen = new Set<string>()
   const modelSeen = new Set<string>()
-  for (const row of rows) {
+  for (const row of mergeRowsByIdentity(rows)) {
     if (!row.summary.sawUsage) continue
     // AIDEV-NOTE: role rides on its own info series (one per ref+session) so
     // the existing metric label sets stay untouched; dashboards join it with

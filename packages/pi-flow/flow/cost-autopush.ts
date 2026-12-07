@@ -77,6 +77,16 @@ function purgeWarning(ref: string, outcome: TerminalPurgeOutcome): string {
   return ''
 }
 
+// AIDEV-NOTE (PMR-NWWS): a 400 means the gateway REJECTED the body itself
+// (duplicate/invalid series) — retrying or /flow-cost --push rebuilds the
+// IDENTICAL invalid body and 400s again, so the warning must say "fix the
+// body first", never promise the group can be restored by re-pushing.
+// push.ts formats push errors as "pushgateway responded <status> …".
+function isBodyRejected(error: string | undefined): boolean {
+  if (error === undefined) return false
+  return /\b400\b/.test(error)
+}
+
 export function createCostAutoPush(
   deps: CostAutoPushDeps,
 ): (ref: string) => Promise<void> {
@@ -137,6 +147,13 @@ export function createCostAutoPush(
           )
           return
         }
+        if (isBodyRejected(result.error)) {
+          deps.notify(
+            `${ref}: automatic cost push FAILED after the terminal purge (${result.error ?? 'unknown error'}, retried once) — the pushgateway REJECTED the body as invalid (HTTP 400), so the group may be EMPTY. /flow-cost ${ref} --push rebuilds the identical invalid body and cannot restore it — fix the reported metric errors first, then push again.`,
+            'warning',
+          )
+          return
+        }
         deps.notify(
           `${ref}: automatic cost push FAILED after the terminal purge (${result.error ?? 'unknown error'}, retried once) — the pushgateway group may be EMPTY; restore it with /flow-cost ${ref} --push.`,
           'warning',
@@ -145,6 +162,13 @@ export function createCostAutoPush(
       }
       if (result.ok) {
         deps.notify(`${ref}: cost metrics pushed to the pushgateway.`, 'info')
+        return
+      }
+      if (isBodyRejected(result.error)) {
+        deps.notify(
+          `${ref}: automatic cost push FAILED (${result.error ?? 'unknown error'}) — the pushgateway REJECTED the body as invalid (HTTP 400); fix the reported metric errors before pushing again (/flow-cost ${ref} --push rebuilds the same body).`,
+          'warning',
+        )
         return
       }
       deps.notify(

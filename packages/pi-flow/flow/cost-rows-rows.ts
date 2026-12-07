@@ -141,10 +141,11 @@ export function buildMainRows(
   sessions: ReadonlyMap<string, readonly unknown[]>,
 ): WorkerRow[] {
   const files = collectMainSessionFiles(events)
+  const ids = mainSessionIds(files)
   const windows = phaseWindows(events)
   const rows: WorkerRow[] = []
   for (const file of files) {
-    const childId = `main-${sessionFileId(file)}`
+    const childId = `main-${ids.get(file)}`
     const entries = sessions.get(file)
     if (entries === undefined) {
       rows.push({
@@ -199,11 +200,102 @@ export function buildMainRows(
   return rows
 }
 
-/** Short stable id for a session file (basename without extension, last uuid part). */
-function sessionFileId(file: string): string {
+/** Full stable id for a session file (basename without extension, last uuid part). */
+function sessionFileBaseId(file: string): string {
   const base = file.slice(file.lastIndexOf('/') + 1).replace(/\.jsonl$/, '')
   const underscore = base.lastIndexOf('_')
-  let id = base
-  if (underscore >= 0) id = base.slice(underscore + 1)
-  return id.slice(0, 8)
+  if (underscore >= 0) return base.slice(underscore + 1)
+  return base
+}
+
+/** Short stable id for a session file — the historical 8-char slice. */
+function sessionFileId(file: string): string {
+  return sessionFileBaseId(file).slice(0, 8)
+}
+
+// AIDEV-NOTE (PMR-NWWS): Pi session ids are TIME-prefixed, not random — files
+// created seconds apart share the 8-char slice (the PMR-7X8M live 400: two
+// files 32s apart both mapped to main-01a24e54, duplicating 6 series). Keep
+// the short id while it is unique within the run (byte-stable bodies for
+// unaffected runs); every file whose short id is shared falls back to the
+// FULL id, which cannot collide with an 8-char slice or another file's uuid.
+function mainSessionIds(files: readonly string[]): Map<string, string> {
+  const shortCounts = new Map<string, number>()
+  for (const file of files) {
+    const short = sessionFileId(file)
+    shortCounts.set(short, (shortCounts.get(short) ?? 0) + 1)
+  }
+  const ids = new Map<string, string>()
+  for (const file of files) {
+    const short = sessionFileId(file)
+    let id = short
+    if ((shortCounts.get(short) ?? 0) > 1) id = sessionFileBaseId(file)
+    ids.set(file, id)
+  }
+  return ids
+}
+
+// AIDEV-NOTE (PMR-NWWS): last-line defense for the push body — rows with an
+// identical metric identity (childId, name, phase, subtask: exactly the cost/
+// token label set) are MERGED by summing, never skipped (skipping undercounts).
+// Covers the worker-resume path: buildWorkerRows keys by session FILE, so a
+// child resumed into a new file yields two rows with the same childId. A
+// group of one passes through UNTOUCHED (same object, same float values), so
+// duplicate-free inputs keep the byte-stable body contract.
+export function mergeRowsByIdentity(rows: readonly WorkerRow[]): WorkerRow[] {
+  const groups = new Map<string, WorkerRow[]>()
+  for (const row of rows) {
+    const key = JSON.stringify([row.childId, row.name, row.phase, row.subtask])
+    const group = groups.get(key)
+    if (group === undefined) {
+      groups.set(key, [row])
+    } else {
+      group.push(row)
+    }
+  }
+  const out: WorkerRow[] = []
+  for (const group of groups.values()) {
+    if (group.length === 1) {
+      out.push(group[0])
+      continue
+    }
+    out.push(mergeRowGroup(group))
+  }
+  return out
+}
+
+/** Sum one identity group: totals add, models union, tool counts add per tool/status. */
+function mergeRowGroup(group: readonly WorkerRow[]): WorkerRow {
+  const first = group[0]
+  const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }
+  const models = new Set<string>()
+  const toolCounts = new Map<string, ToolCallCount>()
+  let sawUsage = false
+  let sessionAvailable = false
+  for (const row of group) {
+    totals.input += row.summary.totals.input
+    totals.output += row.summary.totals.output
+    totals.cacheRead += row.summary.totals.cacheRead
+    totals.cacheWrite += row.summary.totals.cacheWrite
+    totals.cost += row.summary.totals.cost
+    if (row.summary.sawUsage) sawUsage = true
+    if (row.sessionAvailable) sessionAvailable = true
+    for (const model of row.models) models.add(model)
+    for (const call of row.toolCalls) {
+      const key = `${call.status}\u0000${call.tool}`
+      const existing = toolCounts.get(key)
+      if (existing === undefined) {
+        toolCounts.set(key, { ...call })
+      } else {
+        existing.count += call.count
+      }
+    }
+  }
+  return {
+    ...first,
+    summary: { totals, sawUsage, models },
+    models,
+    sessionAvailable,
+    toolCalls: [...toolCounts.values()],
+  }
 }
