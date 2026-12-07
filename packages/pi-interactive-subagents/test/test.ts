@@ -12066,6 +12066,39 @@ describe('/subagent-model command (PMR-ACWT)', () => {
     })
   })
 
+  // AIDEV-NOTE (PMR-WCCX): a set literally named 'off' collides with the
+  // reserved deactivate row — an EMPTY such set renders the bare label
+  // 'off' a second time and the exact-label lookup then returns the FIRST
+  // match (the set row). The picker must SKIP the reserved name so the
+  // appended deactivate row is the only 'off'; the name is unreachable via
+  // /subagent-model off anyway (that path always deactivates).
+  it('bare picker: a set named "off" is skipped so picking "off" deactivates (PMR-WCCX)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { off: {} })
+      writeActiveModelSet('fast')
+      const command = registerModelCommand()
+      const { ctx, notifications, selectCalls } = commandCtx({
+        cwd: projectDir,
+        select: async () => 'off',
+      })
+
+      await command.handler('', ctx)
+
+      assert.equal(selectCalls.length, 1)
+      assert.deepEqual(selectCalls[0].labels, ['off'])
+      assert.equal(readActiveModelSet(), null)
+      assert.equal(getActiveSlot(), undefined)
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'info')
+      assert.equal(
+        notifications[0].message,
+        'Model sets off — subagent spawns use the agent-configured model or the model parameter.',
+      )
+      clearSlot()
+    })
+  })
+
   it('bare picker: Esc (undefined) leaves state byte-identical and notifies nothing (PMR-ACWT)', async () => {
     await withIsolatedAgentEnv(async ({ projectDir }) => {
       clearSlot()
