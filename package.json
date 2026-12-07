@@ -4,7 +4,7 @@
   "private": true,
   "description": "Personal pi extensions, skills, commands, and themes",
   "type": "module",
-  "packageManager": "bun@1.3.14",
+  "packageManager": "bun@1.4.5",
   "workspaces": [
     "packages/*"
   ],

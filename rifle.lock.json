@@ -1,7 +1,7 @@
 {
 	"toolchain": {
 		"pi": "^1.7.0",
-		"bun": "1.3.14"
+		"bun": "1.4.5"
 	},
 	"packages": [
 		{ "source": "git:github.com/dietrichgebert/ponytail", "sha": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10" },
