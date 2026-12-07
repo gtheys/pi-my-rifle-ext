@@ -39,6 +39,26 @@ require_mise() {
     || die "mise is not on PATH — install it from https://mise.jdx.dev/getting-started.html then re-run rifle."
 }
 
+cmd_update() {
+  require_mise
+  # AIDEV-NOTE: PMR-7X8M — dirty guard: tracked modifications (staged or
+  # unstaged) abort BEFORE git pull; untracked files are ignored by design
+  # (--untracked-files=no). No --force: the remedy is commit or stash.
+  if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    die "refusing to update: tracked changes are present (staged or unstaged). Commit or stash them, then re-run rifle update. Untracked files are ignored."
+  fi
+  echo "==> 1/3 Updating the checkout (git pull --ff-only)"
+  git pull --ff-only
+  echo "==> 2/3 Refreshing dependencies (mise run setup)"
+  mise run setup
+  echo "==> 3/3 Re-running the installer"
+  # AIDEV-NOTE: PMR-7X8M — doctor output is surfaced by install.sh's doctor
+  # step; a hard doctor failure aborts install.sh → update exits non-zero.
+  # Warn-only rows never fail (assumption A1). Never runs pi update or any
+  # lock-moving operation — the installer re-runs pi install with pinned specs.
+  "$REPO_ROOT/install.sh"
+}
+
 cmd_doctor() {
   require_mise
   # AIDEV-NOTE: PMR-7X8M — same invocation as install.sh's doctor step, so
@@ -62,6 +82,7 @@ cmd_pi() {
 
 case "${1:-}" in
   install) shift; cmd_install "$@" ;;
+  update) shift; cmd_update "$@" ;;
   doctor) shift; cmd_doctor "$@" ;;
   pi) shift; cmd_pi "$@" ;;
   *) usage; exit 1 ;;
