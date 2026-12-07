@@ -240,7 +240,7 @@ These stay outside `rifle.lock.json`. Install them yourself with `pi install`:
 | `explore` | Codebase questions before a ticket. Exits to a oneshot ticket or a feature plan. |
 | `feature-plan-aven` | Plans an aven ticket end to end — interview, scout, planner, plan.md, approval gate. |
 | `implement-plan-aven` | Runs an aven feature tree phase by phase in an isolated worktree. |
-| `feature-ticket` | Interviews you, then records a Taskwarrior ticket. |
+| `feature-ticket` | Interviews you, then records an aven ticket. |
 | `debug` | Structured debugging — redact secrets, reproduce, rank hypotheses, fix, regression test. |
 | `gh-unresolved-comments` | Triages PR review comments. Auto-resolves stale ones. |
 | `notes-locator` | Finds specs, tickets, and notes for a task. |

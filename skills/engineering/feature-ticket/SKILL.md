@@ -6,17 +6,17 @@ description: >-
   save functionality to my app", "let's add dark mode", "implement X", "build a
   feature that does Y", or "I need to refactor Z". The skill interviews the user
   to flesh out a vague idea into enough detail to actually implement, then
-  records it as a Taskwarrior ticket. Trigger it even when the user doesn't
-  mention Taskwarrior or the word "ticket" — any "I want to add/build/implement
-  ..." for one of their projects is the cue.
+  records it as an aven ticket. Trigger it even when the user doesn't mention
+  aven or the word "ticket" — any "I want to add/build/implement ..." for one
+  of their projects is the cue.
 ---
 
-# Feature → Taskwarrior Ticket
+# Feature → Aven Ticket
 
 Turn a one-line feature idea into a ticket that's detailed enough to start
 coding. The user gives a short prompt ("add save functionality"); your job is to
 ask the few questions that close the gap between that idea and an
-implementable plan, then write it into Taskwarrior.
+implementable plan, then write it into aven.
 
 Keep it tight. Ask only what you genuinely can't infer. The goal is a ticket
 the user (or you, later) can pick up cold and build — not a spec document.
@@ -58,39 +58,64 @@ the user (or you, later) can pick up cold and build — not a spec document.
 
    Small feature → a couple of these lines is plenty. Don't pad.
 
-4. **Write it to Taskwarrior.** Create one task with sensible metadata, then
-   attach the detail as annotations (so it all lives in the ticket, viewable
-   with `task <id> info`). If a shell is available, run the commands; otherwise
-   output them ready to paste.
+4. **Write it to aven.** Verify routing first (`aven doctor` plus the `scope:`
+   line from `aven list` — never infer the workspace/project from cwd or
+   memory), then create one ticket with sensible metadata and the drafted
+   detail as the description (Markdown via `--description-stdin`, so it all
+   lives in the ticket, viewable with `aven show <REF> --full`). Capture and
+   report the ref aven prints. If a shell is available, run the commands;
+   otherwise output them ready to paste.
 
-## Taskwarrior output format
+## Aven output format
 
-Defaults: `project:` = the repo/app name, tag `+feature` (use `+bug`/`+refactor`
-if more apt), `priority:` M unless the user says otherwise. Adjust to the
-user's own conventions if the repo or user reveals them.
+Defaults: `--status todo` (the interview leaves it fully triaged),
+`--priority medium` unless the user says otherwise, `--label feature` (use
+`bug`/`refactor` if more apt). Adjust to the user's own conventions if the
+repo or user reveals them. If aven's resolved workspace/project isn't where
+the ticket belongs, pass `--workspace`/`--project` explicitly (see the global
+aven skill).
 
 ```bash
-# Create the task — capture the new id into $ID
-ID=$(task add "Add document auto-save" project:myapp +feature priority:M \
-      rc.verbose=new-id | grep -oP 'Created task \K[0-9]+')
+# Verify routing — workspace and project aven resolves for the current directory
+aven doctor
+aven list 2>&1 | head -1
 
-# Attach the fleshed-out detail as annotations
-task "$ID" annotate "Goal: persist work so it survives a reload or crash."
-task "$ID" annotate "Behavior: save full doc state (content+cursor+settings) as JSON."
-task "$ID" annotate "Trigger: Cmd/Ctrl-S + auto-save every 30s; overwrites in place."
-task "$ID" annotate "Storage: localStorage key app:doc:<id>."
-task "$ID" annotate "Done when: reload restores exact state; manual save shows a toast."
-task "$ID" annotate "Out of scope: cloud sync, multi-device, version history."
-task "$ID" annotate "Assumption: single document per app instance."
+# Create the ticket — capture and report the ref aven prints
+aven add "Add document auto-save" --status todo --priority medium --label feature \
+  --description-stdin <<'EOF'
+## Goal
+
+Persist work so it survives a reload or crash.
+
+## Behavior
+
+Save full doc state (content + cursor + settings) as JSON.
+Trigger: Cmd/Ctrl-S plus auto-save every 30s; overwrites in place.
+
+## Done when
+
+- Reload restores exact state.
+- Manual save shows a toast.
+
+## Technical notes
+
+Storage: localStorage key `app:doc:<id>`.
+
+## Out of scope
+
+Cloud sync, multi-device, version history.
+
+## Assumptions
+
+Single document per app instance.
+EOF
 ```
 
-If the `$ID` capture doesn't fit the user's setup, fall back to running
-`task add ...` first and using the id it prints for the `annotate` lines.
-Prefix each annotation with its label (`Goal:`, `Done when:`, etc.) so the
-ticket reads cleanly in `task <id> info`.
+Keep the description short for a small feature — a couple of sections is
+plenty; don't pad.
 
 ## After creating it
 
-Show the user the ticket id and a one-line summary, and confirm the annotations
-landed (`task <id> info`). Keep assumptions visible so they can correct any
-before building.
+Show the user the ticket ref and a one-line summary, and confirm the detail
+landed (`aven show <REF> --full`). Keep assumptions visible so they can
+correct any before building.

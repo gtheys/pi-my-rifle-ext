@@ -83,20 +83,17 @@ aven edit <REF> --status done
 
 ## Step 0b: Jira Bootstrap (when a JIRA-ID is given)
 
-**Fetch the ticket:**
+**Find the aven copy of the synced ticket:**
 
 ```bash
-task jiraid:$JIRA_ID +jira export
+aven search "$JIRA_ID"
 ```
 
-Parse JSON. Key fields: `jirasummary`, `jiradescription` (full description, AC, specs), `jirastatus`, `jiraurl`, `jiraissuetype`.
+Synced Jira tickets live in aven with `jira-ref` metadata;
+`aven context <REF>` prints the full description, metadata, and notes.
 
-If no task is found:
-
-```
-No taskwarrior task found for "$JIRA_ID". Make sure bugwarrior has synced.
-Run `bugwarrior pull` to sync, or describe the issue manually.
-```
+If no aven ticket matches, there is no local mirror for that Jira issue —
+ask the user to paste the description, or describe the issue manually.
 
 **Create or switch to the ticket's branch:**
 

@@ -29,7 +29,7 @@ import type { BundledLanguage, BundledTheme } from 'shiki'
 // AIDEV-NOTE: This file is a dense ANSI/terminal rendering module. Many inline
 // ternary expressions remain in tight rendering paths where if/else would harm
 // readability without improving correctness. New code should prefer if/else per
-// AGENTS.md. Remaining ternaries are tracked in taskwarrior (task C).
+// AGENTS.md.
 
 // ---------------------------------------------------------------------------
 // Diff Theme System
