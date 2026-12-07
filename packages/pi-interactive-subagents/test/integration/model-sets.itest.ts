@@ -409,7 +409,12 @@ describe('model-set spawn remap [shim herdr]', { timeout: 90_000 }, () => {
       )
       try {
         const argv = recordedArgv(`pi-subagent-${running.id}`)
-        assert.deepEqual(modelFlags(argv), ['explicit/model-z'])
+        // Bare non-fork spawns default to the bundled worker agent
+        // (bare-spawn-worker-default, e2b2458): the explicit param still
+        // passes through untouched and the active set (covering only
+        // setworker) does not remap, but pi now composes the worker
+        // agent's thinking suffix.
+        assert.deepEqual(modelFlags(argv), ['explicit/model-z:minimal'])
         assert.equal(running.modelSetRemap, undefined)
         // Shape pin (PMR-ACWT): the key is ABSENT, not null/undefined-valued.
         assert.ok(!('modelSetRemap' in running), 'modelSetRemap key absent')
