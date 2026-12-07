@@ -21,6 +21,25 @@ export const DEVIATION_VERDICT_HEADING = '## Deviation Verdict'
 export const DEVIATION_CONTRACT_PROMPT =
   '- deviation: <what> | why: <why> (inferred: <evidence>) | <file>:<line>'
 
+// AIDEV-NOTE: PMR-0TDN route-exempt vocabulary. A ONESHOT-routed run is one
+// implement→test→commit cycle BY CONSTRUCTION, so commit-count/subtask-
+// structure expectations from a pre-attached plan.md are compliant by route,
+// not deviations — but the exemption must be VISIBLE in the artifact, never
+// silently dropped. The reviewer records each such finding as a
+// `- route-exempt:` line (same field shape as a deviation line; file:line
+// points at the spec line whose expectation is exempted) under a single
+// `route_exempt_count: <M>` line. The parser RECORDS these entries but
+// NEVER counts them into deviations_count: the route-back budget keys off
+// deviations only, so an unfixable route-shape finding can no longer burn
+// the fix rounds. Backward compatibility is total: an artifact without any
+// route-exempt vocabulary parses exactly as before (no exempt keys set).
+// Strictness carries over symmetrically: exactly one count line when the
+// vocabulary is used, count == listed lines (artifact-wide recovery with
+// `recovered: true` like the deviation lines), declared-0 corroborated
+// artifact-wide, and exempt lines without a count line are an error.
+export const ROUTE_EXEMPT_CONTRACT_PROMPT =
+  '- route-exempt: <what> | why: <why> (inferred: <evidence>) | <file>:<line>'
+
 export type DeviationArtifact =
   | {
       ok: true
@@ -33,12 +52,26 @@ export type DeviationArtifact =
         line: number
       }[]
       /**
+       * AIDEV-NOTE: PMR-0TDN — set only when the artifact used the
+       * route-exempt vocabulary (oneshot runs). Recorded route-exempt
+       * findings are NOT deviations and never affect deviationsCount.
+       */
+      routeExemptCount?: number
+      routeExemptions?: readonly {
+        what: string
+        why: string
+        evidence: string | undefined
+        file: string
+        line: number
+      }[]
+      /**
        * AIDEV-NOTE (PMR-6YC7): set when the declared count could not be
        * backed by the extracted verdict section but exactly that many
        * well-formed deviation lines existed elsewhere in the artifact
        * (a restated trailing heading or an in-section subheading had
        * scoped them out). Recovery is still a STRICT exact-count match —
-       * never a partial or best-effort payload.
+       * never a partial or best-effort payload. PMR-0TDN: a route-exempt
+       * payload recovered the same way sets this flag too.
        */
       recovered?: true
     }
@@ -48,20 +81,50 @@ const COUNT_RE = /^deviations_count:\s*(\d+)\s*$/
 const DEVIATION_RE =
   /^- deviation:\s*(.+?)\s*\|\s*why:\s*(.+?)\s*\|\s*(.+?):(\d+)\s*$/
 const EVIDENCE_RE = /\(inferred:\s*(.+?)\)\s*$/
+// PMR-0TDN: the route-exempt pair mirrors COUNT_RE/DEVIATION_RE exactly —
+// the distinct line prefixes make the two families mutually exclusive.
+const ROUTE_EXEMPT_COUNT_RE = /^route_exempt_count:\s*(\d+)\s*$/
+const ROUTE_EXEMPT_RE =
+  /^- route-exempt:\s*(.+?)\s*\|\s*why:\s*(.+?)\s*\|\s*(.+?):(\d+)\s*$/
 
 type ScannedDeviation = Extract<
   Extract<DeviationArtifact, { ok: true }>['deviations'][number],
   unknown
 >
 
+function scanEntry(
+  what: string,
+  why: string,
+  file: string,
+  lineNo: string,
+): ScannedDeviation {
+  const evidenceMatch = EVIDENCE_RE.exec(why)
+  let evidence: string | undefined
+  if (evidenceMatch !== null) {
+    evidence = (evidenceMatch[1] as string).trim()
+  }
+  return {
+    what,
+    why,
+    evidence,
+    file,
+    line: Number.parseInt(lineNo, 10),
+  }
+}
+
 interface SectionScan {
   counts: number[]
   deviations: ScannedDeviation[]
+  /** PMR-0TDN: the route-exempt mirror of counts/deviations. */
+  exemptCounts: number[]
+  exemptions: ScannedDeviation[]
 }
 
 function scanSection(section: string): SectionScan {
   const counts: number[] = []
   const deviations: ScannedDeviation[] = []
+  const exemptCounts: number[] = []
+  const exemptions: ScannedDeviation[] = []
   for (const rawLine of section.split('\n')) {
     const line = rawLine.trim()
     const countMatch = COUNT_RE.exec(line)
@@ -69,21 +132,36 @@ function scanSection(section: string): SectionScan {
       counts.push(Number.parseInt(countMatch[1] as string, 10))
       continue
     }
+    const exemptCountMatch = ROUTE_EXEMPT_COUNT_RE.exec(line)
+    if (exemptCountMatch !== null) {
+      exemptCounts.push(Number.parseInt(exemptCountMatch[1] as string, 10))
+      continue
+    }
     const deviationMatch = DEVIATION_RE.exec(line)
     if (deviationMatch !== null) {
-      const what = (deviationMatch[1] as string).trim()
-      const why = (deviationMatch[2] as string).trim()
-      const file = (deviationMatch[3] as string).trim()
-      const lineNo = Number.parseInt(deviationMatch[4] as string, 10)
-      const evidenceMatch = EVIDENCE_RE.exec(why)
-      let evidence: string | undefined
-      if (evidenceMatch !== null) {
-        evidence = (evidenceMatch[1] as string).trim()
-      }
-      deviations.push({ what, why, evidence, file, line: lineNo })
+      deviations.push(
+        scanEntry(
+          (deviationMatch[1] as string).trim(),
+          (deviationMatch[2] as string).trim(),
+          (deviationMatch[3] as string).trim(),
+          deviationMatch[4] as string,
+        ),
+      )
+      continue
+    }
+    const exemptMatch = ROUTE_EXEMPT_RE.exec(line)
+    if (exemptMatch !== null) {
+      exemptions.push(
+        scanEntry(
+          (exemptMatch[1] as string).trim(),
+          (exemptMatch[2] as string).trim(),
+          (exemptMatch[3] as string).trim(),
+          exemptMatch[4] as string,
+        ),
+      )
     }
   }
-  return { counts, deviations }
+  return { counts, deviations, exemptCounts, exemptions }
 }
 
 // AIDEV-NOTE: Scopes parsing to the deviation verdict section so a verdict
@@ -128,10 +206,73 @@ function stripFences(text: string): string {
   return text.replace(/^```[^\n]*\n[\s\S]*?^```/gm, '')
 }
 
+// AIDEV-NOTE: PMR-0TDN — the route-exempt half of the artifact contract,
+// symmetric to the deviations checks in parseDeviationArtifact. Absent
+// vocabulary = byte-identical legacy parse (count/entries undefined). When
+// the vocabulary IS used: exactly one route_exempt_count line, declared-0
+// corroborated artifact-wide, exempt lines without a count line fail (the
+// declared-count == listed-lines guarantee the whole parser stands on), and
+// the same artifact-wide exact-count scoping recovery applies as for the
+// deviation payload (flagged so the caller knows the shape was off).
+type RouteExemptScan =
+  | {
+      ok: true
+      count?: number
+      entries?: ScannedDeviation[]
+      recovered: boolean
+    }
+  | { ok: false; reason: string }
+
+function scanRouteExemptions(
+  scoped: SectionScan,
+  full: SectionScan,
+): RouteExemptScan {
+  if (scoped.exemptCounts.length > 1) {
+    return {
+      ok: false,
+      reason: `deviation artifact has multiple route_exempt_count lines (${scoped.exemptCounts.join(', ')}) — exactly one is required`,
+    }
+  }
+  if (scoped.exemptCounts.length === 0) {
+    if (scoped.exemptions.length > 0 || full.exemptions.length > 0) {
+      return {
+        ok: false,
+        reason: `deviation artifact has ${Math.max(scoped.exemptions.length, full.exemptions.length)} well-formed "- route-exempt:" line(s) but no "route_exempt_count: <M>" line — re-run the deviation reviewer and ensure the route-exempt section declares its count`,
+      }
+    }
+    return { ok: true, recovered: false }
+  }
+  const count = scoped.exemptCounts[0] as number
+  if (!Number.isInteger(count) || count < 0) {
+    return { ok: false, reason: `invalid route_exempt_count value: ${count}` }
+  }
+  // A declared 0 must be corroborated artifact-wide (the deviations mirror):
+  // scoped-out exempt lines must not vanish behind a bare zero count.
+  if (count === 0 && full.exemptions.length > 0) {
+    return {
+      ok: false,
+      reason: `deviation artifact is contradictory: route_exempt_count declares 0 but ${full.exemptions.length} well-formed "- route-exempt:" line(s) exist in the artifact — re-run the deviation reviewer and ensure the count matches the payload`,
+    }
+  }
+  let entries = scoped.exemptions
+  let recovered = false
+  if (count !== entries.length) {
+    if (full.exemptions.length === count) {
+      entries = full.exemptions
+      recovered = true
+    } else {
+      return {
+        ok: false,
+        reason: `deviation artifact route-exempt payload is malformed: route_exempt_count declares ${count} but ${scoped.exemptions.length} "- route-exempt: ..." line(s) parsed (${full.exemptions.length} well-formed line(s) artifact-wide) — re-run the deviation reviewer and ensure exactly one route-exempt line per exemption`,
+      }
+    }
+  }
+  return { ok: true, count, entries, recovered }
+}
+
 export function parseDeviationArtifact(artifact: string): DeviationArtifact {
   const scoped = scanSection(extractDeviationSection(artifact))
   const counts = scoped.counts
-  const deviations = scoped.deviations
   // AIDEV-NOTE (PMR-6YC7): the verdict-section scoping above can exclude
   // well-formed "- deviation:" lines that live OUTSIDE the extracted
   // section (a restated trailing verdict heading wins the LAST-heading
@@ -174,6 +315,8 @@ export function parseDeviationArtifact(artifact: string): DeviationArtifact {
   // with the payload lines missing) — fail loudly here so the caller gets an
   // error result to re-run, never an ok result it cannot present. Checked in
   // BOTH directions: more lines than the count is equally malformed.
+  let deviations = scoped.deviations
+  let recovered: true | undefined
   if (count !== deviations.length) {
     // AIDEV-NOTE (PMR-6YC7): exact-count recovery — when the section scoped
     // too narrowly but the artifact as a whole carries exactly the declared
@@ -181,19 +324,39 @@ export function parseDeviationArtifact(artifact: string): DeviationArtifact {
     // as recovered). A partial or over-long artifact-wide payload still
     // fails: recovery never loosens the strict count contract.
     if (full.deviations.length === count) {
+      deviations = full.deviations
+      recovered = true
+    } else {
       return {
-        ok: true,
-        deviationsCount: count,
-        deviations: full.deviations,
-        recovered: true,
+        ok: false,
+        reason: `deviation artifact is truncated or malformed: deviations_count declares ${count} but ${deviations.length} "- deviation: ..." line(s) parsed (${full.deviations.length} well-formed line(s) artifact-wide) — re-run the deviation reviewer and ensure exactly one deviation line per deviation`,
       }
     }
-    return {
-      ok: false,
-      reason: `deviation artifact is truncated or malformed: deviations_count declares ${count} but ${deviations.length} "- deviation: ..." line(s) parsed (${full.deviations.length} well-formed line(s) artifact-wide) — re-run the deviation reviewer and ensure exactly one deviation line per deviation`,
-    }
   }
-  return { ok: true, deviationsCount: count, deviations }
+  // AIDEV-NOTE: PMR-0TDN — route-exempt validation lives in
+  // scanRouteExemptions (checked AFTER the deviation payload so a malformed
+  // deviation section keeps its own diagnostic); the artifact-wide recovery
+  // there shares this `recovered` flag.
+  const exempt = scanRouteExemptions(scoped, full)
+  if (!exempt.ok) {
+    return exempt
+  }
+  if (exempt.recovered === true) {
+    recovered = true
+  }
+  const ok: Extract<DeviationArtifact, { ok: true }> = {
+    ok: true,
+    deviationsCount: count,
+    deviations,
+  }
+  if (exempt.count !== undefined && exempt.entries !== undefined) {
+    ok.routeExemptCount = exempt.count
+    ok.routeExemptions = exempt.entries
+  }
+  if (recovered === true) {
+    ok.recovered = true
+  }
+  return ok
 }
 
 export type DeviationDecision =

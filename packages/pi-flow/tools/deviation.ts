@@ -30,7 +30,11 @@ import {
   type DeviationReviewInput,
   startDeviationReview,
 } from '../review/deviation.ts'
-import { type FlowRunEvent, isAutonomousRunCurrent } from '../run-state.ts'
+import {
+  type FlowRunEvent,
+  isAutonomousRunCurrent,
+  readOneshotSnapshot,
+} from '../run-state.ts'
 import {
   createDaemonAliveProbe,
   createEventWriter,
@@ -239,12 +243,17 @@ export async function resolveDeviationRange(
  * Compose the reviewer prompt from the tool params + the resolved range.
  * When a gate target is supplied the pinned range rides along so the
  * reviewer can echo it back (PMR-6EEW echo contract).
+ * AIDEV-NOTE: PMR-0TDN — `oneshotRoute` is the run's journaled run-start
+ * oneshot snapshot (read by execute, never by the LLM): true makes the
+ * reviewer classify commit-shape plan expectations as route-exempt instead
+ * of deviations. Default false keeps the plan-route prompt byte-identical.
  */
 export function deviationReviewPromptFrom(
   params: DeviationReviewToolParams,
   resolved: Pick<ResolvedRange, 'diff' | 'commitMessages'>,
   target: GateTarget | null = null,
   diffPath?: string,
+  oneshotRoute = false,
 ): string {
   const input: DeviationReviewInput = {
     mode: params.mode,
@@ -252,6 +261,7 @@ export function deviationReviewPromptFrom(
     diff: resolved.diff,
     commitMessages: resolved.commitMessages,
     avenNotes: params.avenNotes,
+    oneshotRoute,
   }
   if (target !== null) {
     input.pinnedRange = { baseSha: target.baseSha, headSha: target.headSha }
@@ -338,6 +348,19 @@ export function deviationResultToToolResult(
   const listed = parsed.deviations
     .map((d) => `- ${d.what} (${d.file}:${d.line})`)
     .join('\n')
+  // AIDEV-NOTE: PMR-0TDN — route-exempt findings are surfaced under their
+  // own heading so the human/agent SEES what the oneshot route swallowed —
+  // never silently dropped. They are explicitly labelled as not counted.
+  let exemptBlock = ''
+  if (
+    parsed.routeExemptions !== undefined &&
+    parsed.routeExemptions.length > 0
+  ) {
+    const exemptList = parsed.routeExemptions
+      .map((e) => `- ${e.what} (${e.file}:${e.line})`)
+      .join('\n')
+    exemptBlock = `\nRoute-exempt for the oneshot route — compliant by construction, NOT counted as deviations (${parsed.routeExemptCount} item(s)):\n${exemptList}`
+  }
   // AIDEV-NOTE (PMR-6YC7): a recovered parse (well-formed lines were scoped
   // out of the verdict section) is flagged so the caller knows the artifact
   // shape was off-contract even though the count matched exactly.
@@ -348,12 +371,11 @@ export function deviationResultToToolResult(
   }
   let summary: string
   if (parsed.deviationsCount === 0) {
-    summary =
-      'deviation_review: 0 deviations from spec — continue to D5 (record the "no deviation from spec" aven note, then flow_phase_complete).'
+    summary = `deviation_review: 0 deviations from spec — continue to D5 (record the "no deviation from spec" aven note, then flow_phase_complete).${exemptBlock}`
   } else if (autonomous) {
-    summary = `deviation_review: ${parsed.deviationsCount} deviation(s) from spec${recoveredNote}:\n${listed}\nAutonomous run: deviations ALWAYS route back to implement via the blocker-retry loop — record the full deviation report as an aven note on the ticket (append "reviewed-at: <git rev-parse HEAD>") and STOP; never auto-accept, never present the report to the human and WAIT (there is no human gate in an autonomous run).`
+    summary = `deviation_review: ${parsed.deviationsCount} deviation(s) from spec${recoveredNote}:\n${listed}${exemptBlock}\nAutonomous run: deviations ALWAYS route back to implement via the blocker-retry loop — record the full deviation report as an aven note on the ticket (append "reviewed-at: <git rev-parse HEAD>") and STOP; never auto-accept, never present the report to the human and WAIT (there is no human gate in an autonomous run).`
   } else {
-    summary = `deviation_review: ${parsed.deviationsCount} deviation(s) from spec${recoveredNote}:\n${listed}\nContinue to D5 — a HUMAN decides via ask_user_question (accept / fix).`
+    summary = `deviation_review: ${parsed.deviationsCount} deviation(s) from spec${recoveredNote}:\n${listed}${exemptBlock}\nContinue to D5 — a HUMAN decides via ask_user_question (accept / fix).`
   }
   return toolResult(summary, parsed)
 }
@@ -393,10 +415,25 @@ export function registerDeviationReviewTool(
      * to the non-autonomous text on any error.
      */
     isAutonomousRunFn?: (ref: string) => Promise<boolean>
+    /**
+     * AIDEV-NOTE: PMR-0TDN — route-shape awareness for the deviation gate:
+     * the run's ONESHOT snapshot journaled at run-start decides whether the
+     * reviewer prompt carries the route-exempt exemption. Production default
+     * is readOneshotSnapshot (run-state.ts, the PMR-N0D5 journal-first
+     * reader the plan receipt gates use): true = oneshot at start, false =
+     * not, null = no run-start journaled (standalone call). Execute maps
+     * ONLY a strict `true` snapshot to the exemption — null, false, and any
+     * read failure are fail-closed to the plan-route prompt, so a missing
+     * journal can never mint an exemption and counted deviations keep their
+     * full strictness. The bit is NEVER LLM input (the params mode-precedent
+     * PMR-K74M): the tool reads the journal itself.
+     */
+    readOneshotRouteFn?: (ref: string) => Promise<boolean | null>
   } = {},
 ): void {
   const review = deps.review ?? startDeviationReview
   const isAutonomousRunFn = deps.isAutonomousRunFn ?? isAutonomousRunCurrent
+  const readOneshotRouteFn = deps.readOneshotRouteFn ?? readOneshotSnapshot
   // AIDEV-NOTE: PMR-ZV9Y 2.2 — the deviation gate's v2 emissions (plan
   // phase-2 mapping row "deviation"). Pairing per ref, journal-only kinds:
   //   pin      → step-start{validate, validate.deviation}
@@ -464,6 +501,7 @@ export function registerDeviationReviewTool(
       'If the result says the flow base is missing or the range is empty, STOP and tell the human — never retry with a hand-written diff.',
       'An error result means re-run deviation_review — NEVER treat an error or malformed artifact as 0 deviations. A parse failure carries the raw reviewer artifact: read it first to see what the reviewer emitted before re-running.',
       'The gate pins its review target at spawn and verifies the reviewer echoed the pinned range (PMR-6EEW). A target_mismatch or stale result invalidates the verdict — re-run the tool; do not hand-wave a verdict around it.',
+      'A oneshot-routed run (the run-start journaled oneshot snapshot) reports commit-count / subtask-structure plan expectations as route-exempt items — they are listed under "Route-exempt" in the result and are NOT counted in deviations_count (the route cannot produce them by construction). Content deviations (behavior, byte-identity, style rules) still count on every route.',
     ],
     parameters: Type.Object({
       mode: Type.Union([Type.Literal('work'), Type.Literal('personal')], {
@@ -623,11 +661,26 @@ export function registerDeviationReviewTool(
         }
       }
       try {
+        // AIDEV-NOTE: PMR-0TDN — the journaled run-start oneshot snapshot
+        // makes the gate route-shape aware: a oneshot run is one
+        // implement→test→commit cycle by construction, so commit-count /
+        // subtask-structure expectations from a pre-attached plan.md are
+        // compliant by route (the reviewer records them as route-exempt,
+        // never counted). Fail-closed: only a strict true snapshot exempts;
+        // null (no journal), false, or a throwing read keep the plan-route
+        // prompt byte-identical. Best-effort read like the autonomy bit.
+        let oneshotRoute: boolean
+        try {
+          oneshotRoute = (await readOneshotRouteFn(params.ref)) === true
+        } catch {
+          oneshotRoute = false
+        }
         const prompt = deviationReviewPromptFrom(
           { ...params, mode },
           resolved.value,
           target,
           diffPath,
+          oneshotRoute,
         )
         const rangeLine = describeRange(resolved.value.flowRange)
         let result: SubagentResult
