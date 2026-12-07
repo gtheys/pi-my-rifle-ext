@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# bin/rifle — one-command lifecycle wrapper for the pi-my-rifle-ext distro.
+# install | update | doctor | pi. See README "The rifle wrapper".
+set -euo pipefail
+
+# AIDEV-NOTE: PMR-7X8M — symlink-safe repo-root resolution. install.sh
+# symlinks this script into ~/.local/bin, so $BASH_SOURCE points at the
+# LINK, not the repo. realpath resolves the chain; the resolved file is
+# always <repo>/bin/rifle, so REPO_ROOT is one dirname up. GNU realpath —
+# same platform assumption as install.sh's chmod --reference.
+SELF="$(realpath -- "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd -- "$(dirname -- "$SELF")/.." && pwd)"
+cd -- "$REPO_ROOT"
+
+die() {
+  echo "rifle: error: $*" >&2
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: rifle <command> [args...]
+
+commands:
+  install   run ./install.sh — idempotent distro bootstrap
+  update    git pull --ff-only, then mise run setup, then ./install.sh
+  doctor    run the installation doctor (args forwarded, e.g. --no-drift)
+  pi        run the distro's mise-toolchain pi (args forwarded)
+USAGE
+}
+
+cmd_install() {
+  [[ -x "$REPO_ROOT/install.sh" ]] || die "missing executable $REPO_ROOT/install.sh"
+  exec "$REPO_ROOT/install.sh" "$@"
+}
+
+case "${1:-}" in
+  install) shift; cmd_install "$@" ;;
+  *) usage; exit 1 ;;
+esac
