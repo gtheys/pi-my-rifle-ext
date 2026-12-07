@@ -17,6 +17,13 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   dependencies. The lock now pins only the `ponytail` and `pi-openwiki` git
   sources. Install any of them manually if you still rely on one.
 
+- `@gtheys/rifle-batteries` desktop-notify: finished-run pings (`pi finished …`)
+  are now quiet-by-default — the previous code default pinged on every finished
+  run, and the new default (enforced in `resolveVerbosity`, not the config
+  schema) keeps only important notifications (blocking prompts, sudo approvals,
+  pi-flow stops). Bring the pings back per-session with `/notify verbose` or
+  persistently with `"verbosity": "all"` in the desktop-notify config.
+
 ### Added
 - `bin/rifle` lifecycle wrapper (`install` / `update` / `doctor` / `pi`), exposed
   on PATH by `./install.sh` via an idempotent `~/.local/bin` symlink. `rifle
