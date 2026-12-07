@@ -12331,6 +12331,115 @@ describe('/subagent-model command (PMR-ACWT)', () => {
       clearSlot()
     })
   })
+
+  // AIDEV-NOTE (PMR-8VHM): footer-refresh regression for the /subagent-model
+  // switch paths. The bug: activateSet/deactivateSets wrote the display
+  // slot but never called updateWidget(), so the always-visible footer kept
+  // naming the stale set until an unrelated child event self-healed it.
+  // updateWidget reads the module-global latestCtx (NOT the handler's ctx),
+  // so the tests seed it through updateWidgetForTest with a recording
+  // setStatus sink and put one fixture entry in runningSubagents (the
+  // footer exists only while something runs). The assertion is the LAST
+  // recorded setStatus payload right after the handler returns — no child
+  // event in between.
+  function footerRecordingCtx() {
+    const statuses: Array<[string, string | undefined]> = []
+    const ctx = {
+      hasUI: true,
+      ui: {
+        setWidget() {},
+        setStatus(key: string, text: string | undefined) {
+          statuses.push([key, text])
+        },
+      },
+    }
+    return { ctx, statuses }
+  }
+
+  // AIDEV-NOTE (PMR-8VHM): typed local view of the __test__ seam for the
+  // footer fixtures — runningSubagents widens to Map<string, unknown> so a
+  // partial fixture entry can sit in the map (the footer render only reads
+  // the size). Same pattern as the model-set user-channels suite.
+  interface FooterTestApi {
+    updateWidgetForTest: (ctx: unknown) => void
+    setActiveModelSetSlot: (set: string | undefined) => void
+    setWidgetRegisteredForTest: (value: boolean) => void
+    setWidgetTuiForTest: (tui: { requestRender: () => void } | null) => void
+    runningSubagents: Map<string, unknown>
+  }
+  const footerTestApi: FooterTestApi = subagentsModule.__test__
+
+  function resetFooterWidgetState() {
+    footerTestApi.runningSubagents.delete('model-set-cmd-fixture')
+    footerTestApi.setWidgetRegisteredForTest(false)
+    footerTestApi.setWidgetTuiForTest(null)
+    footerTestApi.updateWidgetForTest(undefined)
+  }
+
+  it('activating a set immediately refreshes the footer setStatus payload (PMR-8VHM)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      const command = registerModelCommand()
+      const { ctx } = commandCtx({ cwd: projectDir })
+      const { ctx: widgetCtx, statuses } = footerRecordingCtx()
+      footerTestApi.runningSubagents.set('model-set-cmd-fixture', {
+        id: 'model-set-cmd-fixture',
+      })
+      try {
+        footerTestApi.updateWidgetForTest(widgetCtx)
+        // Drop the setup-time render; only the handler-driven refresh counts.
+        statuses.length = 0
+
+        await command.handler('fast', ctx)
+
+        assert.deepEqual(statuses[statuses.length - 1], [
+          'subagents',
+          '🤖 1 running · set: fast',
+        ])
+      } finally {
+        resetFooterWidgetState()
+        clearActiveModelSet()
+        clearSlot()
+      }
+    })
+  })
+
+  it('deactivating sets immediately clears the footer set suffix (PMR-8VHM)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      footerTestApi.setActiveModelSetSlot('fast')
+      const command = registerModelCommand()
+      const { ctx } = commandCtx({ cwd: projectDir })
+      const { ctx: widgetCtx, statuses } = footerRecordingCtx()
+      footerTestApi.runningSubagents.set('model-set-cmd-fixture', {
+        id: 'model-set-cmd-fixture',
+      })
+      try {
+        footerTestApi.updateWidgetForTest(widgetCtx)
+        // Sanity pin: the pre-switch footer names the active set…
+        assert.deepEqual(statuses[statuses.length - 1], [
+          'subagents',
+          '🤖 1 running · set: fast',
+        ])
+        statuses.length = 0
+
+        await command.handler('off', ctx)
+
+        // …and the off switch recomputes it to the plain count immediately.
+        assert.deepEqual(statuses[statuses.length - 1], [
+          'subagents',
+          '🤖 1 running',
+        ])
+      } finally {
+        resetFooterWidgetState()
+        clearActiveModelSet()
+        clearSlot()
+      }
+    })
+  })
 })
 
 // ── PMR-ACWT phase 4.1: model channels ──

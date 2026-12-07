@@ -5029,6 +5029,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return
         }
         setActiveModelSetSlot(name)
+        // AIDEV-NOTE (PMR-8VHM): the switch must recompute the
+        // always-visible footer IMMEDIATELY — the slot alone only
+        // self-heals on the next unrelated child event (updateWidget),
+        // leaving the footer naming a stale set while the widget box is
+        // already correct. updateWidget is latestCtx-gated and
+        // try/caught, so a headless session no-ops safely.
+        updateWidget()
         ctx.ui.notify(
           `Model set "${name}" active — applies from the NEXT subagent spawn (entries override agent models and the model parameter). /subagent-model off disables.`,
           'info',
@@ -5072,6 +5079,10 @@ export default function subagentsExtension(pi: ExtensionAPI) {
           return
         }
         setActiveModelSetSlot(undefined)
+        // AIDEV-NOTE (PMR-8VHM): same immediate footer refresh as
+        // activation — '· set: <name>' must vanish with the switch, not
+        // linger until the next child event.
+        updateWidget()
         ctx.ui.notify(
           'Model sets off — subagent spawns use the agent-configured model or the model parameter.',
           'info',
