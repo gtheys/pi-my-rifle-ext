@@ -11981,6 +11981,36 @@ describe('/subagent-model command (PMR-ACWT)', () => {
     })
   })
 
+  // AIDEV-NOTE (PMR-053J): the 'off' error branch is live, not dead code —
+  // clearActiveModelSet throws on a real unlink failure (here: active.json
+  // swapped for a directory, which unlinkSync refuses), so the command must
+  // post the error notify and KEEP the display slot instead of claiming
+  // 'Model sets off' while the state file survives.
+  it('off with a FAILING unlink notifies an error and keeps the slot and state file (PMR-053J)', async () => {
+    await withIsolatedAgentEnv(async ({ projectDir }) => {
+      clearSlot()
+      writeModelSetsConfig(projectDir, { fast: { worker: 'eco/haiku' } })
+      writeActiveModelSet('fast')
+      subagentsModule.__test__.setActiveModelSetSlot('fast')
+      rmSync(activeModelSetPath())
+      mkdirSync(activeModelSetPath())
+      const command = registerModelCommand()
+      const { ctx, notifications } = commandCtx({ cwd: projectDir })
+
+      await command.handler('off', ctx)
+
+      assert.equal(notifications.length, 1)
+      assert.equal(notifications[0].level, 'error')
+      assert.match(
+        notifications[0].message,
+        /^Failed to clear the active model set: /,
+      )
+      assert.equal(getActiveSlot(), 'fast')
+      assert.ok(existsSync(activeModelSetPath()))
+      clearSlot()
+    })
+  })
+
   it('bare picker: rows carry the agent list per set (plain name when empty) plus a final off row; picking a set activates it (PMR-ACWT)', async () => {
     await withIsolatedAgentEnv(async ({ projectDir }) => {
       clearSlot()

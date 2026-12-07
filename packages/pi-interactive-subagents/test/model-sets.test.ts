@@ -4,7 +4,14 @@
 // Every case passes an explicit temp root so the real agent dir is
 // never touched.
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import {
@@ -121,6 +128,20 @@ describe('clearActiveModelSet', () => {
     const root = mkTmpDir('subagents-model-sets-')
     assert.doesNotThrow(() => clearActiveModelSet(root))
     assert.equal(readActiveModelSet(root), null)
+  })
+
+  // AIDEV-NOTE (PMR-053J): clearActiveModelSet mirrors writeActiveModelSet's
+  // THROWING contract — a real unlink failure must propagate (the /subagent-
+  // model 'off' path reports it and keeps the display slot). Deterministic
+  // failure here: swap active.json for a directory, which unlinkSync refuses
+  // (ERR_FS_EISDIR on Linux).
+  it('throws on a real unlink failure and leaves the state path in place (PMR-053J)', () => {
+    const root = mkTmpDir('subagents-model-sets-')
+    writeActiveModelSet('cheap', root)
+    rmSync(activeModelSetPath(root))
+    mkdirSync(activeModelSetPath(root))
+    assert.throws(() => clearActiveModelSet(root))
+    assert.ok(existsSync(activeModelSetPath(root)))
   })
 })
 

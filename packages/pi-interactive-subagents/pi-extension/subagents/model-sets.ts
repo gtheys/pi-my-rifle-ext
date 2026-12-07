@@ -8,14 +8,14 @@
 // command switch — render paths must never do IO. State file discipline
 // mirrors assignments.ts: atomic write (tmp sibling + fsync + rename,
 // 0600), fail-closed read (missing/malformed/wrong-shape → null, never
-// throws), best-effort clear (absent file is a clean no-op). Deliberately
+// throws), throwing clear (absent file is a clean no-op, a real unlink
+// failure propagates to the caller — PMR-053J). Deliberately
 // NOT a retention target — sticky state must never be auto-pruned
 // (retention.ts enumerates dir classes via Extract<…>, so this dir joins
 // the union only). Node-only module: imports node builtins + ./dataroot.ts
 // — no pi runtime, no config import (the caller passes modelSets in).
 import {
   closeSync,
-  existsSync,
   fsyncSync,
   openSync,
   readFileSync,
@@ -105,14 +105,21 @@ export function writeActiveModelSet(
   return record
 }
 
-/** Deactivate: best-effort unlink. An absent file is a clean no-op. */
+/**
+ * Deactivate: unlink, mirroring writeActiveModelSet's THROWING contract
+ * (PMR-053J). A missing file (ENOENT) is a clean no-op; any REAL unlink
+ * failure (read-only mount, lost permission on the 0700 dir, path replaced
+ * by a directory) propagates so the caller reports it — 'off' is the
+ * user's only escape hatch, and claiming it while active.json survives
+ * would leave the spawn path remapping behind the user's back.
+ */
 export function clearActiveModelSet(root?: string): void {
   try {
-    const path = activeModelSetPath(root)
-    if (existsSync(path)) {
-      unlinkSync(path)
-    }
-  } catch {}
+    unlinkSync(activeModelSetPath(root))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
 }
 
 /**
