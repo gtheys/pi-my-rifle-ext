@@ -13,6 +13,7 @@ import { launchSubagent, watchSubagent } from '@gtheys/pi-interactive-subagents'
 import {
   DEVIATION_CONTRACT_PROMPT,
   DEVIATION_VERDICT_HEADING,
+  ROUTE_EXEMPT_CONTRACT_PROMPT,
 } from '../validate/deviation-gate.ts'
 
 // AIDEV-NOTE: Below this length a spec section cannot meaningfully constrain
@@ -39,6 +40,15 @@ export interface DeviationReviewInput {
    * message, and rtk may condense `git diff` output — a file is exact.
    */
   diffPath?: string
+  /**
+   * AIDEV-NOTE: PMR-0TDN — the run's ONESHOT route, read from the run-start
+   * journaled snapshot by the tool (never LLM input). When true the prompt
+   * instructs the reviewer that commit-count / subtask-structure
+   * expectations from the plan are compliant by route and belong in the
+   * route-exempt section, while content deviations keep counting. Absent or
+   * false renders the prompt byte-identical to the pre-PMR-0TDN shape.
+   */
+  oneshotRoute?: boolean
 }
 
 // AIDEV-NOTE: Diffs above this size go to a file instead of the prompt.
@@ -121,7 +131,12 @@ export function fenceBlock(text: string, lang = ''): string {
   return `${f}${lang}\n${text}\n${f}`
 }
 
-// AIDEV-NOTE: PMR-MH1Y — PMR-C0YV burned 3 consecutive reviewer runs on
+// AIDEV-NOTE: PMR-0TDN — the emitter instructions became a function of the
+// run route: a oneshot run gains the route-exempt vocabulary
+// (route_exempt_count + "- route-exempt:" lines) so commit-shape gaps the
+// route structurally cannot fix are recorded, not counted. The plan-route
+// rendering (oneshotRoute=false) is byte-identical to the pre-0TDN const.
+// PMR-MH1Y (original): PMR-C0YV burned 3 consecutive reviewer runs on
 // artifacts whose declared count did not match the parseable lines: the
 // reviewer enumerated findings as narrative prose (numbered lists quoting
 // spec/notes text with backticks, regexes and angle brackets) and never
@@ -131,19 +146,51 @@ export function fenceBlock(text: string, lang = ''): string {
 // reviewer performs before responding. The parser stays strict — this prompt
 // is the emitter-side half of the fix, the raw-artifact excerpt in
 // tools/deviation.ts is the diagnosis half.
-const DEVIATION_EMITTER_INSTRUCTIONS = `End the review with a machine-readable deviation verdict section:
+function deviationEmitterInstructions(oneshotRoute: boolean): string {
+  let countBlock = `End the review with a machine-readable deviation verdict section:
    ${DEVIATION_VERDICT_HEADING}
    deviations_count: <N>
 ${DEVIATION_CONTRACT_PROMPT}
-   where N is the number of deviations, 0 when the diff matches the spec.
+   where N is the number of deviations, 0 when the diff matches the spec.`
+  let shapeRule = `   - The verdict section contains ONLY contract lines: the heading, the reviewed_range / diff_lines_read lines when required above, exactly one deviations_count line, and exactly N "- deviation:" lines. No prose, no summaries, no numbered lists, no other bullets inside the section.`
+  let restateRule = `   - If you described deviations in prose earlier in your reply, restate EVERY one as a "- deviation:" line here — prose findings do not count.`
+  let selfCheck = `   - SELF-CHECK before responding: count the "- deviation:" lines in your verdict section. The number MUST equal N. If it does not, fix the section until it does.`
+  if (oneshotRoute) {
+    countBlock += `\n   route_exempt_count: <M>\n${ROUTE_EXEMPT_CONTRACT_PROMPT}\n   where M is the number of route-exempt findings, 0 when there are none. Route-exempt lines are recorded so the exemption stays visible in the artifact — they are NOT deviations and NEVER count toward N.`
+    shapeRule = `   - The verdict section contains ONLY contract lines: the heading, the reviewed_range / diff_lines_read lines when required above, exactly one deviations_count line, exactly N "- deviation:" lines, then exactly one route_exempt_count line and exactly M "- route-exempt:" lines. No prose, no summaries, no numbered lists, no other bullets inside the section.`
+    restateRule = `   - If you described deviations or route-exempt findings in prose earlier in your reply, restate EVERY one as a "- deviation:" or "- route-exempt:" line here — prose findings do not count. Commit-shape gaps exempted by the oneshot route go ONLY in the "- route-exempt:" lines, never as deviations.`
+    selfCheck = `   - SELF-CHECK before responding: count the "- deviation:" lines (MUST equal N) and the "- route-exempt:" lines (MUST equal M) in your verdict section. If either number does not match, fix the section until it does.`
+  }
+  let exemptOrderRule = ''
+  if (oneshotRoute) {
+    exemptOrderRule =
+      '\n   - Emit the route_exempt_count line EXACTLY ONCE, directly after the last "- deviation:" line, followed by the M "- route-exempt:" lines (same " | " field shape as a deviation line).'
+  }
+  return `${countBlock}
 
    Verdict-section rules (the parser is STRICT — any violation fails the gate):
-   - The verdict section contains ONLY contract lines: the heading, the reviewed_range / diff_lines_read lines when required above, exactly one deviations_count line, and exactly N "- deviation:" lines. No prose, no summaries, no numbered lists, no other bullets inside the section.
-   - Emit the count line EXACTLY ONCE, directly under the heading (after reviewed_range / diff_lines_read when those are required).
+${shapeRule}
+   - Emit the count line EXACTLY ONCE, directly under the heading (after reviewed_range / diff_lines_read when those are required).${exemptOrderRule}
    - One deviation per line, each line starting exactly with "- deviation:". Never wrap a deviation across multiple lines. No markdown formatting (no **bold**, no \`code\`) inside a deviation line.
    - Fields are separated by " | " — never use a "|" character inside the what/why/evidence fields themselves (write ";" or "/" instead).
-   - If you described deviations in prose earlier in your reply, restate EVERY one as a "- deviation:" line here — prose findings do not count.
-   - SELF-CHECK before responding: count the "- deviation:" lines in your verdict section. The number MUST equal N. If it does not, fix the section until it does.`
+${restateRule}
+${selfCheck}`
+}
+
+// AIDEV-NOTE: PMR-0TDN — the reviewer-side classification rule for a
+// oneshot-routed run. The evidence this fixes: a replayed oneshot ticket
+// carrying a pre-attached plan.md burned its whole fix budget because "one
+// commit per subtask (12 commits)" is a permanent deviation an oneshot
+// implement cannot clear. Commit-SHAPE is exempt; commit/CONTENT quality is
+// not — the ternary-ban counter-example from the same batch must keep
+// firing (it was legitimately fixed on retry).
+const ONESHOT_ROUTE_SECTION = `## Run route: ONESHOT (harness-set fact — route-shape exemption)
+
+This run is ONESHOT-routed (journaled at run-start): the implement phase is ONE implement→test→commit cycle by construction. Commit-shape expectations in the spec — commit counts, one commit per subtask, a phase/subtask commit tree, "N commits" acceptance lines — are COMPLIANT BY ROUTE: this route structurally cannot produce them, so they are NOT deviations. Never emit them as "- deviation:" lines; restate each one as a "- route-exempt:" line in the verdict section instead (file:line points at the spec line whose expectation is exempted).
+
+Everything else still counts: content findings — behavior that differs from the spec, missing or wrong acceptance criteria about the code itself, byte-identity violations, style-rule violations such as a ternary ban — are real deviations even on a oneshot route and MUST NOT be demoted to route-exempt.
+
+`
 
 const ECHO_INSTRUCTIONS = `Pinned range you are reviewing (set by the harness — do NOT recompute it):
    reviewed_range: <baseSha>..<headSha>
@@ -166,6 +213,10 @@ The resolved spec is too thin to compare against (${trimmedSpec.length} chars, m
 
   const commits = input.commitMessages.trim()
   const notes = input.avenNotes.trim()
+  let routeSection = ''
+  if (input.oneshotRoute === true) {
+    routeSection = ONESHOT_ROUTE_SECTION
+  }
   let commitsSection: string
   if (commits.length > 0) {
     commitsSection = fenceBlock(commits)
@@ -205,7 +256,7 @@ Ground rules:
 - Bounded inputs: judge only the spec section and diff below — do not explore the repository history.
 - Empty why-input sections simply carry no extra context.
 
-${specSection}
+${routeSection}${specSection}
 
 ## Pinned review target (PMR-6EEW gate integrity)
 
@@ -224,7 +275,7 @@ ${commitsSection}
 ### Aven notes
 ${notesSection}
 
-${DEVIATION_EMITTER_INSTRUCTIONS}`
+${deviationEmitterInstructions(input.oneshotRoute === true)}`
 }
 
 /**
