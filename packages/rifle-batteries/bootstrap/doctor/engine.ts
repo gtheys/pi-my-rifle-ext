@@ -7,6 +7,7 @@ import {
   checkDrift,
   checkLockVerify,
   checkPi,
+  checkPiShadow,
   checkRepoRegistration,
 } from './checks.ts'
 import type { Check, CheckResult, DoctorEnv, DoctorReport } from './types.ts'
@@ -17,7 +18,9 @@ import type { Check, CheckResult, DoctorEnv, DoctorReport } from './types.ts'
 // PMR-A7KB: checks may return rows synchronously or as a Promise (async
 // spawn seam); runDoctor awaits each in registry order, so row order stays
 // fully deterministic (engine.test.ts pins the sequence) and no subprocess
-// ever blocks the host event loop.
+// ever blocks the host event loop. Later phases insert at pinned positions:
+// PMR-7X8M puts checkPiShadow between checkConfigs and checkDrift, and
+// PMR-QDGY keeps checkCleanup appended last.
 export const CHECKS: Check[] = [
   checkPi,
   checkBun,
@@ -26,6 +29,7 @@ export const CHECKS: Check[] = [
   checkLockVerify,
   checkBinaries,
   checkConfigs,
+  checkPiShadow,
   checkDrift,
   checkCleanup,
 ]

@@ -128,13 +128,14 @@ function expectedHealthyTable(root: string): string {
     `✔  rifle.lock.json  ${VERIFY_OK}\n` +
     `✔  binaries         all present: herdr, aven, gh, ocr, acli, tuicr, sem\n` +
     `✔  ext configs      no extension configs present (defaults in use)\n` +
+    `✔  pi shadow        no pi on PATH (see the pi row above)\n` +
     `\n` +
-    `7 checks: 7 passed, 0 warnings, 0 failures`
+    `8 checks: 8 passed, 0 warnings, 0 failures`
   )
 }
 
 describe('CHECKS registry', () => {
-  it('registers the nine checks in the pinned order', () => {
+  it('registers the ten checks in the pinned order', () => {
     expect(CHECKS.map((check) => check.name)).toEqual([
       'checkPi',
       'checkBun',
@@ -143,6 +144,9 @@ describe('CHECKS registry', () => {
       'checkLockVerify',
       'checkBinaries',
       'checkConfigs',
+      // PMR-7X8M: warn-only PATH-shadow probe, pinned between checkConfigs
+      // and checkDrift so every pre-existing row order stays unchanged.
+      'checkPiShadow',
       'checkDrift',
       // PMR-QDGY: report-only retired-extension leftover warning, appended
       // last so every pre-existing row order stays unchanged.
@@ -164,6 +168,7 @@ describe('runDoctor', () => {
         'rifle.lock.json',
         'binaries',
         'ext configs',
+        'pi shadow',
       ])
       expect(report.results.map((row) => row.status)).toEqual([
         'pass',
@@ -173,8 +178,9 @@ describe('runDoctor', () => {
         'pass',
         'pass',
         'pass',
+        'pass',
       ])
-      expect(report.passed).toBe(7)
+      expect(report.passed).toBe(8)
       expect(report.warnings).toBe(0)
       expect(report.failures).toBe(0)
       expect(report.exitCode).toBe(0)
@@ -196,7 +202,7 @@ describe('runDoctor', () => {
       async (env) => {
         const report = await runDoctor(env)
         expect(report.exitCode).toBe(1)
-        expect(report.passed).toBe(6)
+        expect(report.passed).toBe(7)
         expect(report.warnings).toBe(0)
         expect(report.failures).toBe(1)
         const failRows = report.results.filter((row) => row.status === 'fail')
@@ -206,7 +212,7 @@ describe('runDoctor', () => {
         expect(rendered).toContain(
           `✖  pi               pi 1.6.9 does not satisfy constraint "^1.7.0"`,
         )
-        expect(rendered).toContain(`7 checks: 6 passed, 0 warnings, 1 failure`)
+        expect(rendered).toContain(`8 checks: 7 passed, 0 warnings, 1 failure`)
       },
       async (env) => {
         // pi 1.6.9 is below the ^1.7.0 caret floor → checkPi fails
@@ -227,7 +233,7 @@ describe('runDoctor', () => {
       async (env) => {
         const report = await runDoctor(env)
         expect(report.exitCode).toBe(0)
-        expect(report.passed).toBe(6)
+        expect(report.passed).toBe(7)
         expect(report.warnings).toBe(1)
         expect(report.failures).toBe(0)
         const warnRows = report.results.filter((row) => row.status === 'warn')
@@ -237,13 +243,48 @@ describe('runDoctor', () => {
         expect(rendered).toContain(
           `⚠  binaries         missing binaries: herdr, aven, gh, ocr, acli, tuicr, sem (feature-degrading only)`,
         )
-        expect(rendered).toContain(`7 checks: 6 passed, 1 warning, 0 failures`)
+        expect(rendered).toContain(`8 checks: 7 passed, 1 warning, 0 failures`)
       },
       async (env) => {
-        // empty PATH → every optional binary missing → warn row, never fail
+        // empty PATH → every optional binary missing → warn row, never fail;
+        // the pi shadow check passes here with "no pi on PATH"
         return { ...env, pathDirs: [] }
       },
     )
+  })
+
+  it('keeps exitCode 0 when pi shadow warns (shadow is advisory)', async () => {
+    const foreignPi = await mkdtemp(
+      path.join(tmpdir(), 'rifle-doctor-foreign-'),
+    )
+    const stub = path.join(foreignPi, 'pi')
+    await writeFile(stub, '#!/bin/sh\n', 'utf8')
+    await chmod(stub, 0o755)
+    try {
+      await withHealthyEnv(
+        async (env) => {
+          const report = await runDoctor(env)
+          expect(report.exitCode).toBe(0)
+          expect(report.passed).toBe(7)
+          expect(report.warnings).toBe(1)
+          expect(report.failures).toBe(0)
+          const warnRows = report.results.filter((row) => row.status === 'warn')
+          expect(warnRows).toHaveLength(1)
+          expect(warnRows[0]?.id).toBe('pi shadow')
+          expect(warnRows[0]?.detail).toContain(foreignPi)
+          expect(renderTable(report)).toContain(
+            `8 checks: 7 passed, 1 warning, 0 failures`,
+          )
+        },
+        async (env) => {
+          // foreign dir first → pi shadow warns; the optional binaries
+          // still resolve from the healthy stub dir further down PATH
+          return { ...env, pathDirs: [foreignPi, ...env.pathDirs] }
+        },
+      )
+    } finally {
+      await rm(foreignPi, { recursive: true, force: true })
+    }
   })
 
   // AIDEV-NOTE: the healthy fixture itself runs runDrift: false, so these
@@ -279,15 +320,16 @@ describe('runDoctor', () => {
         'rifle.lock.json',
         'binaries',
         'ext configs',
+        'pi shadow',
         'drift',
       ])
       expect(report.results.at(-1)?.status).toBe('pass')
-      expect(report.passed).toBe(8)
+      expect(report.passed).toBe(9)
       expect(report.warnings).toBe(0)
       expect(report.failures).toBe(0)
       expect(report.exitCode).toBe(0)
       expect(renderTable(report)).toContain(
-        `8 checks: 8 passed, 0 warnings, 0 failures`,
+        `9 checks: 9 passed, 0 warnings, 0 failures`,
       )
     })
   })
@@ -312,7 +354,7 @@ describe('runDoctor', () => {
         'npm:@zigai/pi-tree: update available (0.7.0 → 0.8.0)',
       )
       expect(renderTable(report)).toContain(
-        `8 checks: 7 passed, 1 warning, 0 failures`,
+        `9 checks: 8 passed, 1 warning, 0 failures`,
       )
     })
   })
@@ -343,7 +385,7 @@ describe('runDoctor', () => {
       expect(rendered).toContain(
         `✖  drift            lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"`,
       )
-      expect(rendered).toContain(`8 checks: 7 passed, 0 warnings, 1 failure`)
+      expect(rendered).toContain(`9 checks: 8 passed, 0 warnings, 1 failure`)
     })
   })
 })
@@ -385,7 +427,7 @@ describe('renderTable', () => {
     try {
       const rendered = renderTable(await runDoctor(warnEnv))
       expect(rendered.split('\n').at(-1)).toBe(
-        `7 checks: 6 passed, 1 warning, 0 failures`,
+        `8 checks: 7 passed, 1 warning, 0 failures`,
       )
       expect(rendered).toContain(
         `⚠  binaries         missing binaries: sem (feature-degrading only)`,
@@ -400,7 +442,7 @@ describe('renderTable', () => {
         // zero warnings → plural "0 warnings"; exactly one failure → singular "1 failure"
         const rendered = renderTable(await runDoctor(env))
         expect(rendered.split('\n').at(-1)).toBe(
-          `7 checks: 6 passed, 0 warnings, 1 failure`,
+          `8 checks: 7 passed, 0 warnings, 1 failure`,
         )
       },
       async (env) => {

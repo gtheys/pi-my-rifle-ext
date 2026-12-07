@@ -11,6 +11,7 @@ import {
   checkDrift,
   checkLockVerify,
   checkPi,
+  checkPiShadow,
   checkRepoRegistration,
   readRifleLock,
 } from './checks.ts'
@@ -1588,6 +1589,109 @@ describe('checkConfigs', () => {
       )
     } finally {
       await rm(agentDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('checkPiShadow', () => {
+  // AIDEV-NOTE: same fixture style as checkBinaries' makeBinDir — real tmp
+  // dirs with real chmod, so the existsSync + X_OK probe runs against the
+  // actual filesystem (not stubbed). The mise-shaped fixture mirrors
+  // mise.toml [env] _.path's first entry (the marker lives in checks.ts).
+  async function makePiDir(prefix: string): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), prefix))
+    const stub = path.join(dir, 'pi')
+    await writeFile(stub, '#!/bin/sh\n', 'utf8')
+    await chmod(stub, 0o755)
+    return dir
+  }
+
+  async function makeMisePiDir(): Promise<{ dir: string; root: string }> {
+    const root = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-mise-'))
+    const dir = path.join(
+      root,
+      'mise',
+      'installs',
+      'npm-earendil-works-pi-coding-agent',
+      'latest',
+      'node_modules',
+      '.bin',
+    )
+    await mkdir(dir, { recursive: true })
+    const stub = path.join(dir, 'pi')
+    await writeFile(stub, '#!/bin/sh\n', 'utf8')
+    await chmod(stub, 0o755)
+    return { dir, root }
+  }
+
+  it('warns naming the foreign dir when an executable pi resolves first', async () => {
+    const foreign = await makePiDir('rifle-doctor-pishadow-foreign-')
+    try {
+      await withEnv({ pathDirs: [foreign] }, async (env) => {
+        const row = expectSingleRow(checkPiShadow(env))
+        expect(row.id).toBe('pi shadow')
+        expect(row.status).toBe('warn')
+        expect(row.detail).toContain(foreign)
+        expect(row.detail).toContain('shadow the distro pi')
+      })
+    } finally {
+      await rm(foreign, { recursive: true, force: true })
+    }
+  })
+
+  it('passes when PATH resolves pi to the mise distro toolchain', async () => {
+    const mise = await makeMisePiDir()
+    try {
+      await withEnv({ pathDirs: [mise.dir] }, async (env) => {
+        const row = expectSingleRow(checkPiShadow(env))
+        expect(row.id).toBe('pi shadow')
+        expect(row.status).toBe('pass')
+        expect(row.detail).toContain('distro toolchain')
+      })
+    } finally {
+      await rm(mise.root, { recursive: true, force: true })
+    }
+  })
+
+  it('passes on the mise dir when it precedes a foreign pi dir (first hit wins)', async () => {
+    const mise = await makeMisePiDir()
+    const foreign = await makePiDir('rifle-doctor-pishadow-second-')
+    try {
+      await withEnv({ pathDirs: [mise.dir, foreign] }, async (env) => {
+        const row = expectSingleRow(checkPiShadow(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toContain('distro toolchain')
+      })
+    } finally {
+      await rm(mise.root, { recursive: true, force: true })
+      await rm(foreign, { recursive: true, force: true })
+    }
+  })
+
+  it('passes with "no pi on PATH" when pathDirs is empty', async () => {
+    await withEnv({ pathDirs: [] }, async (env) => {
+      const row = expectSingleRow(checkPiShadow(env))
+      expect(row.id).toBe('pi shadow')
+      expect(row.status).toBe('pass')
+      expect(row.detail).toBe('no pi on PATH (see the pi row above)')
+    })
+  })
+
+  it('skips a non-executable pi and passes on the executable mise copy', async () => {
+    const dirA = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-pishadow-a-'))
+    // Default writeFile mode 0o644: exists but NOT X_OK — same trick as the
+    // checkBinaries non-executable spec.
+    await writeFile(path.join(dirA, 'pi'), 'not executable', 'utf8')
+    const mise = await makeMisePiDir()
+    try {
+      await withEnv({ pathDirs: [dirA, mise.dir] }, async (env) => {
+        const row = expectSingleRow(checkPiShadow(env))
+        expect(row.status).toBe('pass')
+        expect(row.detail).toContain('distro toolchain')
+      })
+    } finally {
+      await rm(dirA, { recursive: true, force: true })
+      await rm(mise.root, { recursive: true, force: true })
     }
   })
 })
