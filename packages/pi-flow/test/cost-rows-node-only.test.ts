@@ -191,9 +191,11 @@ const ROOT_ALLOWLISTS: Record<string, readonly string[]> = {
     '@gtheys/pi-interactive-subagents/assignments',
   ],
   // push: body builder over the rows/journal vocabulary plus the run-health
-  // lines; its './cost-rows-journal.ts' / './cost-rows-rows.ts' edges are
-  // type-only (erased at runtime), the './run-health.ts' edge is the value
-  // edge that keeps the v2 metric render daemon-reachable.
+  // lines; its './cost-rows-journal.ts' edge is type-only (PhaseDuration,
+  // erased at runtime), but the './cost-rows-rows.ts' edge is a runtime value
+  // edge — mergeRowsByIdentity is imported and called in the render loop
+  // (PMR-NWWS). The './run-health.ts' edge is also a value edge that keeps
+  // the v2 metric render daemon-reachable.
   'flow/cost-rows-push.ts': [
     '../run-state.ts',
     './agent-role.ts',
