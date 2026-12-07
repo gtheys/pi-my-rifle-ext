@@ -31,9 +31,13 @@ The `settings.json` registration above **is** the install, so pulling and
 re-running the installer is the whole update. See [the release
 runbook](workflows/release.md) for what a new distro version contains.
 
+`./install.sh` also exposes the `rifle` wrapper (`install` / `update` / `doctor`
+/ `pi`) on PATH — `rifle update` is that one command.
+
 ## Local dev setup
 
 For the full one-command distro bootstrap (including pi packages and settings), run `./install.sh`.
+`rifle doctor` (exposed on PATH by the installer) runs the same self-check.
 
 ```bash
 mise install     # pin bun via mise.toml
