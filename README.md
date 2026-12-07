@@ -180,6 +180,36 @@ bun run pi-lock:check    # upstream drift report for rifle.lock.json (never inst
 bun run pi-lock:verify   # assert installed packages + toolchain match rifle.lock.json
 ```
 
+#### Retired-extension cleanup
+
+Extensions removed from the distro can leave config and runtime state behind in
+`~/.pi/agent` (the installer never uninstalls, and the rifle-batteries config
+migration copies without deleting). `bun run agent:cleanup` handles those
+leftovers explicitly:
+
+```bash
+bun run agent:cleanup          # dry-run preview: lists candidates and conflicts, changes nothing
+bun run agent:cleanup --apply  # move preflight-approved paths into a timestamped backup
+```
+
+- **Preview** is report-only. It prints cleanup candidates (paths from retired
+  extensions in an explicit ownership map) and conflicts, and never modifies
+  anything.
+- **Apply** refuses to move anything when a conflict exists: a migrated legacy
+  dir (e.g. `pi-ask-user-question/`) is movable only while its active
+  `pi-rifle-batteries/` replacement exists and is byte-identical, and
+  `intercom/` runtime state is refused while a live `pi-intercom` broker
+  process is detected. Cleanup never stops processes — stop the broker
+  manually first, then rerun.
+- **Backup location:** moved paths land in a user-private (0700) timestamped
+  dir under `~/.local/share/pi-agent-cleanup/<YYYYMMDDTHHMMSS>/`, preserving
+  the agent-dir layout. Restore by copying paths back from there.
+- **Restart:** already-loaded pi sessions keep retired extension code in
+  memory — restart pi after applying so everything fully unloads.
+
+The doctor reports the same findings as warnings (report-only; it never moves
+or deletes anything).
+
 Git hooks (installed by lefthook):
 
 - **pre-commit** — biome runs on staged `packages/**` files and re-stages fixes.

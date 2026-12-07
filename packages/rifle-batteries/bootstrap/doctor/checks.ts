@@ -10,6 +10,7 @@ import {
 import { join } from 'node:path'
 import { IsSchema, type TSchema } from 'typebox'
 import { Value } from 'typebox/value'
+import { scanCleanup } from '../cleanup/core.ts'
 import type { CheckResult, DoctorEnv } from './types.ts'
 
 // AIDEV-NOTE: mirrors scripts/pi-lock.mjs line 56 exactly (Key Decision 3) —
@@ -882,4 +883,36 @@ export async function checkDrift(env: DoctorEnv): Promise<CheckResult[]> {
     return [warnRow('drift', stale.join('; '))]
   }
   return [passRow('drift', 'all packages and toolchain up to date')]
+}
+
+// AIDEV-NOTE: PMR-QDGY — report-only cleanup warning, wired to the same
+// scanCleanup the agent-cleanup CLI preflights with (bootstrap/cleanup/core.ts),
+// so the doctor and the CLI can never disagree about what is a candidate.
+// The doctor NEVER mutates: scanCleanup is a pure read, no backup dir is
+// created, no path is moved. Rows are emitted ONLY when owned leftover paths
+// exist (candidates) or a guard is unsatisfied (conflicts) — a clean agent
+// dir produces zero rows, keeping the doctor's healthy output byte-identical
+// to the pre-PMR-QDGY table. Warn status keeps the exit-code contract:
+// warnings never flip it (install.sh keeps passing with leftovers present).
+export function checkCleanup(env: DoctorEnv): CheckResult[] {
+  const scan = scanCleanup(env.agentDir)
+  const rows: CheckResult[] = []
+  for (const conflict of scan.conflicts) {
+    rows.push(
+      warnRow(
+        'cleanup',
+        `leftover conflict: ${conflict.path} — ${conflict.reason}`,
+      ),
+    )
+  }
+  if (scan.candidates.length > 0) {
+    const paths = scan.candidates.map((entry) => entry.path).join(', ')
+    rows.push(
+      warnRow(
+        'cleanup',
+        `cleanup candidates from retired extensions: ${paths} — preview with bun run agent:cleanup; --apply moves them into a timestamped backup`,
+      ),
+    )
+  }
+  return rows
 }

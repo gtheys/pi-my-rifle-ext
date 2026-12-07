@@ -134,7 +134,7 @@ function expectedHealthyTable(root: string): string {
 }
 
 describe('CHECKS registry', () => {
-  it('registers the eight checks in the pinned order', () => {
+  it('registers the nine checks in the pinned order', () => {
     expect(CHECKS.map((check) => check.name)).toEqual([
       'checkPi',
       'checkBun',
@@ -144,6 +144,9 @@ describe('CHECKS registry', () => {
       'checkBinaries',
       'checkConfigs',
       'checkDrift',
+      // PMR-QDGY: report-only retired-extension leftover warning, appended
+      // last so every pre-existing row order stays unchanged.
+      'checkCleanup',
     ])
   })
 })

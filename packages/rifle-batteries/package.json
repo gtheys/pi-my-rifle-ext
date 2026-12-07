@@ -37,6 +37,8 @@
     "bootstrap/doctor/engine.ts",
     "bootstrap/doctor/render.ts",
     "bootstrap/doctor/cli.ts",
+    "bootstrap/cleanup/ownership.ts",
+    "bootstrap/cleanup/core.ts",
     "ask-user-question/index.ts",
     "ask-user-question/config.ts",
     "ask-user-question/config.schema.json",
