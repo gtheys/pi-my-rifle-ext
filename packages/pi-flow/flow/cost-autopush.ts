@@ -77,14 +77,23 @@ function purgeWarning(ref: string, outcome: TerminalPurgeOutcome): string {
   return ''
 }
 
-// AIDEV-NOTE (PMR-NWWS): a 400 means the gateway REJECTED the body itself
-// (duplicate/invalid series) — retrying or /flow-cost --push rebuilds the
-// IDENTICAL invalid body and 400s again, so the warning must say "fix the
-// body first", never promise the group can be restored by re-pushing.
-// push.ts formats push errors as "pushgateway responded <status> …".
+// AIDEV-NOTE (PMR-NWWS, PMR-CCJ2): a 400 means the gateway REJECTED the
+// body itself (duplicate/invalid series) — retrying or /flow-cost --push
+// rebuilds the IDENTICAL invalid body and 400s again, so the warning must
+// say "fix the body first", never promise the group can be restored by
+// re-pushing. The classifier must match ONLY a genuine gateway 400:
+// push.ts formats push errors as "pushgateway responded <status>
+// <statusText>: <body snippet>", so the 300-char snippet and network-error
+// text ride in the same string — a plain /\b400\b/ search misread a 502
+// proxy body ("upstream returned 400") as a body rejection and swallowed
+// the --push retry advice. The deterministic prefix push.ts itself emits
+// is the contract (verified in flow/push.ts pushToGateway); a bare '400'
+// anywhere else in the string is not.
+const PUSHGATEWAY_400_PREFIX = 'pushgateway responded 400 '
+
 function isBodyRejected(error: string | undefined): boolean {
   if (error === undefined) return false
-  return /\b400\b/.test(error)
+  return error.startsWith(PUSHGATEWAY_400_PREFIX)
 }
 
 export function createCostAutoPush(
