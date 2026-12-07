@@ -12660,12 +12660,16 @@ describe('subagents_list active model-set line (PMR-ACWT)', () => {
 describe('spawn ack model-set remap sentence (PMR-ACWT)', () => {
   const formatSpawnAck = subagentsModule.__test__.formatSpawnAck
 
-  it('appends the remap sentence naming set, agent, and model', () => {
-    const text = formatSpawnAck('impl-1', {
-      set: 'fast',
-      agent: 'worker',
-      model: 'eco/haiku',
-    })
+  // AIDEV-NOTE (PMR-PHDJ): the remap sentence must name the source it
+  // actually overrode — 'the model parameter' when the caller passed one,
+  // 'the agent-configured model' when the set beat the agent .md frontmatter
+  // alone. formatSpawnAck takes the raw model param so the builder can pick.
+  it('names the model parameter when the caller passed one', () => {
+    const text = formatSpawnAck(
+      'impl-1',
+      { set: 'fast', agent: 'worker', model: 'eco/haiku' },
+      'eco/sonnet',
+    )
 
     assert.ok(text.includes('launched and is now running in the background'))
     assert.ok(
@@ -12673,6 +12677,34 @@ describe('spawn ack model-set remap sentence (PMR-ACWT)', () => {
         "Model set 'fast' remapped agent 'worker' to eco/haiku (overriding the model parameter).",
       ),
       `expected the remap sentence, got:\n${text}`,
+    )
+  })
+
+  it('names the agent-configured model when no model param was passed', () => {
+    const text = formatSpawnAck(
+      'impl-1',
+      { set: 'fast', agent: 'worker', model: 'eco/haiku' },
+      undefined,
+    )
+
+    assert.ok(
+      text.includes(
+        "Model set 'fast' remapped agent 'worker' to eco/haiku (overriding the agent-configured model).",
+      ),
+      `expected the agent-configured-model wording, got:\n${text}`,
+    )
+  })
+
+  it('treats an empty model param as no model param', () => {
+    const text = formatSpawnAck(
+      'impl-1',
+      { set: 'fast', agent: 'worker', model: 'eco/haiku' },
+      '',
+    )
+
+    assert.ok(
+      text.includes('(overriding the agent-configured model).'),
+      `expected the agent-configured-model wording, got:\n${text}`,
     )
   })
 

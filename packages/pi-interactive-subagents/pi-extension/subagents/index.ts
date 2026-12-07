@@ -3222,11 +3222,17 @@ async function launchSubagent(
 // (grep 'launched and is now running'). The remap sentence rides only
 // when launchSubagent recorded an applied model-set remap on the entry
 // (running.modelSetRemap, carried since 2.1) — it names the set/agent/
-// model so the caller knows its model param was overridden and does not
-// retry with another one. if/else only (repo rule: no ternaries).
+// model so the caller knows which model source was overridden and does not
+// retry with another one.
+// AIDEV-NOTE (PMR-PHDJ): the overridden-source wording must be honest —
+// 'the model parameter' only when the caller actually passed one
+// (modelParam truthy); otherwise the set beat the agent .md frontmatter
+// model, so the sentence says 'the agent-configured model'. Empty string
+// counts as absent. if/else only (repo rule: no ternaries).
 function formatSpawnAck(
   name: string,
   modelSetRemap: ModelSetRemap | null | undefined,
+  modelParam?: string | undefined,
 ): string {
   let text =
     `Sub-agent "${name}" launched and is now running in the background. ` +
@@ -3234,7 +3240,11 @@ function formatSpawnAck(
     'The results will be delivered to you automatically as a steer message when the sub-agent finishes. ' +
     "Until then, move on to other work or tell the user you're waiting."
   if (modelSetRemap) {
-    text += ` Model set '${modelSetRemap.set}' remapped agent '${modelSetRemap.agent}' to ${modelSetRemap.model} (overriding the model parameter).`
+    let overriddenSource = 'the agent-configured model'
+    if (modelParam) {
+      overriddenSource = 'the model parameter'
+    }
+    text += ` Model set '${modelSetRemap.set}' remapped agent '${modelSetRemap.agent}' to ${modelSetRemap.model} (overriding ${overriddenSource}).`
   }
   return text
 }
@@ -3983,7 +3993,13 @@ export default function subagentsExtension(pi: ExtensionAPI) {
               // AIDEV-NOTE (PMR-ACWT): ack composed by the module-level
               // builder — appends the remap sentence when the entry
               // carries one (running.modelSetRemap, set at spawn).
-              text: formatSpawnAck(params.name, running.modelSetRemap),
+              // AIDEV-NOTE (PMR-PHDJ): params.model is passed through so the
+              // sentence names the source the set actually overrode.
+              text: formatSpawnAck(
+                params.name,
+                running.modelSetRemap,
+                params.model,
+              ),
             },
           ],
           details: {
