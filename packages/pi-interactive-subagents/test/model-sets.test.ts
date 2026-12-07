@@ -207,88 +207,155 @@ describe('invalidModelSetEntries', () => {
   })
 })
 
-// AIDEV-NOTE (PMR-N2JZ): registry-based unknown-id check. `hasModel` is the
-// injectable lookup seam (the narrow structural view of
-// ctx.modelRegistry.find), so these cases need no real registry — the
-// catalog helper records every (provider, modelId) pair it is handed so the
-// split convention is pinned too.
+// AIDEV-NOTE (PMR-N2JZ): registry-based unknown-id check. `knownModels` is
+// the narrow structural catalog (provider/id/name) a seam builds ONCE from
+// ctx.modelRegistry.getAll(), so these cases need no real registry. The
+// matching rules mirror pi's child-side resolution (dist/core/
+// model-resolver.js selectReference + fuzzyMatches) case-insensitively:
+// full-text id match (bare ids, gateway ids), provider-prefixed exact match
+// (split against KNOWN providers, longest first), fuzzy within the named
+// provider, and pi's full-text fuzzy fallback (a registry id or name
+// contains the entry).
 describe('unknownModelSetEntries (PMR-N2JZ)', () => {
-  function catalog(...known: string[]) {
-    const lookups: Array<{ provider: string; modelId: string }> = []
-    const knownPairs = new Set(known)
-    const hasModel = (provider: string, modelId: string): boolean => {
-      lookups.push({ provider, modelId })
-      return knownPairs.has(`${provider}/${modelId}`)
+  function model(provider: string, id: string, name?: string) {
+    const ref: { provider: string; id: string; name?: string } = {
+      provider,
+      id,
     }
-    return { hasModel, lookups }
+    if (name !== undefined) {
+      ref.name = name
+    }
+    return ref
   }
 
+  it('a bare id present in the registry (exact) is silent', () => {
+    const known = [model('eco', 'haiku')]
+    assert.deepEqual(unknownModelSetEntries({ worker: 'haiku' }, known), [])
+  })
+
+  it('a bare id that only fuzzy-matches a longer registry id is silent (README example)', () => {
+    const known = [model('anthropic', 'claude-haiku-4.5')]
+    assert.deepEqual(
+      unknownModelSetEntries({ scout: 'claude-haiku' }, known),
+      [],
+    )
+  })
+
+  it('a bare id absent from the registry is flagged', () => {
+    const known = [model('eco', 'haiku')]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'claude-haiku' }, known),
+      [{ agent: 'worker', model: 'claude-haiku' }],
+    )
+  })
+
+  it('exact provider/id match is case-insensitive in both halves', () => {
+    const known = [model('eco', 'haiku')]
+    assert.deepEqual(unknownModelSetEntries({ worker: 'ECO/Haiku' }, known), [])
+  })
+
+  it('a gateway id (full string is a model id on another provider) is silent', () => {
+    // "zai/glm-5.3" is the literal id of a model on vercel-ai-gateway; the
+    // provider "zai" itself need not exist in the catalog.
+    const known = [model('vercel-ai-gateway', 'zai/glm-5.3')]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'zai/glm-5.3' }, known),
+      [],
+    )
+  })
+
   it('flags an entry whose model id the registry lookup rejects (the real repro: hyphens vs dots)', () => {
-    const { hasModel } = catalog('github-copilot/claude-haiku-5.5')
+    const known = [model('github-copilot', 'claude-haiku-5.5')]
     assert.deepEqual(
       unknownModelSetEntries(
         { scout: 'github-copilot/claude-haiku-5-5' },
-        hasModel,
+        known,
       ),
       [{ agent: 'scout', model: 'github-copilot/claude-haiku-5-5' }],
     )
   })
 
   it('flags an unknown provider prefix the same way', () => {
-    const { hasModel } = catalog('eco/haiku')
+    const known = [model('eco', 'haiku')]
     assert.deepEqual(
-      unknownModelSetEntries({ worker: 'nosuch/gpt-x' }, hasModel),
-      [{ agent: 'worker', model: 'nosuch/gpt-x' }],
+      unknownModelSetEntries({ worker: 'nosuchprovider/gpt-x' }, known),
+      [{ agent: 'worker', model: 'nosuchprovider/gpt-x' }],
+    )
+  })
+
+  it('pi fuzzy fallback: a registry id containing the entry text rescues it', () => {
+    const known = [model('openai', 'gpt-6.2-sol')]
+    assert.deepEqual(unknownModelSetEntries({ worker: '6.2-sol' }, known), [])
+  })
+
+  it('pi fuzzy fallback: a registry NAME containing the entry text rescues it', () => {
+    const known = [model('eco', 'haiku-4.5', 'Haiku Fast')]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'haiku fast' }, known),
+      [],
+    )
+  })
+
+  it('a provider-prefixed entry fuzzy-matches within the NAMED provider (pi selectReference)', () => {
+    // "openrouter/kimi" resolves for pi: openrouter owns "moonshotai/kimi-k2.7-code",
+    // whose id contains the model text — even though no registry id contains
+    // the full entry string.
+    const known = [
+      model('openrouter', 'moonshotai/kimi-k2.7-code'),
+      model('moonshotai', 'kimi-k2.7-code'),
+    ]
+    assert.deepEqual(
+      unknownModelSetEntries({ worker: 'openrouter/kimi' }, known),
+      [],
+    )
+  })
+
+  it('a provider id that itself contains "/" splits longest-first (pi splitProviderPrefix)', () => {
+    const known = [model('cloudflare-ai-gateway', 'workers-ai/@cf/glm-5.3')]
+    assert.deepEqual(
+      unknownModelSetEntries(
+        { worker: 'cloudflare-ai-gateway/workers-ai/@cf/glm-5.3' },
+        known,
+      ),
+      [],
     )
   })
 
   it('a fully valid set is silent', () => {
-    const { hasModel } = catalog('eco/haiku', 'github-copilot/claude-haiku-5.5')
+    const known = [
+      model('eco', 'haiku'),
+      model('github-copilot', 'claude-haiku-5.5'),
+    ]
     assert.deepEqual(
       unknownModelSetEntries(
         {
           worker: 'eco/haiku',
           scout: 'github-copilot/claude-haiku-5.5',
         },
-        hasModel,
+        known,
       ),
       [],
     )
   })
 
-  it('hands the lookup the provider/modelId split at the first separator', () => {
-    const { hasModel, lookups } = catalog('a/b')
-    unknownModelSetEntries({ worker: 'a/b' }, hasModel)
-    assert.deepEqual(lookups, [{ provider: 'a', modelId: 'b' }])
-  })
-
-  it('flags an entry with no provider separator without consulting the registry', () => {
-    const { hasModel, lookups } = catalog()
+  it('flags an empty provider or empty model half with an empty catalog (fuzzy may still rescue them)', () => {
     assert.deepEqual(
-      unknownModelSetEntries({ worker: 'claude-haiku' }, hasModel),
-      [{ agent: 'worker', model: 'claude-haiku' }],
-    )
-    assert.deepEqual(lookups, [])
-  })
-
-  it('flags an empty provider or empty model id without consulting the registry', () => {
-    const { hasModel, lookups } = catalog()
-    assert.deepEqual(
-      unknownModelSetEntries({ worker: '/gpt', scout: 'eco/' }, hasModel),
+      unknownModelSetEntries({ worker: '/gpt', scout: 'eco/' }, []),
       [
         { agent: 'worker', model: '/gpt' },
         { agent: 'scout', model: 'eco/' },
       ],
     )
-    assert.deepEqual(lookups, [])
+    // pi-faithful: the full-text fuzzy fallback rescues a truncated entry
+    // when some registry id happens to contain it.
+    const known = [model('gateway', 'x/gpt-5')]
+    assert.deepEqual(unknownModelSetEntries({ worker: '/gpt' }, known), [])
   })
 
   it('skips insane entries — invalidModelSetEntries already flags those agents (no double warning)', () => {
-    const { hasModel, lookups } = catalog()
     assert.deepEqual(
-      unknownModelSetEntries({ worker: '', planner: 'a b' }, hasModel),
+      unknownModelSetEntries({ worker: '', planner: 'a b' }, []),
       [],
     )
-    assert.deepEqual(lookups, [])
   })
 })

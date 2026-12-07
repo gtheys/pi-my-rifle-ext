@@ -11338,14 +11338,16 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
   }
 
   // AIDEV-NOTE (PMR-N2JZ): notifyingCtx plus a narrow mock registry for the
-  // unknown-id cases. The pre-PMR-N2JZ cases keep the registry-free ctx,
-  // which pins the skip-when-absent degrade (a display warning must never
-  // depend on registry availability).
+  // unknown-id cases. The mock exposes the catalog seam (getAll → the same
+  // provider/id/name rows a seam builds from ctx.modelRegistry.getAll());
+  // the pre-PMR-N2JZ cases keep the registry-free ctx, which pins the
+  // skip-when-absent degrade (a display warning must never depend on
+  // registry availability).
   function notifyingCtxWithRegistry(
-    find: (provider: string, modelId: string) => unknown,
+    models: ReadonlyArray<{ provider: string; id: string; name?: string }>,
   ) {
     const { ctx, notifications } = notifyingCtx()
-    const registryCtx = { ...ctx, modelRegistry: { find } }
+    const registryCtx = { ...ctx, modelRegistry: { getAll: () => models } }
     return { ctx: registryCtx, notifications }
   }
 
@@ -11613,9 +11615,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       refreshActiveModelSetSlot({
         cwd: projectDir,
         modelRegistry: {
-          find() {
-            return undefined
-          },
+          getAll: () => [],
         },
         ui: {
           notify(message: string, level: string) {
@@ -11625,13 +11625,14 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       })
 
       // Unknown ids still hard-win (unlike insane entries), so the slot
-      // stays and the warning says the spawns will FAIL.
+      // stays; the check is not authoritative, so the warning says spawns
+      // may FAIL, never will.
       assert.equal(readActiveModelSetSlot(), 'fast')
       assert.equal(notifications.length, 1)
       assert.equal(notifications[0].level, 'warning')
       assert.match(
         notifications[0].message,
-        /^Model set "fast" has model ids the model registry does not know: scout → github-copilot\/claude-haiku-5-5 — those agents will fail to spawn while this set is active/,
+        /^Model set "fast" has model ids the model registry does not know: scout → github-copilot\/claude-haiku-5-5 — those agents may fail to spawn while this set is active/,
       )
       assert.match(
         notifications[0].message,
@@ -11654,9 +11655,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       refreshActiveModelSetSlot({
         cwd: projectDir,
         modelRegistry: {
-          find() {
-            return undefined
-          },
+          getAll: () => [],
         },
         ui: {
           notify(message: string, level: string) {
@@ -11679,10 +11678,14 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
   it('fully valid set with a knowing registry: silent (PMR-N2JZ)', async () => {
     await withIsolatedAgentEnv(async ({ projectDir }) => {
       clearLeakedSlots()
+      // "claude-haiku" is the README's own example of a bare id — pi's
+      // child resolution resolves it (fuzzy against claude-haiku-4.5), so
+      // it must NOT warn.
       writeModelSetsConfig(projectDir, {
         fast: {
           worker: 'eco/haiku',
           scout: 'github-copilot/claude-haiku-5.5',
+          onboard: 'claude-haiku',
         },
       })
       writeActiveModelSet('fast')
@@ -11692,13 +11695,11 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       refreshActiveModelSetSlot({
         cwd: projectDir,
         modelRegistry: {
-          find(provider: string, modelId: string) {
-            const known = ['eco/haiku', 'github-copilot/claude-haiku-5.5']
-            if (known.includes(`${provider}/${modelId}`)) {
-              return { provider, modelId }
-            }
-            return undefined
-          },
+          getAll: () => [
+            { provider: 'eco', id: 'haiku' },
+            { provider: 'github-copilot', id: 'claude-haiku-5.5' },
+            { provider: 'anthropic', id: 'claude-haiku-4.5' },
+          ],
         },
         ui: {
           notify(message: string, level: string) {
@@ -11753,9 +11754,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       refreshActiveModelSetSlot({
         cwd: projectDir,
         modelRegistry: {
-          find() {
-            return undefined
-          },
+          getAll: () => [],
         },
         ui: {
           notify(message: string, level: string) {
@@ -11779,7 +11778,7 @@ describe('session_start model-set slot refresh (PMR-ACWT)', () => {
       writeActiveModelSet('fast')
       const { api, eventHandlers } = createMockExtensionApi()
       subagentsModule.default(api)
-      const { ctx, notifications } = notifyingCtxWithRegistry(() => undefined)
+      const { ctx, notifications } = notifyingCtxWithRegistry([])
 
       fireSessionStart(eventHandlers, ctx, projectDir)
 
@@ -11818,11 +11817,14 @@ describe('/subagent-model command (PMR-ACWT)', () => {
   function commandCtx(options: {
     cwd: string
     select?: (title: string, labels: string[]) => Promise<string | undefined>
-    // AIDEV-NOTE (PMR-N2JZ): optional narrow registry mock. Omitted (→
-    // undefined) by every pre-PMR-N2JZ fixture, which is exactly what pins
-    // the no-registry degrade at the command seam: activation posts only
+    // AIDEV-NOTE (PMR-N2JZ): optional narrow registry mock exposing the
+    // catalog seam (getAll → provider/id/name rows). Omitted (→ undefined)
+    // by every pre-PMR-N2JZ fixture, which is exactly what pins the
+    // no-registry degrade at the command seam: activation posts only
     // the info notify when no registry is available.
-    modelRegistry?: { find(provider: string, modelId: string): unknown }
+    modelRegistry?: {
+      getAll(): ReadonlyArray<{ provider: string; id: string; name?: string }>
+    }
   }) {
     const notifications: NotifyCall[] = []
     const selectCalls: SelectCall[] = []
@@ -12246,9 +12248,7 @@ describe('/subagent-model command (PMR-ACWT)', () => {
       const { ctx, notifications } = commandCtx({
         cwd: projectDir,
         modelRegistry: {
-          find() {
-            return undefined
-          },
+          getAll: () => [],
         },
       })
 
@@ -12263,7 +12263,7 @@ describe('/subagent-model command (PMR-ACWT)', () => {
       assert.equal(notifications[1].level, 'warning')
       assert.match(
         notifications[1].message,
-        /^Model set "fast" activated, but the model registry does not know: scout → github-copilot\/claude-haiku-5-5 — those agents will fail to spawn while this set is active/,
+        /^Model set "fast" activated, but the model registry does not know: scout → github-copilot\/claude-haiku-5-5 — those agents may fail to spawn while this set is active/,
       )
       assert.match(notifications[1].message, /\/subagent-model off/)
       assert.equal(readFileSync(configPath, 'utf8'), configBefore)
@@ -12282,9 +12282,7 @@ describe('/subagent-model command (PMR-ACWT)', () => {
       const { ctx, notifications } = commandCtx({
         cwd: projectDir,
         modelRegistry: {
-          find() {
-            return undefined
-          },
+          getAll: () => [],
         },
       })
 
@@ -12305,23 +12303,23 @@ describe('/subagent-model command (PMR-ACWT)', () => {
   it('fully valid set with a knowing registry: only the info notify (PMR-N2JZ)', async () => {
     await withIsolatedAgentEnv(async ({ projectDir }) => {
       clearSlot()
+      // Same README bare-id example as the refresh seam — silent here too.
       writeModelSetsConfig(projectDir, {
         fast: {
           worker: 'eco/haiku',
           scout: 'github-copilot/claude-haiku-5.5',
+          onboard: 'claude-haiku',
         },
       })
       const command = registerModelCommand()
       const { ctx, notifications } = commandCtx({
         cwd: projectDir,
         modelRegistry: {
-          find(provider: string, modelId: string) {
-            const known = ['eco/haiku', 'github-copilot/claude-haiku-5.5']
-            if (known.includes(`${provider}/${modelId}`)) {
-              return { provider, modelId }
-            }
-            return undefined
-          },
+          getAll: () => [
+            { provider: 'eco', id: 'haiku' },
+            { provider: 'github-copilot', id: 'claude-haiku-5.5' },
+            { provider: 'anthropic', id: 'claude-haiku-4.5' },
+          ],
         },
       })
 
