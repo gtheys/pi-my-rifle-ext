@@ -342,6 +342,28 @@ function showSudoPrompt(
 // DispatchOptions. Fire-and-forget: the call site uses `void` and every
 // failure is swallowed here — a notification must never block or fail
 // sudo_run.
+// AIDEV-NOTE: PMR-J74T — never-throw identity resolution, mirroring
+// pi-flow's resolveNotifyIdentityLine (PMR-4QXG): gatherIdentity +
+// buildIdentityLine (and the sessionName read feeding them) get their OWN
+// try/catch, so a throw degrades the LINE to '' — never the page. Before
+// this, they sat inside notifyAttention's swallow-everything catch, and a
+// lost page becomes a SILENT DENIAL via the approval prompt's 60s
+// auto-deny. The dispatch below always happens with the plain body.
+async function resolveIdentityLine(
+  ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>,
+): Promise<string> {
+  try {
+    const parts = await gatherIdentity({
+      cwd: ctx.cwd,
+      sessionName: ctx.sessionManager.getSessionName(),
+      env: process.env,
+    })
+    return buildIdentityLine(parts)
+  } catch {
+    return ''
+  }
+}
+
 export async function notifyAttention(
   command: string,
   ctx: Pick<ExtensionContext, 'cwd' | 'sessionManager'>,
@@ -362,12 +384,7 @@ export async function notifyAttention(
     if (firstLine.length > 120) {
       truncated = `${firstLine.slice(0, 120)}…`
     }
-    const parts = await gatherIdentity({
-      cwd: ctx.cwd,
-      sessionName: ctx.sessionManager.getSessionName(),
-      env: process.env,
-    })
-    const line = buildIdentityLine(parts)
+    const line = await resolveIdentityLine(ctx)
     let body = `Root approval: ${truncated}`
     if (line !== '') {
       body = `${body}\n${line}`
