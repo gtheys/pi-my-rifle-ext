@@ -1349,9 +1349,11 @@ function formatAgentRow(
  *
  * AIDEV-NOTE (PMR-ACWT): `activeSet` is the active model-set NAME passed in
  * by the caller (the widget render seam reads the display slot) — the header
- * gains ` · set: <name>` right after the running count when defined. The
- * function stays PURE: no slot read, no IO inside, so a direct call is
- * deterministic and existing two-arg callers render exactly as before.
+ * gains ` · set: <name>` as its LAST suffix when defined (PMR-CBA4: appended
+ * after blocked/attention/stale/usage so box truncation eats the name before
+ * the actionable flags). The function stays PURE: no slot read, no IO
+ * inside, so a direct call is deterministic and existing two-arg callers
+ * render exactly as before.
  */
 export function renderSupervisionRows(
   agents: readonly RunningSubagent[],
@@ -1370,9 +1372,6 @@ export function renderSupervisionRows(
   const stale = ordered.some((a) => a.activityRead && !a.activityRead.ok)
 
   let header = `Subagents · ${ordered.length} running`
-  if (activeSet !== undefined) {
-    header += ` · set: ${activeSet}`
-  }
   if (blocked > 0) header += ` · ${blocked} blocked`
   if (stalled > 0) header += ` · ${stalled} attention`
   if (stale) header += ' · stale'
@@ -1390,6 +1389,13 @@ export function renderSupervisionRows(
   }
   if (aggregate.sawUsage) {
     header += ` · ${formatUsageCompact(aggregate.totals)}`
+  }
+  // AIDEV-NOTE (PMR-CBA4): the set suffix comes LAST — set names are
+  // unbounded config keys and boxWidgetLines truncates this header to box
+  // width, so anything after the name would be eaten first. The actionable
+  // flags (blocked/attention/stale/usage) stay ahead of it.
+  if (activeSet !== undefined) {
+    header += ` · set: ${activeSet}`
   }
 
   const lines: string[] = [`${BOLD}${header}${BOLD_RST}`]

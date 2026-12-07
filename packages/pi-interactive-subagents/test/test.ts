@@ -26,7 +26,7 @@ import {
 } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { visibleWidth } from '@mariozechner/pi-tui'
+import { truncateToWidth, visibleWidth } from '@mariozechner/pi-tui'
 import {
   createSubagentActivityRecorder,
   getSubagentActivityFile,
@@ -12739,6 +12739,7 @@ describe('model-set user channels (PMR-ACWT)', () => {
   interface ModelSetTestApi {
     updateWidgetForTest: (ctx: unknown) => void
     setActiveModelSetSlot: (set: string | undefined) => void
+    setWatchdogThresholdsForTest: (value: StallThresholds | undefined) => void
     isWidgetRegisteredForTest: () => boolean
     setWidgetRegisteredForTest: (value: boolean) => void
     setWidgetTuiForTest: (tui: { requestRender: () => void } | null) => void
@@ -12839,11 +12840,81 @@ describe('model-set user channels (PMR-ACWT)', () => {
 
     assert.ok(
       plainText(rendered.lines[0]).startsWith(
-        'Subagents · 2 running · set: cheap',
+        'Subagents · 2 running · 1 blocked',
       ),
-      `expected the set suffix before the flags, got: ${plainText(rendered.lines[0])}`,
+      `expected the flags before the set suffix, got: ${plainText(rendered.lines[0])}`,
     )
-    assert.match(plainText(rendered.lines[0]), /· set: cheap · 1 blocked/)
+    assert.match(plainText(rendered.lines[0]), /· 1 blocked · set: cheap/)
+  })
+
+  it('widget header truncation keeps blocked/attention flags ahead of a long set name (PMR-CBA4)', () => {
+    const { renderSupervisionRows } = subagentsModule
+    // Set names are unbounded config keys — far past any realistic box width.
+    const longSet = 'ultra-long-model-set-name-'.repeat(8)
+    const shrunk: StallThresholds = {
+      enabled: true,
+      streamStallAfterMs: 30,
+      quietStallAfterMs: 30,
+    }
+    testApi.setWatchdogThresholdsForTest(shrunk)
+    try {
+      const now = 1_000_000
+      const blocked = {
+        ...channelAgent('a1', 'Worker', 13_000),
+        statusState: observeStatus(
+          createStatusState({ source: 'pi' as const, startTimeMs: 990_000 }),
+          {
+            snapshot: 'present' as const,
+            updatedAt: 999_000,
+            sequence: 1,
+            phase: 'blocked' as const,
+            blockedSince: 999_000,
+            latestEvent: 'ask_owner' as const,
+          },
+          999_000,
+        ),
+      }
+      const stalled = {
+        ...channelAgent('a2', 'Scout', 12_000),
+        statusState: observeStatus(
+          createStatusState({
+            source: 'pi' as const,
+            startTimeMs: now - 60_000,
+          }),
+          {
+            snapshot: 'present' as const,
+            updatedAt: now - 1_000,
+            sequence: 1,
+            phase: 'active' as const,
+            active: true,
+            activeScope: 'streaming' as const,
+            activeSince: now - 1_000,
+            latestEvent: 'before_provider_request' as const,
+          },
+          now,
+        ),
+      }
+
+      const rendered = renderSupervisionRows([blocked, stalled], now, longSet)
+
+      // boxWidgetLines truncates each line to width - 2; the actionable
+      // flags must survive that cut even though the set name does not.
+      const boxWidth = 60
+      const truncated = truncateToWidth(rendered.lines[0], boxWidth - 2)
+      const header = plainText(truncated)
+      assert.match(
+        header,
+        /· 1 blocked/,
+        `blocked flag lost to truncation: ${header}`,
+      )
+      assert.match(
+        header,
+        /· 1 attention/,
+        `attention flag lost to truncation: ${header}`,
+      )
+    } finally {
+      testApi.setWatchdogThresholdsForTest(undefined)
+    }
   })
 
   it('widget header is unchanged for undefined and omitted third arg', () => {
