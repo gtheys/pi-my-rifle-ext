@@ -34,7 +34,35 @@ cmd_install() {
   exec "$REPO_ROOT/install.sh" "$@"
 }
 
+require_mise() {
+  command -v mise >/dev/null 2>&1 \
+    || die "mise is not on PATH — install it from https://mise.jdx.dev/getting-started.html then re-run rifle."
+}
+
+cmd_doctor() {
+  require_mise
+  # AIDEV-NOTE: PMR-7X8M — same invocation as install.sh's doctor step, so
+  # the pinned mise bun runs the doctor (a bare `bun run doctor` could pick
+  # up a different bun). Args (e.g. --no-drift) are forwarded.
+  exec mise exec -- bun run doctor "$@"
+}
+
+cmd_pi() {
+  require_mise
+  # AIDEV-NOTE: PMR-7X8M — deterministic distro pi: always the pi resolved
+  # inside the mise env (cwd is REPO_ROOT, so mise picks up this checkout's
+  # mise.toml), never whatever a plain shell's PATH shadows in. The
+  # --version probe distinguishes "pi missing" (clear refusal) from pi's
+  # own exit codes (propagated by exec).
+  if ! mise exec -- pi --version >/dev/null 2>&1; then
+    die "pi is not runnable in the mise toolchain — run 'rifle install' first."
+  fi
+  exec mise exec -- pi "$@"
+}
+
 case "${1:-}" in
   install) shift; cmd_install "$@" ;;
+  doctor) shift; cmd_doctor "$@" ;;
+  pi) shift; cmd_pi "$@" ;;
   *) usage; exit 1 ;;
 esac
