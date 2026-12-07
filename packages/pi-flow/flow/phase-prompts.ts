@@ -55,9 +55,13 @@ export interface PhasePromptInput {
    *  herdr worktree that is the worktree dir, scattering notes into per-
    *  worktree junk dirs. Falls back to the gitRoot basename when absent. */
   repoName?: string
-  /** Resolved pi-flow config workRoots; work-mode validate needs them.
-   *  PMR-M4D5 (ISC-9): workRoots[0] keeps its second job as the devctl
-   *  scripts parent — this stays the legacy alias field. */
+  /** The merged registry's work roots (modes.work.roots — the legacy
+   *  workRoots alias when declared, else the declared registry roots);
+   *  work-mode validate needs them. PMR-M4D5 (ISC-9): workRoots[0] keeps
+   *  its second job as the devctl scripts parent
+   *  (<workRoot>/sh-devctl/scripts). PMR-JC49: commandPhaseInput sources
+   *  the list from the merged registry (registry.modes.work.roots), so a
+   *  modes-only config resolves the parent too. */
   workRoots: readonly string[]
   /** PMR-M4D5 — the CURRENT mode's configured artifactRoot
    *  (modes.<mode>.artifactRoot from the mode registry, injected by
@@ -257,15 +261,30 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
   // prose selection in validate/prompt.ts (ocrScout is consumed at runtime
   // by review/review.ts; basePin lands with subtask 3.3).
   const features = featuresOf(input).validate
-  if (input.mode === 'work') {
-    const scriptsDir = resolveDevctlScriptsDir(input.workRoots)
-    if (scriptsDir === null) {
+  // AIDEV-NOTE: PMR-P6X1 — the devctl scripts dir keys on the humanGate
+  // feature row, not the mode: validate/prompt.ts 3.2 selects the ladder
+  // body on this SAME row and the cluster ladder is the only scriptsDir
+  // consumer (its steps 2-3 embed it, so a null rendered literal 'null/'
+  // bytes into both commands). Resolve — or block loudly — exactly when the
+  // cluster ladder composes, whatever the mode; the human ladder composes
+  // scriptsDir null for every mode. Same journaled slice the body
+  // selection reads, so a mid-run config edit cannot split the two reads
+  // (frozen-feature rule, AGENTS.md).
+  let scriptsDir: string | null
+  if (features.humanGate === 'cluster') {
+    const resolved = resolveDevctlScriptsDir(input.workRoots)
+    if (resolved === null) {
       return {
         kind: 'block',
         reason:
           'no workRoots configured — cannot resolve the sh-devctl scripts dir',
       }
     }
+    scriptsDir = resolved
+  } else {
+    scriptsDir = null
+  }
+  if (input.mode === 'work') {
     return {
       kind: 'send',
       prompt: buildValidatePrompt({
@@ -285,13 +304,15 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
   // AIDEV-NOTE: personal oneshot tickets have no plan.md, so the deviation
   // gate must name the ticket description as the spec source, not plan-path.
   // Yolo rides along (yolo 4.2); work mode keeps its prompt unchanged even
-  // when yolo is set (yolo is personal-only).
+  // when yolo is set (yolo is personal-only). scriptsDir is null here only
+  // while the human ladder composes (PMR-P6X1) — a personal cluster config
+  // returns from the resolution above.
   return {
     kind: 'send',
     prompt: buildValidatePrompt({
       mode: input.mode,
       ref: input.ref,
-      scriptsDir: null,
+      scriptsDir,
       oneshot: input.labels.includes('oneshot'),
       yolo: input.yolo,
       // AIDEV-NOTE: PMR-CPZK 4.4 — autonomous rides beside yolo for shape

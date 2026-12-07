@@ -14,7 +14,7 @@ if (args.includes('--no-drift')) {
 // here covers the not-a-rifle-checkout case (resolveRepoRoot found no
 // rifle.lock.json above this module).
 try {
-  const report = runDoctor(defaultEnv({ runDrift }))
+  const report = await runDoctor(defaultEnv({ runDrift }))
   console.log(renderTable(report))
   process.exit(report.exitCode)
 } catch (e) {

@@ -4,9 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { resolveModeRegistry } from '../mode-registry.ts'
 import reviewExtension, {
   buildFullReviewPrompt,
   canSpawnReviewSubagent,
+  ocrDelegateEnabled,
+  offerableReviewPresets,
   releasePrJob,
   reservePrJobs,
   skipOcrScout,
@@ -171,6 +174,89 @@ test('skipOcrScout: null flag keeps the mode-keyed gate; standalone never skips 
   assert.equal(skipOcrScout(null, 'work', false), false)
   assert.equal(skipOcrScout(null, 'personal', null), false)
   assert.equal(skipOcrScout(null, 'work', true), false)
+})
+
+// --- PMR-D5R5: ocrDelegate preset/dispatch keyed by the same ocrScout flag ---
+
+// AIDEV-NOTE: PMR-D5R5 — the pure delegate gate mirrors skipOcrScout's
+// fail-closed fallback: absent/null falls back to the mode literal (the same
+// ONE surviving literal — no journal, corrupt record or validate slice).
+// Unlike skipOcrScout there is no constant standalone answer inside the
+// function: the caller feeds the live-registry value for standalone use.
+test('ocrDelegateEnabled: absent and null flags fall back to the mode (work on, personal off)', () => {
+  assert.equal(ocrDelegateEnabled('work'), true)
+  assert.equal(ocrDelegateEnabled('personal'), false)
+  assert.equal(ocrDelegateEnabled('work', null), true)
+  assert.equal(ocrDelegateEnabled('personal', null), false)
+})
+
+test('ocrDelegateEnabled: explicit flag decides regardless of mode (PMR-D5R5)', () => {
+  assert.equal(ocrDelegateEnabled('work', true), true)
+  assert.equal(ocrDelegateEnabled('work', false), false)
+  assert.equal(ocrDelegateEnabled('personal', true), true)
+  assert.equal(ocrDelegateEnabled('personal', false), false)
+})
+
+// AIDEV-NOTE: PMR-D5R5 — standalone/live-registry composition: the picker
+// wrapper feeds registry.modes[mode].features.validate.ocrScout, so explicit
+// config values and built-ins decide alike. resolveModeRegistry itself is
+// pinned in mode-registry.test.ts; this pins the seam BETWEEN the registry
+// and the delegate gate for both flag positions.
+test('ocrDelegateEnabled: live-registry built-ins and explicit values feed the standalone fallback (PMR-D5R5)', () => {
+  const defaults = resolveModeRegistry({})
+  assert.equal(
+    ocrDelegateEnabled('work', defaults.modes.work.features.validate.ocrScout),
+    true,
+  )
+  assert.equal(
+    ocrDelegateEnabled(
+      'personal',
+      defaults.modes.personal.features.validate.ocrScout,
+    ),
+    false,
+  )
+  const explicit = resolveModeRegistry({
+    modes: {
+      personal: { features: { validate: { ocrScout: true } } },
+      work: { features: { validate: { ocrScout: false } } },
+    },
+  })
+  assert.equal(
+    ocrDelegateEnabled(
+      'personal',
+      explicit.modes.personal.features.validate.ocrScout,
+    ),
+    true,
+  )
+  assert.equal(
+    ocrDelegateEnabled('work', explicit.modes.work.features.validate.ocrScout),
+    false,
+  )
+})
+
+// AIDEV-NOTE: PMR-D5R5 — picker byte-identity: with the delegate enabled the
+// offered list is today's REVIEW_PRESETS verbatim (entries AND order);
+// disabled hides ONLY the ocrDelegate entry.
+test('offerableReviewPresets: enabled keeps the picker list byte-identical (PMR-D5R5)', () => {
+  assert.deepEqual(
+    offerableReviewPresets(true).map((preset) => preset.value),
+    [
+      'uncommitted',
+      'baseBranch',
+      'commit',
+      'pullRequest',
+      'folder',
+      'custom',
+      'ocrDelegate',
+    ],
+  )
+})
+
+test('offerableReviewPresets: disabled hides only the ocrDelegate preset (PMR-D5R5)', () => {
+  assert.deepEqual(
+    offerableReviewPresets(false).map((preset) => preset.value),
+    ['uncommitted', 'baseBranch', 'commit', 'pullRequest', 'folder', 'custom'],
+  )
 })
 
 test('canSpawnReviewSubagent: requires running inside herdr AND a reachable mux', () => {

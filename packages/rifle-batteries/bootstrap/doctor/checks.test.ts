@@ -14,7 +14,7 @@ import {
   checkRepoRegistration,
   readRifleLock,
 } from './checks.ts'
-import type { DoctorEnv, Spawn, SpawnResult } from './types.ts'
+import type { CheckResult, DoctorEnv, Spawn, SpawnResult } from './types.ts'
 
 const lockJson = (pi: string, bun: string) =>
   `{"toolchain":{"pi":"${pi}","bun":"${bun}"}}`
@@ -23,9 +23,13 @@ const miseToml = (bun: string) => `[tools]\nbun = "${bun}"\n`
 
 const settingsJson = (packages: unknown): string => JSON.stringify({ packages })
 
+const packageJson = (packageManager: string): string =>
+  JSON.stringify({ name: 'pi-my-rifle-ext', packageManager })
+
 const baseFiles = (): Record<string, string> => ({
   'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
   'mise.toml': miseToml('1.3.14'),
+  'package.json': packageJson('bun@1.3.14'),
 })
 
 const okRun = (stdout: string): SpawnResult => ({
@@ -37,8 +41,8 @@ const okRun = (stdout: string): SpawnResult => ({
 // AIDEV-NOTE: fake spawn seam — any binary not in the map reports a spawn
 // error (ENOENT-shaped), mirroring DoctorEnv's "error surfaced, never thrown"
 // contract from env.ts.
-function spawnReturning(results: Record<string, SpawnResult>) {
-  return (file: string): SpawnResult => {
+function spawnReturning(results: Record<string, SpawnResult>): Spawn {
+  return async (file): Promise<SpawnResult> => {
     const res = results[file]
     if (res === undefined) {
       return {
@@ -59,7 +63,7 @@ async function withEnv(
     pathDirs?: string[]
     runDrift?: boolean
   },
-  run: (env: DoctorEnv) => void,
+  run: (env: DoctorEnv) => void | Promise<void>,
 ): Promise<void> {
   const root = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-checks-'))
   for (const [relPath, content] of Object.entries(options.files ?? {})) {
@@ -75,7 +79,7 @@ async function withEnv(
     runDrift: options.runDrift ?? false,
   }
   try {
-    run(env)
+    await run(env)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -107,7 +111,7 @@ async function withDirs(
     agentFiles?: DirSpec
     symlinks?: DirSpec
   },
-  run: (env: DoctorEnv) => void,
+  run: (env: DoctorEnv) => void | Promise<void>,
 ): Promise<void> {
   const repoRoot = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-repo-'))
   const agentDir = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-agent-'))
@@ -133,14 +137,14 @@ async function withDirs(
     runDrift: false,
   }
   try {
-    run(env)
+    await run(env)
   } finally {
     await rm(repoRoot, { recursive: true, force: true })
     await rm(agentDir, { recursive: true, force: true })
   }
 }
 
-function expectSingleRow(rows: ReturnType<typeof checkPi>): {
+function expectSingleRow(rows: CheckResult[]): {
   id: string
   label: string
   status: string
@@ -157,7 +161,7 @@ function expectSingleRow(rows: ReturnType<typeof checkPi>): {
 
 describe('readRifleLock', () => {
   it('reads and narrows a well-formed lock', async () => {
-    await withEnv({ files: baseFiles() }, (env) => {
+    await withEnv({ files: baseFiles() }, async (env) => {
       const read = readRifleLock(env.repoRoot)
       if (!read.ok) {
         throw new Error(`expected ok=true, got error: ${read.error}`)
@@ -167,7 +171,7 @@ describe('readRifleLock', () => {
   })
 
   it('reports a missing lock file without throwing', async () => {
-    await withEnv({ files: {} }, (env) => {
+    await withEnv({ files: {} }, async (env) => {
       const read = readRifleLock(env.repoRoot)
       if (read.ok) {
         throw new Error('expected ok=false for a missing rifle.lock.json')
@@ -177,19 +181,22 @@ describe('readRifleLock', () => {
   })
 
   it('reports invalid JSON without throwing', async () => {
-    await withEnv({ files: { 'rifle.lock.json': '{not json' } }, (env) => {
-      const read = readRifleLock(env.repoRoot)
-      if (read.ok) {
-        throw new Error('expected ok=false for invalid JSON')
-      }
-      expect(read.error).toMatch(/not valid JSON/)
-    })
+    await withEnv(
+      { files: { 'rifle.lock.json': '{not json' } },
+      async (env) => {
+        const read = readRifleLock(env.repoRoot)
+        if (read.ok) {
+          throw new Error('expected ok=false for invalid JSON')
+        }
+        expect(read.error).toMatch(/not valid JSON/)
+      },
+    )
   })
 
   it('reports a malformed shape without throwing', async () => {
     await withEnv(
       { files: { 'rifle.lock.json': '{"toolchain":{"pi":1,"bun":"1.3.14"}}' } },
-      (env) => {
+      async (env) => {
         const read = readRifleLock(env.repoRoot)
         if (read.ok) {
           throw new Error('expected ok=false for a non-string toolchain.pi')
@@ -204,8 +211,8 @@ describe('checkPi', () => {
   it('passes when the installed version satisfies the caret constraint', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ pi: okRun('1.7.0\n') }) },
-      (env) => {
-        expect(checkPi(env)).toEqual([
+      async (env) => {
+        expect(await checkPi(env)).toEqual([
           {
             id: 'pi',
             label: 'pi',
@@ -224,8 +231,8 @@ describe('checkPi', () => {
     }
     await withEnv(
       { files, spawn: spawnReturning({ pi: okRun('1.7.0') }) },
-      (env) => {
-        const row = expectSingleRow(checkPi(env))
+      async (env) => {
+        const row = expectSingleRow(await checkPi(env))
         expect(row.status).toBe('pass')
         expect(row.detail).toBe('pi 1.7.0 satisfies 1.7.0')
       },
@@ -235,8 +242,8 @@ describe('checkPi', () => {
   it('passes above the caret floor (same major, higher minor)', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ pi: okRun('1.8.0') }) },
-      (env) => {
-        expect(expectSingleRow(checkPi(env)).status).toBe('pass')
+      async (env) => {
+        expect(expectSingleRow(await checkPi(env)).status).toBe('pass')
       },
     )
   })
@@ -244,8 +251,8 @@ describe('checkPi', () => {
   it('fails below the caret floor (same major, lower patch)', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ pi: okRun('1.6.9') }) },
-      (env) => {
-        const row = expectSingleRow(checkPi(env))
+      async (env) => {
+        const row = expectSingleRow(await checkPi(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('1.6.9')
         expect(row.detail).toContain('^1.7.0')
@@ -256,8 +263,8 @@ describe('checkPi', () => {
   it('fails when the major differs under a caret constraint', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ pi: okRun('2.0.0') }) },
-      (env) => {
-        expect(expectSingleRow(checkPi(env)).status).toBe('fail')
+      async (env) => {
+        expect(expectSingleRow(await checkPi(env)).status).toBe('fail')
       },
     )
   })
@@ -269,8 +276,8 @@ describe('checkPi', () => {
     }
     await withEnv(
       { files, spawn: spawnReturning({ pi: okRun('1.7.1') }) },
-      (env) => {
-        const row = expectSingleRow(checkPi(env))
+      async (env) => {
+        const row = expectSingleRow(await checkPi(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('1.7.1')
         expect(row.detail).toContain('1.7.0')
@@ -279,12 +286,15 @@ describe('checkPi', () => {
   })
 
   it('fails when pi is not on PATH (spawn error)', async () => {
-    await withEnv({ files: baseFiles(), spawn: spawnReturning({}) }, (env) => {
-      const row = expectSingleRow(checkPi(env))
-      expect(row.status).toBe('fail')
-      expect(row.detail).toMatch(/pi --version failed to run/)
-      expect(row.detail).toMatch(/PATH/)
-    })
+    await withEnv(
+      { files: baseFiles(), spawn: spawnReturning({}) },
+      async (env) => {
+        const row = expectSingleRow(await checkPi(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/pi --version failed to run/)
+        expect(row.detail).toMatch(/PATH/)
+      },
+    )
   })
 
   it('fails when pi --version exits non-zero', async () => {
@@ -295,8 +305,8 @@ describe('checkPi', () => {
           pi: { status: 1, stdout: '', stderr: 'boom' },
         }),
       },
-      (env) => {
-        const row = expectSingleRow(checkPi(env))
+      async (env) => {
+        const row = expectSingleRow(await checkPi(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/exited with status 1/)
         expect(row.detail).toContain('boom')
@@ -310,8 +320,8 @@ describe('checkPi', () => {
         files: baseFiles(),
         spawn: spawnReturning({ pi: okRun('pi, version 1.7.0 beta') }),
       },
-      (env) => {
-        const row = expectSingleRow(checkPi(env))
+      async (env) => {
+        const row = expectSingleRow(await checkPi(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/cannot parse/)
         expect(row.detail).toMatch(/x\.y\.z/)
@@ -322,8 +332,8 @@ describe('checkPi', () => {
   it('fails when pi --version prints nothing', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ pi: okRun('') }) },
-      (env) => {
-        const row = expectSingleRow(checkPi(env))
+      async (env) => {
+        const row = expectSingleRow(await checkPi(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/no output/)
       },
@@ -331,8 +341,8 @@ describe('checkPi', () => {
   })
 
   it('emits a fail row (never throws) when rifle.lock.json is missing', async () => {
-    await withEnv({ files: {} }, (env) => {
-      const row = expectSingleRow(checkPi(env))
+    await withEnv({ files: {} }, async (env) => {
+      const row = expectSingleRow(await checkPi(env))
       expect(row.status).toBe('fail')
       expect(row.detail).toMatch(/rifle\.lock\.json/)
     })
@@ -343,8 +353,8 @@ describe('checkPi', () => {
       'rifle.lock.json': lockJson('>=1.7.0', '1.3.14'),
       'mise.toml': miseToml('1.3.14'),
     }
-    await withEnv({ files }, (env) => {
-      const row = expectSingleRow(checkPi(env))
+    await withEnv({ files }, async (env) => {
+      const row = expectSingleRow(await checkPi(env))
       expect(row.status).toBe('fail')
       expect(row.detail).toMatch(/neither an exact x\.y\.z pin/)
     })
@@ -352,16 +362,17 @@ describe('checkPi', () => {
 })
 
 describe('checkBun', () => {
-  it('passes on three-way agreement (binary = lock = mise.toml)', async () => {
+  it('passes on four-way agreement (binary = lock = mise.toml = packageManager)', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ bun: okRun('1.3.14\n') }) },
-      (env) => {
-        expect(checkBun(env)).toEqual([
+      async (env) => {
+        expect(await checkBun(env)).toEqual([
           {
             id: 'bun',
             label: 'bun',
             status: 'pass',
-            detail: 'bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14',
+            detail:
+              'bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14 = packageManager 1.3.14',
           },
         ])
       },
@@ -371,8 +382,8 @@ describe('checkBun', () => {
   it('fails when the installed bun differs from the agreeing lock and mise pins', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ bun: okRun('1.3.13\n') }) },
-      (env) => {
-        expect(checkBun(env)).toEqual([
+      async (env) => {
+        expect(await checkBun(env)).toEqual([
           {
             id: 'bun',
             label: 'bun',
@@ -391,8 +402,8 @@ describe('checkBun', () => {
     }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
-      (env) => {
-        const row = expectSingleRow(checkBun(env))
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('lock 1.3.14')
         expect(row.detail).toContain('mise.toml 1.3.15')
@@ -407,8 +418,8 @@ describe('checkBun', () => {
     }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.12') }) },
-      (env) => {
-        const row = expectSingleRow(checkBun(env))
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('bun 1.3.12')
         expect(row.detail).toContain('lock 1.3.14')
@@ -417,12 +428,123 @@ describe('checkBun', () => {
     )
   })
 
+  // AIDEV-NOTE: PMR-8QXD regression — the exact scenario from the ticket:
+  // lock + mise agree at 1.3.14 while package.json packageManager stays at
+  // bun@1.3.13; the old doctor exited 0 here (the gate only lived in
+  // pi-lock check mode, which the drift check downgraded to a warn).
+  it('fails hard (never warn) when packageManager disagrees with the agreeing binary, lock, and mise pins', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': packageJson('bun@1.3.13'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14\n') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toBe(
+          'lock 1.3.14 ≠ package.json packageManager 1.3.13',
+        )
+      },
+    )
+  })
+
+  it('names every disagreeing value when binary, lock, mise, and packageManager all differ', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.15'),
+      'package.json': packageJson('bun@1.3.13'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.12') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toContain('bun 1.3.12')
+        expect(row.detail).toContain('lock 1.3.14')
+        expect(row.detail).toContain('mise.toml 1.3.15')
+        expect(row.detail).toContain('package.json packageManager 1.3.13')
+      },
+    )
+  })
+
+  it('fails when package.json is missing', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/cannot read a packageManager pin/)
+      },
+    )
+  })
+
+  it('fails when packageManager is absent or not <name>@<version>-shaped', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': '{}',
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/cannot read a packageManager pin/)
+      },
+    )
+  })
+
+  it('fails when packageManager is not a bun pin', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': packageJson('npm@10.9.0'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toBe(
+          'package.json packageManager "npm@10.9.0" is not a bun pin',
+        )
+      },
+    )
+  })
+
+  // AIDEV-NOTE: mirrors pi-lock packageManagerPin's last-@ split (the split
+  // that survives scoped names) — a scoped name extracts version 1.3.14 and
+  // a non-bun name, so the row names the pin as not-a-bun-pin.
+  it('splits packageManager on the last @ so scoped names name the non-bun pin', async () => {
+    const files = {
+      'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
+      'mise.toml': miseToml('1.3.14'),
+      'package.json': packageJson('@scope/bun@1.3.14'),
+    }
+    await withEnv(
+      { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toBe(
+          'package.json packageManager "@scope/bun@1.3.14" is not a bun pin',
+        )
+      },
+    )
+  })
+
   it('fails when mise.toml is missing', async () => {
     const files = { 'rifle.lock.json': lockJson('^1.7.0', '1.3.14') }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
-      (env) => {
-        const row = expectSingleRow(checkBun(env))
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/mise\.toml/)
       },
@@ -436,8 +558,8 @@ describe('checkBun', () => {
     }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
-      (env) => {
-        const row = expectSingleRow(checkBun(env))
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/mise\.toml/)
       },
@@ -448,11 +570,12 @@ describe('checkBun', () => {
     const files = {
       'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
       'mise.toml': '[env]\nbun = "9.9.9"\n\n[tools]\nbun = "1.3.14"\n',
+      'package.json': packageJson('bun@1.3.14'),
     }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
-      (env) => {
-        expect(expectSingleRow(checkBun(env)).status).toBe('pass')
+      async (env) => {
+        expect(expectSingleRow(await checkBun(env)).status).toBe('pass')
       },
     )
   })
@@ -461,22 +584,26 @@ describe('checkBun', () => {
     const files = {
       'rifle.lock.json': lockJson('^1.7.0', '1.3.14'),
       'mise.toml': '[tools] # toolchain pin\nbun = "1.3.14"\n',
+      'package.json': packageJson('bun@1.3.14'),
     }
     await withEnv(
       { files, spawn: spawnReturning({ bun: okRun('1.3.14') }) },
-      (env) => {
-        expect(expectSingleRow(checkBun(env)).status).toBe('pass')
+      async (env) => {
+        expect(expectSingleRow(await checkBun(env)).status).toBe('pass')
       },
     )
   })
 
   it('fails when bun is not on PATH (spawn error)', async () => {
-    await withEnv({ files: baseFiles(), spawn: spawnReturning({}) }, (env) => {
-      const row = expectSingleRow(checkBun(env))
-      expect(row.status).toBe('fail')
-      expect(row.detail).toMatch(/bun --version failed to run/)
-      expect(row.detail).toMatch(/PATH/)
-    })
+    await withEnv(
+      { files: baseFiles(), spawn: spawnReturning({}) },
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/bun --version failed to run/)
+        expect(row.detail).toMatch(/PATH/)
+      },
+    )
   })
 
   it('fails when bun --version exits non-zero', async () => {
@@ -487,8 +614,8 @@ describe('checkBun', () => {
           bun: { status: 1, stdout: '', stderr: 'kaboom' },
         }),
       },
-      (env) => {
-        const row = expectSingleRow(checkBun(env))
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/exited with status 1/)
       },
@@ -498,8 +625,8 @@ describe('checkBun', () => {
   it('fails when bun --version prints nothing', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ bun: okRun('') }) },
-      (env) => {
-        const row = expectSingleRow(checkBun(env))
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/no output/)
       },
@@ -509,8 +636,8 @@ describe('checkBun', () => {
   it('fails on garbage bun output, naming the value', async () => {
     await withEnv(
       { files: baseFiles(), spawn: spawnReturning({ bun: okRun('banana') }) },
-      (env) => {
-        const row = expectSingleRow(checkBun(env))
+      async (env) => {
+        const row = expectSingleRow(await checkBun(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('banana')
         expect(row.detail).toContain('1.3.14')
@@ -519,8 +646,8 @@ describe('checkBun', () => {
   })
 
   it('emits a fail row (never throws) when rifle.lock.json is missing', async () => {
-    await withEnv({ files: {} }, (env) => {
-      const row = expectSingleRow(checkBun(env))
+    await withEnv({ files: {} }, async (env) => {
+      const row = expectSingleRow(await checkBun(env))
       expect(row.status).toBe('fail')
       expect(row.detail).toMatch(/rifle\.lock\.json/)
     })
@@ -535,7 +662,7 @@ describe('checkRepoRegistration', () => {
           'settings.json': settingsJson([repoRoot]),
         }),
       },
-      (env) => {
+      async (env) => {
         expect(checkRepoRegistration(env)).toEqual([
           {
             id: 'settings.json',
@@ -555,7 +682,7 @@ describe('checkRepoRegistration', () => {
           'settings.json': settingsJson([42, null, repoRoot, '/elsewhere']),
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkRepoRegistration(env))
         expect(row.status).toBe('pass')
       },
@@ -563,7 +690,7 @@ describe('checkRepoRegistration', () => {
   })
 
   it('fails when settings.json is missing', async () => {
-    await withDirs({}, (env) => {
+    await withDirs({}, async (env) => {
       const row = expectSingleRow(checkRepoRegistration(env))
       expect(row.status).toBe('fail')
       expect(row.detail).toMatch(/settings\.json/)
@@ -573,7 +700,7 @@ describe('checkRepoRegistration', () => {
   it('fails on malformed settings.json', async () => {
     await withDirs(
       { agentFiles: () => ({ 'settings.json': '{not json' }) },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkRepoRegistration(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/not valid JSON/)
@@ -582,17 +709,20 @@ describe('checkRepoRegistration', () => {
   })
 
   it('fails when the settings root is not an object', async () => {
-    await withDirs({ agentFiles: () => ({ 'settings.json': '[]' }) }, (env) => {
-      const row = expectSingleRow(checkRepoRegistration(env))
-      expect(row.status).toBe('fail')
-      expect(row.detail).toMatch(/JSON object/)
-    })
+    await withDirs(
+      { agentFiles: () => ({ 'settings.json': '[]' }) },
+      async (env) => {
+        const row = expectSingleRow(checkRepoRegistration(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/JSON object/)
+      },
+    )
   })
 
   it('fails when packages is present but not an array', async () => {
     await withDirs(
       { agentFiles: () => ({ 'settings.json': '{"packages":"nope"}' }) },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkRepoRegistration(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/packages/)
@@ -607,7 +737,7 @@ describe('checkRepoRegistration', () => {
           'settings.json': settingsJson(['/some/other/repo']),
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkRepoRegistration(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('./install.sh')
@@ -618,7 +748,7 @@ describe('checkRepoRegistration', () => {
   it('treats an absent packages entry as empty (install.sh leniency)', async () => {
     await withDirs(
       { agentFiles: () => ({ 'settings.json': '{"theme":"dark"}' }) },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkRepoRegistration(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('./install.sh')
@@ -636,7 +766,7 @@ describe('checkAgentsSymlink', () => {
           'AGENTS.md': path.join(repoRoot, 'agents', 'AGENTS.md'),
         }),
       },
-      (env) => {
+      async (env) => {
         expect(checkAgentsSymlink(env)).toEqual([
           {
             id: 'AGENTS.md',
@@ -652,7 +782,7 @@ describe('checkAgentsSymlink', () => {
   it('fails when the target is absent', async () => {
     await withDirs(
       { repoFiles: () => ({ 'agents/AGENTS.md': '# agents\n' }) },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkAgentsSymlink(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain(path.join(env.agentDir, 'AGENTS.md'))
@@ -670,7 +800,7 @@ describe('checkAgentsSymlink', () => {
           'AGENTS.md': path.join(agentDir, 'elsewhere-AGENTS.md'),
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkAgentsSymlink(env))
         expect(row.status).toBe('warn')
         expect(row.detail).toMatch(/points to/)
@@ -689,7 +819,7 @@ describe('checkAgentsSymlink', () => {
           ),
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkAgentsSymlink(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/dangling/)
@@ -703,7 +833,7 @@ describe('checkAgentsSymlink', () => {
         repoFiles: () => ({ 'agents/AGENTS.md': '# agents\n' }),
         agentFiles: () => ({ 'AGENTS.md': 'a real file, not a symlink\n' }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkAgentsSymlink(env))
         expect(row.status).toBe('warn')
         expect(row.detail).toMatch(/real file/)
@@ -712,7 +842,7 @@ describe('checkAgentsSymlink', () => {
   })
 
   it('fails when the source file is missing', async () => {
-    await withDirs({}, (env) => {
+    await withDirs({}, async (env) => {
       const row = expectSingleRow(checkAgentsSymlink(env))
       expect(row.status).toBe('fail')
       expect(row.detail).toMatch(/missing AGENTS source/)
@@ -733,8 +863,8 @@ describe('checkLockVerify', () => {
         files: baseFiles(),
         spawn: spawnReturning({ node: okRun(okStdout) }),
       },
-      (env) => {
-        expect(checkLockVerify(env)).toEqual([
+      async (env) => {
+        expect(await checkLockVerify(env)).toEqual([
           {
             id: 'rifle.lock.json',
             label: 'rifle.lock.json',
@@ -752,14 +882,14 @@ describe('checkLockVerify', () => {
     await withEnv(
       {
         files: baseFiles(),
-        spawn: (file, args) => {
+        spawn: async (file, args) => {
           seenFile = file
           seenArgs = args
           return okRun(okStdout)
         },
       },
-      (env) => {
-        checkLockVerify(env)
+      async (env) => {
+        await checkLockVerify(env)
         expect(seenFile).toBe('node')
         expect(seenArgs).toEqual([
           path.join(env.repoRoot, 'scripts', 'pi-lock.mjs'),
@@ -781,8 +911,8 @@ describe('checkLockVerify', () => {
         files: baseFiles(),
         spawn: spawnReturning({ node: { status: 1, stdout: '', stderr } }),
       },
-      (env) => {
-        expect(checkLockVerify(env)).toEqual([
+      async (env) => {
+        expect(await checkLockVerify(env)).toEqual([
           {
             id: 'rifle.lock.json',
             label: 'rifle.lock.json',
@@ -809,8 +939,8 @@ describe('checkLockVerify', () => {
           node: { status: 1, stdout: '', stderr: 'TypeError: boom\n' },
         }),
       },
-      (env) => {
-        const row = expectSingleRow(checkLockVerify(env))
+      async (env) => {
+        const row = expectSingleRow(await checkLockVerify(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/exited with status 1/)
         expect(row.detail).toContain('TypeError: boom')
@@ -819,11 +949,14 @@ describe('checkLockVerify', () => {
   })
 
   it('falls back to a single fail row on spawn error (ENOENT)', async () => {
-    await withEnv({ files: baseFiles(), spawn: spawnReturning({}) }, (env) => {
-      const row = expectSingleRow(checkLockVerify(env))
-      expect(row.status).toBe('fail')
-      expect(row.detail).toMatch(/failed to run/)
-    })
+    await withEnv(
+      { files: baseFiles(), spawn: spawnReturning({}) },
+      async (env) => {
+        const row = expectSingleRow(await checkLockVerify(env))
+        expect(row.status).toBe('fail')
+        expect(row.detail).toMatch(/failed to run/)
+      },
+    )
   })
 })
 
@@ -846,7 +979,7 @@ describe('checkBinaries', () => {
   it('warns naming the missing binaries as feature-degrading only', async () => {
     const binDir = await makeBinDir(['herdr', 'aven'])
     try {
-      await withEnv({ pathDirs: [binDir] }, (env) => {
+      await withEnv({ pathDirs: [binDir] }, async (env) => {
         const row = expectSingleRow(checkBinaries(env))
         expect(row.id).toBe('binaries')
         expect(row.status).toBe('warn')
@@ -865,7 +998,7 @@ describe('checkBinaries', () => {
   it('passes listing every binary when all seven are present and executable', async () => {
     const binDir = await makeBinDir(ALL_BINARIES)
     try {
-      await withEnv({ pathDirs: [binDir] }, (env) => {
+      await withEnv({ pathDirs: [binDir] }, async (env) => {
         const row = expectSingleRow(checkBinaries(env))
         expect(row.id).toBe('binaries')
         expect(row.status).toBe('pass')
@@ -884,7 +1017,7 @@ describe('checkBinaries', () => {
     await writeFile(path.join(dirA, 'gh'), 'not executable', 'utf8')
     const dirB = await makeBinDir(['gh'])
     try {
-      await withEnv({ pathDirs: [dirA, dirB] }, (env) => {
+      await withEnv({ pathDirs: [dirA, dirB] }, async (env) => {
         const row = expectSingleRow(checkBinaries(env))
         // gh was found (executable in dirB) — everything else still missing.
         expect(row.status).toBe('warn')
@@ -898,7 +1031,7 @@ describe('checkBinaries', () => {
   })
 
   it('warns naming all seven binaries when pathDirs is empty', async () => {
-    await withEnv({}, (env) => {
+    await withEnv({}, async (env) => {
       const row = expectSingleRow(checkBinaries(env))
       expect(row.status).toBe('warn')
       expect(row.detail).toContain('feature-degrading only')
@@ -930,7 +1063,7 @@ describe('checkConfigs', () => {
           'pi-x/config.json': '{"enabled":true}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.id).toBe('ext configs')
         expect(row.status).toBe('pass')
@@ -947,7 +1080,7 @@ describe('checkConfigs', () => {
           'pi-x/config.json': '{"enabled":"yes"}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.id).toBe('ext configs')
         expect(row.status).toBe('fail')
@@ -966,7 +1099,7 @@ describe('checkConfigs', () => {
           'pi-x/config.json': '{"enabled":',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('pi-x:')
@@ -978,7 +1111,7 @@ describe('checkConfigs', () => {
   it('skips a package whose config is absent (schema alone emits no row)', async () => {
     await withEnv(
       { files: { 'packages/pi-x/config.schema.json': enabledSchema } },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('pass')
         expect(row.detail).toBe(
@@ -996,7 +1129,7 @@ describe('checkConfigs', () => {
           'packages/pi-y/config.schema.json': enabledSchema,
         },
       },
-      (env) => {
+      async (env) => {
         const rows = checkConfigs(env)
         expect(rows).toHaveLength(1)
         expect(rows[0]?.id).toBe('ext configs')
@@ -1021,7 +1154,7 @@ describe('checkConfigs', () => {
           'pi-z/config.json': '{"anything":1}',
         },
       },
-      (env) => {
+      async (env) => {
         const rows = checkConfigs(env)
         expect(rows.map((row) => row.detail)).toEqual([
           'pi-x: valid',
@@ -1041,7 +1174,7 @@ describe('checkConfigs', () => {
           'pi-y/config.json': '{"enabled":"no"}',
         },
       },
-      (env) => {
+      async (env) => {
         const rows = checkConfigs(env)
         expect(rows).toHaveLength(2)
         expect(rows[0]?.detail).toBe('pi-x: valid')
@@ -1061,7 +1194,7 @@ describe('checkConfigs', () => {
           'pi-x/config.json': '{"enabled":true}',
         },
       },
-      (env) => {
+      async (env) => {
         const rows = checkConfigs(env)
         expect(rows).toHaveLength(1)
         expect(rows[0]?.detail).toBe('pi-x: valid')
@@ -1081,7 +1214,7 @@ describe('checkConfigs', () => {
           'pi-x/config.json': '{"enabled":"no"}',
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('pi-x:')
@@ -1098,7 +1231,7 @@ describe('checkConfigs', () => {
           'pi-x/config.json': '{"enabled":true}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain(
@@ -1118,7 +1251,7 @@ describe('checkConfigs', () => {
           'pi-x/config.json': '{"enabled":true}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain(
@@ -1154,7 +1287,7 @@ describe('checkConfigs', () => {
   })
 
   it('treats a missing packages directory as zero schema packages (never throws)', async () => {
-    await withEnv({}, (env) => {
+    await withEnv({}, async (env) => {
       const row = expectSingleRow(checkConfigs(env))
       expect(row.status).toBe('pass')
       expect(row.detail).toBe('no extension configs present (defaults in use)')
@@ -1178,7 +1311,7 @@ describe('checkConfigs', () => {
           'pi-subagents/config.json': '{"enabled":true}',
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.id).toBe('ext configs')
         expect(row.status).toBe('pass')
@@ -1199,7 +1332,7 @@ describe('checkConfigs', () => {
           'pi-subagents/config.json': '{"enabled":"yes"}',
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain('pi-interactive-subagents (pi-subagents):')
@@ -1220,7 +1353,7 @@ describe('checkConfigs', () => {
           'pi-test-runner/config.json': '{"enabled":"broken"}',
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('pass')
         expect(row.detail).toBe(
@@ -1240,7 +1373,7 @@ describe('checkConfigs', () => {
           'pi-notifier/config.json': '{"enabled":true}',
         }),
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('pass')
         expect(row.detail).toBe('pi-notifier: valid')
@@ -1262,7 +1395,7 @@ describe('checkConfigs', () => {
           'test-runner/config.json': '{"enabled":true}',
         }),
       },
-      (env) => {
+      async (env) => {
         const rows = checkConfigs(env)
         expect(rows).toHaveLength(3)
         expect(rows[0]?.detail).toBe(
@@ -1289,7 +1422,7 @@ describe('checkConfigs', () => {
           'pi-fixture-batteries/sub-notify/config.json': '{"enabled":true}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.id).toBe('ext configs')
         expect(row.status).toBe('pass')
@@ -1309,7 +1442,7 @@ describe('checkConfigs', () => {
           'pi-fixture-batteries/sub-notify/config.json': '{"enabled":"yes"}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain(
@@ -1330,7 +1463,7 @@ describe('checkConfigs', () => {
           'pi-sub-notify/config.json': '{"enabled":true}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('pass')
         expect(row.detail).toBe(
@@ -1349,7 +1482,7 @@ describe('checkConfigs', () => {
           'pi-sub-notify/config.json': '{"enabled":"yes"}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('fail')
         expect(row.detail).toContain(
@@ -1371,7 +1504,7 @@ describe('checkConfigs', () => {
           'pi-sub-notify/config.json': '{"enabled":"legacy-invalid"}',
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('pass')
         expect(row.detail).toBe(
@@ -1389,7 +1522,7 @@ describe('checkConfigs', () => {
             enabledSchema,
         },
       },
-      (env) => {
+      async (env) => {
         const row = expectSingleRow(checkConfigs(env))
         expect(row.status).toBe('pass')
         expect(row.detail).toBe(
@@ -1411,7 +1544,7 @@ describe('checkConfigs', () => {
           'pi-zz-batteries/aaa/config.json': '{"enabled":true}',
         },
       },
-      (env) => {
+      async (env) => {
         const rows = checkConfigs(env)
         expect(rows.map((row) => row.detail)).toEqual([
           'pi-b: valid',
@@ -1501,13 +1634,13 @@ describe('checkDrift', () => {
       {
         files: baseFiles(),
         runDrift: false,
-        spawn: () => {
+        spawn: async () => {
           spawnCalls += 1
           return okRun(DRIFT_ALL_OK)
         },
       },
-      (env) => {
-        expect(checkDrift(env)).toEqual([])
+      async (env) => {
+        expect(await checkDrift(env)).toEqual([])
         expect(spawnCalls).toBe(0)
       },
     )
@@ -1520,8 +1653,8 @@ describe('checkDrift', () => {
         runDrift: true,
         spawn: spawnReturning({ node: okRun(DRIFT_ALL_OK) }),
       },
-      (env) => {
-        expect(checkDrift(env)).toEqual([
+      async (env) => {
+        expect(await checkDrift(env)).toEqual([
           {
             id: 'drift',
             label: 'drift',
@@ -1540,14 +1673,14 @@ describe('checkDrift', () => {
       {
         files: baseFiles(),
         runDrift: true,
-        spawn: (file, args) => {
+        spawn: async (file, args) => {
           seenFile = file
           seenArgs = args
           return okRun(DRIFT_ALL_OK)
         },
       },
-      (env) => {
-        checkDrift(env)
+      async (env) => {
+        await checkDrift(env)
         expect(seenFile).toBe('node')
         expect(seenArgs).toEqual([
           path.join(env.repoRoot, 'scripts', 'pi-lock.mjs'),
@@ -1564,8 +1697,8 @@ describe('checkDrift', () => {
         runDrift: true,
         spawn: spawnReturning({ node: okRun(DRIFT_ONE_UPDATE) }),
       },
-      (env) => {
-        const row = expectSingleRow(checkDrift(env))
+      async (env) => {
+        const row = expectSingleRow(await checkDrift(env))
         expect(row.id).toBe('drift')
         expect(row.status).toBe('warn')
         expect(row.detail).toBe(
@@ -1583,8 +1716,8 @@ describe('checkDrift', () => {
         runDrift: true,
         spawn: spawnReturning({ node: okRun(DRIFT_LOOKUP_FAILED) }),
       },
-      (env) => {
-        const row = expectSingleRow(checkDrift(env))
+      async (env) => {
+        const row = expectSingleRow(await checkDrift(env))
         expect(row.status).toBe('warn')
         expect(row.detail).toBe('npm:pi-inspect: unknown (lookup failed)')
       },
@@ -1598,8 +1731,8 @@ describe('checkDrift', () => {
         runDrift: true,
         spawn: spawnReturning({ node: okRun(DRIFT_MIXED) }),
       },
-      (env) => {
-        const rows = checkDrift(env)
+      async (env) => {
+        const rows = await checkDrift(env)
         expect(rows).toHaveLength(1)
         const row = rows[0] as { id: string; status: string; detail: string }
         expect(row.id).toBe('drift')
@@ -1616,10 +1749,17 @@ describe('checkDrift', () => {
     )
   })
 
-  it('warns with the stderr tail when pi-lock check exits non-zero', async () => {
+  // AIDEV-NOTE: PMR-8QXD — pi-lock check exits non-zero ONLY for
+  // deterministic breakage (malformed lock or the bun-pin inconsistency; its
+  // drift lookups never change the exit code, pi-lock ISC-13), so every
+  // `  FAIL ` line becomes a hard fail row instead of the old warn downgrade.
+  it('classifies the bun-pin inconsistency FAIL lines as hard fail rows, not warns', async () => {
     const stderr = [
       'pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:',
-      '  FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+      '  rifle.lock.json   toolchain.bun  = "1.3.14"',
+      '  mise.toml         [tools] bun    = "1.3.14"',
+      '  package.json      packageManager = "bun@1.3.13"',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
       '',
     ].join('\n')
     await withEnv(
@@ -1628,13 +1768,63 @@ describe('checkDrift', () => {
         runDrift: true,
         spawn: spawnReturning({ node: { status: 1, stdout: '', stderr } }),
       },
-      (env) => {
-        const row = expectSingleRow(checkDrift(env))
-        expect(row.id).toBe('drift')
-        expect(row.status).toBe('warn')
+      async (env) => {
+        expect(await checkDrift(env)).toEqual([
+          {
+            id: 'drift',
+            label: 'drift',
+            status: 'fail',
+            detail:
+              'lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+          },
+        ])
+      },
+    )
+  })
+
+  it('emits one fail row per FAIL line in report order', async () => {
+    const stderr = [
+      'pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+      '',
+    ].join('\n')
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({ node: { status: 1, stdout: '', stderr } }),
+      },
+      async (env) => {
+        const rows = await checkDrift(env)
+        expect(rows.map((row) => row.status)).toEqual(['fail', 'fail'])
+        expect(rows.map((row) => row.detail)).toEqual([
+          'lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+          'lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+        ])
+      },
+    )
+  })
+
+  it('fails with the stderr tail when a non-zero exit carries no FAIL lines', async () => {
+    await withEnv(
+      {
+        files: baseFiles(),
+        runDrift: true,
+        spawn: spawnReturning({
+          node: {
+            status: 1,
+            stdout: '',
+            stderr: 'pi-lock: cannot read rifle.lock.json: ENOENT\n',
+          },
+        }),
+      },
+      async (env) => {
+        const row = expectSingleRow(await checkDrift(env))
+        expect(row.status).toBe('fail')
         expect(row.detail).toMatch(/exited with status 1/)
         expect(row.detail).toContain(
-          'FAIL lock toolchain.bun "1.3.14" does not equal mise.toml [tools] bun "1.3.15"',
+          'pi-lock: cannot read rifle.lock.json: ENOENT',
         )
       },
     )
@@ -1643,8 +1833,8 @@ describe('checkDrift', () => {
   it('warns on spawn error (ENOENT)', async () => {
     await withEnv(
       { files: baseFiles(), runDrift: true, spawn: spawnReturning({}) },
-      (env) => {
-        const row = expectSingleRow(checkDrift(env))
+      async (env) => {
+        const row = expectSingleRow(await checkDrift(env))
         expect(row.status).toBe('warn')
         expect(row.detail).toMatch(/failed to run/)
         expect(row.detail).toContain('ENOENT')
@@ -1652,27 +1842,52 @@ describe('checkDrift', () => {
     )
   })
 
-  // AIDEV-NOTE: acceptance criterion — drift is advisory by design, so every
-  // stubbed outcome must map to pass/warn; a fail row here would break the
-  // doctor's warn-never-fails exit-code contract for this check.
-  it('never emits a fail row in any stubbed scenario', async () => {
+  // AIDEV-NOTE: PMR-8QXD re-scope — upstream drift (exit-0 reports) stays
+  // advisory by design, so every exit-0 stubbed outcome must map to
+  // pass/warn, and a spawn failure stays a warn. A NON-ZERO exit is
+  // deterministic pi-lock breakage (never drift, pi-lock ISC-13) and must
+  // fail hard — pinned by the sibling test below.
+  it('keeps every exit-0 outcome and spawn failure on pass/warn (never fail)', async () => {
     const scenarios: SpawnResult[] = [
       okRun(DRIFT_ALL_OK),
       okRun(DRIFT_ONE_UPDATE),
       okRun(DRIFT_LOOKUP_FAILED),
       okRun(DRIFT_MIXED),
       okRun(''),
-      { status: 1, stdout: '', stderr: 'pi-lock: malformed lock\n' },
-      { status: 2, stdout: DRIFT_MIXED, stderr: 'boom\n' },
       { status: null, stdout: '', stderr: '', error: 'spawn node ENOENT' },
     ]
     for (const result of scenarios) {
       await withEnv(
-        { files: baseFiles(), runDrift: true, spawn: () => result },
-        (env) => {
-          const rows = checkDrift(env)
+        { files: baseFiles(), runDrift: true, spawn: async () => result },
+        async (env) => {
+          const rows = await checkDrift(env)
           for (const row of rows) {
             expect(row.status).not.toBe('fail')
+          }
+        },
+      )
+    }
+  })
+
+  it('maps every non-zero exit to hard fail rows (deterministic pi-lock breakage)', async () => {
+    const scenarios: SpawnResult[] = [
+      {
+        status: 1,
+        stdout: '',
+        stderr:
+          '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"\n',
+      },
+      { status: 1, stdout: '', stderr: 'pi-lock: malformed lock\n' },
+      { status: 2, stdout: DRIFT_MIXED, stderr: 'boom\n' },
+    ]
+    for (const result of scenarios) {
+      await withEnv(
+        { files: baseFiles(), runDrift: true, spawn: async () => result },
+        async (env) => {
+          const rows = await checkDrift(env)
+          expect(rows.length).toBeGreaterThan(0)
+          for (const row of rows) {
+            expect(row.status).toBe('fail')
           }
         },
       )

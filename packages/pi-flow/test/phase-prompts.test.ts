@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
   buildFeedbackPrompt,
   PERSONAL_PR_BODY_SPEC,
 } from '../feedback/prompt.ts'
 import type { AvenRunner } from '../flow/jira-ref.ts'
-import { resolvePhaseRef } from '../flow/phase-command.ts'
+import { commandPhaseInput, resolvePhaseRef } from '../flow/phase-command.ts'
 import type { PhasePromptInput } from '../flow/phase-prompts.ts'
 import { buildPhasePrompt, evalRoundSuffix } from '../flow/phase-prompts.ts'
 import {
@@ -1789,11 +1793,15 @@ test('validate: humanGate=human composes the human-as-test-env ladder regardless
   assert.match(humanWorkEvidence.prompt, /6\. Jira evidence comment: via acli/)
 })
 
+// AIDEV-NOTE: PMR-P6X1 — the cluster ladder composes here, so the scripts
+// dir must resolve: workRoots feed phase-prompts' humanGate-keyed
+// resolution (empty workRoots blocks loudly instead of sending 'null/'
+// bytes — pinned below).
 test('validate: humanGate=cluster composes the devctl ladder regardless of mode (personal)', async () => {
-  const result = await buildPhasePrompt(
-    'validate',
-    personalValidateWith({ humanGate: 'cluster' }),
-  )
+  const result = await buildPhasePrompt('validate', {
+    ...personalValidateWith({ humanGate: 'cluster' }),
+    workRoots: ['/home/x/work'],
+  })
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   const p = result.prompt
@@ -1822,6 +1830,61 @@ test('validate: humanGate=cluster composes the devctl ladder regardless of mode 
   )
   assert.match(p, /flowbasesha/)
   assert.match(p, /mode="personal"/)
+})
+
+// AIDEV-NOTE: PMR-P6X1 — cross-mode composition baselines for the scripts
+// dir: phase-prompts must key resolveDevctlScriptsDir (and its null block)
+// on features.humanGate === 'cluster' — the same row validate/prompt.ts 3.2
+// selects the ladder body on — not on the mode. The cluster ladder is the
+// only scriptsDir consumer (its steps 2-3 embed it), so a personal cluster
+// run resolves from workRoots and a work human run sends without one.
+test('validate: personal + humanGate=cluster resolves the scripts dir — no null/ bytes, no false block (PMR-P6X1)', async () => {
+  const result = await buildPhasePrompt('validate', {
+    ...personalValidateWith({ humanGate: 'cluster' }),
+    workRoots: ['/home/x/work'],
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  // the resolved dir rides into the cluster ladder's steps 2-3; a null
+  // scriptsDir used to render literal 'null/' bytes into both commands
+  assert.doesNotMatch(p, /null\//)
+  assert.match(
+    p,
+    /\/home\/x\/work\/sh-devctl\/scripts\/test-services-connectivity\.sh/,
+  )
+  assert.match(p, /\/home\/x\/work\/sh-devctl\/scripts\/add-sqs-queues\.sh/)
+})
+
+test('validate: work + humanGate=human composes without workRoots — no loud block (PMR-P6X1)', async () => {
+  const result = await buildPhasePrompt('validate', {
+    ...workValidateWith({ humanGate: 'human', evidenceComment: false }),
+    workRoots: [],
+  })
+  // the human ladder never touches scriptsDir, so missing workRoots must
+  // not block the send (previously the mode-keyed resolution hard-blocked
+  // this composition before the ladder choice was even made)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  assert.match(p, /Personal-mode validation: there is no cluster/)
+  assert.match(p, /^Validate phase \(PIV flow\)\. Mode: work\. Ref: TP-1\.$/m)
+  assert.doesNotMatch(p, /null\//)
+  assert.doesNotMatch(p, /test-services-connectivity/)
+  assert.doesNotMatch(p, /1\. Minikube \(bounded\)/)
+})
+
+test('validate: personal + humanGate=cluster without workRoots still blocks loudly (PMR-P6X1)', async () => {
+  // the cluster ladder composes, so resolution is mandatory: empty
+  // workRoots blocks loudly instead of sending a null scriptsDir (the
+  // pre-fix behavior silently sent 'null/...' commands here)
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ humanGate: 'cluster' }),
+  )
+  assert.equal(result.kind, 'block')
+  if (result.kind !== 'block') return
+  assert.match(result.reason, /workRoots/)
 })
 
 test('validate: the cluster ladder body bytes are mode-independent when the other flags match', () => {
@@ -2351,4 +2414,141 @@ test('evalRoundSuffix: content pinned — evaluated-at marker, reset sentence, f
   // markers stay distinct from the blockers fix round
   assert.doesNotMatch(s, /reviewed-at:/)
   assert.doesNotMatch(s, /FIX ROUND \(automatic retry after validate\):/)
+})
+
+// --- commandPhaseInput: devctl scripts parent via the merged registry ------
+
+// AIDEV-NOTE: PMR-JC49 — commandPhaseInput (flow/phase-command.ts) is the ONE
+// injection point for PhasePromptInput.workRoots, whose only consumer is the
+// devctl scripts resolution (resolveDevctlScriptsDir, PMR-P6X1). These pins
+// hold it to the MERGED mode registry: resolveModeRegistry applies the legacy
+// alias (top-level workRoots fills modes.work.roots when that block omits
+// roots), so BOTH config shapes resolve the scripts parent — legacy
+// workRoots-only (the ISC-9 pin) and modes-only (modes.work.roots, no
+// top-level workRoots; the PMR-JC49 gap). The WORK mode's roots are read even
+// when the composing mode is personal (the personal cluster ladder embeds the
+// devctl scripts too, PMR-P6X1). loadConfig reads the global agent dir plus
+// the session-cwd project layer, so each case isolates PI_CODING_AGENT_DIR to
+// an empty temp dir and writes its config into a temp session cwd — the
+// cwd-resolution.test.ts harness pattern.
+const JC49_AGENT_DIR = mkdtempSync(
+  path.join(os.tmpdir(), 'pi-flow-jc49-agent-'),
+)
+const JC49_TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-jc49-'))
+
+after(() => {
+  rmSync(JC49_AGENT_DIR, { recursive: true, force: true })
+  rmSync(JC49_TMP_ROOT, { recursive: true, force: true })
+})
+
+async function withJc49AgentDir<T>(fn: () => Promise<T>): Promise<T> {
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = JC49_AGENT_DIR
+  try {
+    return await fn()
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+  }
+}
+
+function jc49SessionCwd(
+  t: { after(fn: () => Promise<unknown>): void },
+  config: object,
+): string {
+  const cwd = mkdtempSync(path.join(JC49_TMP_ROOT, 'session-'))
+  mkdirSync(path.join(cwd, '.pi', 'pi-flow'), { recursive: true })
+  writeFileSync(
+    path.join(cwd, '.pi', 'pi-flow', 'config.json'),
+    JSON.stringify(config),
+  )
+  t.after(async () => await rmSync(cwd, { recursive: true, force: true }))
+  return cwd
+}
+
+function jc49Pi(gitRoot: string): ExtensionAPI {
+  return {
+    // getRepoName probes `git remote get-url origin` first; empty stdout
+    // falls through to the toplevel. Everything else answers the toplevel.
+    exec: async (_cmd: string, args: readonly string[]) => {
+      if (args[0] === 'remote') return { stdout: '' }
+      return { stdout: `${gitRoot}\n` }
+    },
+  } as unknown as ExtensionAPI
+}
+
+async function jc49Base(
+  t: { after(fn: () => Promise<unknown>): void },
+  config: object,
+  mode: 'work' | 'personal',
+): Promise<PhasePromptInput> {
+  const cwd = jc49SessionCwd(t, config)
+  return withJc49AgentDir(() =>
+    commandPhaseInput(jc49Pi(cwd), { mode, ref: 'TP-1', cwd }),
+  )
+}
+
+// THE PMR-JC49 pin: a modes-only work config (roots declared in
+// modes.work.roots, no top-level workRoots) must still resolve the scripts
+// parent. The pre-fix raw-alias read (config.workRoots ?? []) returned []
+// here, so the cluster ladder blocked loudly instead of composing.
+test('commandPhaseInput: modes-only work config resolves the devctl scripts parent (PMR-JC49)', async (t) => {
+  const base = await jc49Base(
+    t,
+    {
+      modes: {
+        work: {
+          roots: ['/home/x/jc49-work'],
+          features: { validate: { humanGate: 'cluster' } },
+        },
+      },
+    },
+    'work',
+  )
+  // the merged registry carried modes.work.roots into the prompt input
+  assert.deepEqual(base.workRoots, ['/home/x/jc49-work'])
+  // end-to-end: the cluster ladder composes with the resolved scripts path
+  const result = await buildPhasePrompt('validate', base)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /jc49-work\/sh-devctl\/scripts\//)
+})
+
+// The ISC-9 pin rides the same merged registry: alias-only configs resolve
+// exactly as before (the alias fills modes.work.roots).
+test('commandPhaseInput: legacy alias-only config still resolves the devctl scripts parent (ISC-9 pin)', async (t) => {
+  const base = await jc49Base(
+    t,
+    {
+      workRoots: ['/home/x/jc49-alias'],
+      modes: { work: { features: { validate: { humanGate: 'cluster' } } } },
+    },
+    'work',
+  )
+  assert.deepEqual(base.workRoots, ['/home/x/jc49-alias'])
+  const result = await buildPhasePrompt('validate', base)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /jc49-alias\/sh-devctl\/scripts\//)
+})
+
+// The scripts parent is a WORK-roots fact, not a current-mode fact: reading
+// registry.modes[input.mode].roots would return [] here, yet the personal
+// cluster ladder embeds the devctl scripts too (PMR-P6X1).
+test('commandPhaseInput: a personal cluster ladder reads the WORK roots from the merged registry (PMR-JC49)', async (t) => {
+  const base = await jc49Base(
+    t,
+    {
+      modes: {
+        work: { roots: ['/home/x/jc49-workmode'] },
+        personal: { features: { validate: { humanGate: 'cluster' } } },
+      },
+    },
+    'personal',
+  )
+  assert.deepEqual(base.workRoots, ['/home/x/jc49-workmode'])
+  const result = await buildPhasePrompt('validate', base)
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.match(result.prompt, /jc49-workmode\/sh-devctl\/scripts\//)
 })

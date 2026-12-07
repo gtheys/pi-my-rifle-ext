@@ -9,12 +9,18 @@
 // anchors never hit it; unanchored patterns may match either form. Collision
 // safety: every plan line is emitted with a `+` prefix, so a plan line that
 // itself starts with `+`, `+++ `, `@@`, or `diff --git ` becomes
-// `++…`/`+@@…`/`+diff…` — none of which satisfies the parser's exact header
-// prefixes (`+++ ` requires a space after three pluses; `@@`/`diff --git `
-// must start the diff line). They all parse as ADDED lines whose extracted
-// text round-trips the original plan line byte-for-byte (`line.slice(1)` of
-// `+<line>`); CRLF content likewise rides through synthesis untouched (the
-// parser strips the trailing `\r` when splitting diff lines).
+// `++…`/`++++…`/`+@@…`/`+diff…` — none of which satisfies the parser's exact
+// header prefixes (`+++ ` requires a space after three pluses; `@@`/`diff --git `
+// must start the diff line). The one near-miss is `++ ` (two pluses + space):
+// it synthesizes to `+++ …` — byte-for-byte the `+++ b/` file-header shape —
+// which is why eval-core's `addedLinesFromDiff` (PMR-AV0X) treats `+++ ` as a
+// header only OUTSIDE hunks (unified diff never places file headers inside a
+// hunk); inside the synthesized hunk it is an added line. Every plan line
+// therefore parses as ADDED, attributed to `<fileName>:<its true 1-based
+// number>`, with text round-tripping the original byte-for-byte
+// (`line.slice(1)` of `+<line>`); CRLF content likewise rides through
+// synthesis untouched (the parser strips the trailing `\r` when splitting
+// diff lines).
 
 import type { Exec } from '../shared/diff-base.ts'
 import { type EvalScore, scoreRubric } from '../validate/eval-core.ts'

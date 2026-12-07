@@ -93,7 +93,7 @@ export function registerPlanEvalTool(
     name: 'plan_eval',
     label: 'plan eval',
     description:
-      "Score the ticket's plan.md against the plan rubric (deterministic checks only; judge-only dimensions are reported skipped) and post the structured findings note carrying the machine-greppable `plan-evaluated-at:` marker on the ticket. Decision support for the spec-approval pause — the score NEVER gates approval. The tool resolves the plan-path metadata, the rubric and the scoring itself; call it while the spec sits at plan-state=review.",
+      "Score the ticket's plan.md against the plan rubric (deterministic checks only; judge-only dimensions are reported skipped) and post the structured findings note carrying the machine-greppable `plan-eval-scored-at:` marker on the ticket (no `evaluated-at:` substring — the note must stay invisible to the validate eval fix round's `evaluated-at:` selector). Decision support for the spec-approval pause — the score NEVER gates approval. The tool resolves the plan-path metadata, the rubric and the scoring itself; call it while the spec sits at plan-state=review.",
     promptSnippet:
       'Plan-quality eval (decision support) — scores plan.md against the plan rubric while the spec sits at plan-state=review.',
     promptGuidelines: [
@@ -196,6 +196,10 @@ export function registerPlanEvalTool(
         planSha256: outcome.planSha256,
         planPath,
         rubricPath: outcome.rubricPath,
+        // AIDEV-NOTE: PMR-SVQK — the flag the auto-trigger's dedupe
+        // consumes: a same-sha record only skips when the note actually
+        // landed (false = undelivered → the next pause re-runs the core).
+        noteWritten: outcome.noteWritten,
       }
       if (deps.record !== undefined) {
         try {
@@ -232,7 +236,7 @@ export function registerPlanEvalTool(
         noteSuffix = ' (aven note write FAILED — record this manually)'
       }
       return toolResult(
-        `plan_eval: ${outcome.score.score}/${outcome.score.threshold} — decision support, never gates approval. Findings note posted on ${ref} (plan-evaluated-at:).${noteSuffix}\n\ndimensions:\n${dimensionText}\n\nFindings loop into the PLAN phase: fix plan.md and re-run plan_eval; /flow answer ${ref} approve remains the only approval path.`,
+        `plan_eval: ${outcome.score.score}/${outcome.score.threshold} — decision support, never gates approval. Findings note posted on ${ref} (plan-eval-scored-at:).${noteSuffix}\n\ndimensions:\n${dimensionText}\n\nFindings loop into the PLAN phase: fix plan.md and re-run plan_eval; /flow answer ${ref} approve remains the only approval path.`,
         {
           ok: true,
           status: 'scored',

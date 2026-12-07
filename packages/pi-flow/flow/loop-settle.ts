@@ -284,7 +284,13 @@ export class FlowSettleEngine {
           // journal/snapshot/notify/step-stop sequence below is unchanged;
           // the suffix rides the SAME note + notify). off/skipped keep the
           // pause byte-identical (ISC-3); a throwing dep degrades to the
-          // failed suffix line, never a halt.
+          // failed suffix line, never a halt. PMR-VVG8: the awaited eval is
+          // TIME-BOUNDED inside the trigger — it caps total command-clean
+          // wall time (AUTO_COMMAND_BUDGET_MS, plan-eval/trigger.ts), so a
+          // custom command-clean rubric cannot hold THIS pause open for the
+          // eval-core 600 s per-command default; capped checks fail their
+          // dimension with a budget reason and the note below still lands
+          // within the budget.
           let planEvalSuffix = ''
           if (this.deps.runPlanEval !== undefined) {
             let outcome: PlanEvalRunOutcome
@@ -297,7 +303,7 @@ export class FlowSettleEngine {
               }
             }
             if (outcome.kind === 'scored') {
-              let line = `\nplan eval: ${outcome.score}/${outcome.threshold} — findings posted on the ticket (plan-evaluated-at:); read them before approving (decision support — never gates approval).`
+              let line = `\nplan eval: ${outcome.score}/${outcome.threshold} — findings posted on the ticket (plan-eval-scored-at:); read them before approving (decision support — never gates approval).`
               if (!outcome.noteWritten) {
                 line = `\nplan eval: ${outcome.score}/${outcome.threshold} — aven note write FAILED; run plan_eval manually to see the findings.`
               }

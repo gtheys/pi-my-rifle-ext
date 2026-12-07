@@ -175,8 +175,8 @@ test('happy path: default rubric scores the plan, formats the note, posts it onc
     // timestamp is parsed back out of the note so the reconstruction is
     // byte-identical.
     const firstLine = outcome.noteText.split('\n')[0]
-    assert.ok(firstLine.startsWith('plan-evaluated-at: '))
-    const at = firstLine.slice('plan-evaluated-at: '.length)
+    assert.ok(firstLine.startsWith('plan-eval-scored-at: '))
+    const at = firstLine.slice('plan-eval-scored-at: '.length)
     const expectedNote = formatPlanEvalNote({
       at,
       score: outcome.score,

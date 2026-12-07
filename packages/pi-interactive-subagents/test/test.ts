@@ -7815,6 +7815,152 @@ describe('launchSubagent role-prefix refusal (PMR-C0WG)', () => {
   })
 })
 
+// AIDEV-NOTE (bare-spawn-worker-default): regression for the stranded
+// bare-spawn incident (assignment fb4332d0, tab rfb-21-8QXD) — a
+// `subagent({ name, task })` call WITHOUT `agent` and WITHOUT `fork`
+// resolved null defs, so the child had no auto-exit and no worker
+// conventions: it finished its turn, idled forever, and never woke the
+// parent. Bare non-fork spawns must default to the bundled `worker` agent
+// AFTER the role-prefix refusal; `fork: true` + no agent stays bare
+// (the /iterate intent).
+describe('bare spawn defaults to worker agent', () => {
+  const resolveBareSpawnAgent = subagentsModule.__test__
+    .resolveBareSpawnAgent as
+    | ((params: { agent?: string; fork?: boolean }) => string | undefined)
+    | undefined
+
+  it('exposes resolveBareSpawnAgent on the test API', () => {
+    assert.equal(typeof resolveBareSpawnAgent, 'function')
+  })
+
+  it('bare non-fork spawn resolves the bundled worker agent', () => {
+    assert.equal(resolveBareSpawnAgent?.({}), 'worker')
+  })
+
+  it('bare fork spawn stays bare — the /iterate intent (no defs)', () => {
+    assert.equal(resolveBareSpawnAgent?.({ fork: true }), undefined)
+  })
+
+  it('explicit agent name is never overridden by the default', () => {
+    assert.equal(resolveBareSpawnAgent?.({ agent: 'scout' }), 'scout')
+    assert.equal(
+      resolveBareSpawnAgent?.({ agent: 'scout', fork: true }),
+      'scout',
+    )
+  })
+
+  it('launchSubagent: bare non-fork spawn records agent worker and worker auto-exit composition', async () => {
+    await withIsolatedAgentEnv(async () => {
+      const sessionDir = createTestDir()
+      const previousWorkspace = process.env.HERDR_WORKSPACE_ID
+      const previousPane = process.env.HERDR_PANE_ID
+      delete process.env.HERDR_WORKSPACE_ID
+      delete process.env.HERDR_PANE_ID
+      const ctx = {
+        cwd: process.cwd(),
+        ui: { notify() {} },
+        sessionManager: {
+          getSessionFile: () => join(sessionDir, 'session.jsonl'),
+          getSessionId: () => 'bare-spawn-parent-session',
+          getSessionDir: () => sessionDir,
+        },
+      }
+      try {
+        // Outside herdr the spawn fails at the tab gate, but every
+        // pre-tab side effect — the durable 'starting' assignment and
+        // the artifact-backed task file — has already run, so the
+        // worker default is observable there.
+        await assert.rejects(
+          (subagentsModule as any).launchSubagent(
+            { name: 'bare helper', task: 'do the thing' },
+            ctx,
+          ),
+          /Not running inside herdr/,
+        )
+
+        // Durable assignment carries the resolved agent, not undefined.
+        // Narrow the AssignmentView union first — the 'unknown' state has
+        // no record (root typecheck flags bare .record access).
+        const records = listAssignments()
+        assert.equal(records.length, 1)
+        const owned = records[0]
+        if (owned.state === 'unknown') {
+          assert.fail('expected a record-bearing assignment view')
+        }
+        assert.equal(owned.record.agent, 'worker')
+
+        // Worker defs applied: the composed child task carries the
+        // auto-exit hint (PI_SUBAGENT_AUTO_EXIT is gated on the same
+        // agentDefs.autoExit in launchSubagent) instead of the
+        // interactive default hint.
+        const contextDir = join(
+          sessionDir,
+          'artifacts',
+          'bare-spawn-parent-session',
+          'context',
+        )
+        const taskFiles = readdirSync(contextDir).filter((file) => {
+          if (file.includes('sysprompt')) return false
+          return file.startsWith('bare-helper-')
+        })
+        assert.equal(taskFiles.length, 1)
+        const taskBody = readFileSync(join(contextDir, taskFiles[0]), 'utf8')
+        assert.match(taskBody, /Complete your task autonomously\./)
+        assert.doesNotMatch(
+          taskBody,
+          /The user can interact with you at any time/,
+        )
+      } finally {
+        restoreEnvVar('HERDR_WORKSPACE_ID', previousWorkspace)
+        restoreEnvVar('HERDR_PANE_ID', previousPane)
+        rmSync(sessionDir, { recursive: true, force: true })
+        subagentsModule.__test__.updateWidgetForTest(undefined)
+      }
+    })
+  })
+
+  it('role-prefix refusal still fires on bare non-fork spawns (default runs after it)', async () => {
+    // Pins the ordering: if the worker default were applied BEFORE the
+    // driftRole check, params.agent would no longer be undefined and the
+    // refusal would silently never fire for 'scout: …' names.
+    await withIsolatedAgentEnv(async () => {
+      const ctx = {
+        cwd: process.cwd(),
+        ui: { notify() {} },
+        sessionManager: {
+          getSessionFile: () => '/tmp/bare-spawn-refusal/session.jsonl',
+          getSessionId: () => 'bare-spawn-refusal-parent-session',
+          getSessionDir: () => '/tmp/bare-spawn-refusal',
+        },
+      }
+      try {
+        await assert.rejects(
+          (subagentsModule as any).launchSubagent(
+            {
+              name: 'scout: map the repo',
+              task: 'map the repo',
+              worktree: true,
+              cwd: '/tmp/bare-spawn-refusal-elsewhere',
+            },
+            ctx,
+          ),
+          (err: unknown) => {
+            let message = String(err)
+            if (err instanceof Error) {
+              message = err.message
+            }
+            assert.match(message, /Refusing to spawn/)
+            assert.match(message, /agent: "scout"/)
+            return true
+          },
+        )
+        assert.deepEqual(listAssignments(), [])
+      } finally {
+        subagentsModule.__test__.updateWidgetForTest(undefined)
+      }
+    })
+  })
+})
 describe('delivered.ts exactly-once dedup (PMR-KY0E)', () => {
   let root: string
 

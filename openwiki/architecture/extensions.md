@@ -314,8 +314,11 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   (`resolvePlanRubricPath`: `<artifactRoot>/<repo>/rubrics/plan-eval-rubric.json`,
   else repo-local `plan-eval-rubric.json`, else the shipped
   `plan-eval/default-plan-rubric.json`; deterministic checks only), posts the
-  structured `plan-evaluated-at:` findings note (deliberately invisible to the
-  validate settle's `/^evaluated-at:/m` round grep) and journals a
+  structured `plan-eval-scored-at:` findings note (deliberately invisible to
+  the validate eval fix round — PMR-9N45: the evalRoundSuffix prose in
+  `flow/phase-prompts.ts` selects the MOST RECENT note containing the
+  substring "evaluated-at:", which the old `plan-evaluated-at:` marker
+  matched) and journals a
   `plan-eval-record` event; feature-gated `features.plan.planEval`, default
   off, journaled — the explicit tool works standalone while the spec sits at
   plan-state=review, and with the feature on the plan settle's spec-approval
@@ -572,7 +575,8 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   out from under a still-running scout.
 - **ocr delegate preset:** "Review with ocr delegate rules" — the reviewer subagent
   itself runs `ocr delegate preview` + `ocr delegate rule` (LLM-free) and applies
-  the resolved rules to the diff; no ocr LLM configuration needed.
+  the resolved rules to the diff; no ocr LLM configuration needed. Offered only
+  while the `ocrScout` feature flag is true (PMR-D5R5; off hides the preset).
 - Injects semantic-tool guidance (`buildSemReviewGuidance` from `sem-guidance.mjs`)
   so the review prompt tells the agent to prefer `sem_diff`/`sem_impact` when
   `pi-sem` is available.
@@ -688,13 +692,19 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
 - **Files:** `packages/rifle-batteries/desktop-notify/index.ts`, `notify.ts`
   (the node-only `./notify` subpath), `config.ts` + `config.schema.json`.
 - **Registers:** `session_start`, `agent_start`, `agent_end` handlers; `/notify` command.
-- **What:** Fires a `notify-send` desktop notification when the agent finishes work,
-  but only if the user has been idle for `idleThresholdMs` (default 30s) — avoids
-  spamming during rapid back-and-forth. Mirrored into herdr inside a herdr session,
-  plus optional ntfy push and a `notifyOnPrompt` page on blocking prompts. State
-  (`enabled`, `idleThresholdMs`) persists across sessions via a custom entry type
-  (`desktop-notify-state`), replayed by scanning entries backward on `session_start`.
-- **Commands:** `/notify`, `/notify on|off`, `/notify idle [seconds]`.
+- **What:** Fires a `notify-send` desktop notification when the agent finishes work
+  after an idle period (`idleThresholdMs`, default 30s), but **quiet by default**
+  since PMR-DNF3: only important events page — blocking prompts, sudo approval
+  waits, pi-flow stops — while the finished-run ping needs verbose mode
+  (`/notify verbose` or `verbosity: "all"`). Mirrored into herdr inside a herdr
+  session, plus optional ntfy push and a `notifyOnPrompt` page on blocking
+  prompts. Every page through this funnel carries the identity line
+  (`repo … · branch … · session … · pane …`, `identity.ts`, absent-safe) appended
+  to the body. State (`enabled`, `idleThresholdMs`, `verbosity`) persists across
+  sessions via a custom entry type (`desktop-notify-state`), replayed by scanning
+  entries backward on `session_start`.
+- **Commands:** `/notify`, `/notify on|off`, `/notify quiet|verbose`,
+  `/notify idle [seconds]`, `/notify test`.
 - **Config:** `~/.pi/agent/pi-rifle-batteries/desktop-notify/config.json` (legacy
   `pi-desktop-notify/` migrated, never destroyed) — the same config the `./notify`
   subpath consumers (pi-flow) page through.

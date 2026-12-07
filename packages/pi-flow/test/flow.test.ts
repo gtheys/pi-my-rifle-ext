@@ -182,17 +182,23 @@ test('resolveAutonomy: neither flag nor config is a normal gated run', () => {
   assert.deepEqual(resolveAutonomy(false, 'work', false), { kind: 'off' })
 })
 
-test('resolveAutonomy: personal mode refuses naming --yolo (flag and config)', () => {
+test('resolveAutonomy: personal mode refuses the flag naming --yolo (PMR-CPZK 1.1)', () => {
+  // The flag stays work-only: a personal run asking for --autonomous is
+  // refused naming --yolo, personal mode's per-run alternative.
   const refusedFlag = resolveAutonomy(true, 'personal', false)
   if (refusedFlag.kind !== 'refused') {
     assert.fail(`expected refused, got ${refusedFlag.kind}`)
   }
   assert.match(refusedFlag.reason, /--yolo/)
-  const refusedConfig = resolveAutonomy(false, 'personal', true)
-  if (refusedConfig.kind !== 'refused') {
-    assert.fail(`expected refused, got ${refusedConfig.kind}`)
-  }
-  assert.match(refusedConfig.reason, /--yolo/)
+  // DELIBERATE PIN CHANGE (PMR-ZNDM): the PMR-CPZK pin also asserted
+  // `resolveAutonomy(false, 'personal', true)` refuses — the shape where the
+  // modes.work.autonomous config alone armed a personal-mode refusal at the
+  // /flow entry gate. The entry gate now mode-scopes that read (personal
+  // mode never arms the call from the work config), so that call shape no
+  // longer occurs; the resolved semantics are pinned by the flow handler
+  // tests below (a plain personal run proceeds; work + config still enables).
+  // The function itself keeps refusing every personal input defensively —
+  // unchanged code, just no longer reachable with configEnabled=true.
 })
 
 // --- nextPhase (pure resolver, mapping table; PIV lifecycle, PMR-Z2K7) ---
@@ -761,6 +767,15 @@ if [ "$1" = "show" ]; then
 fi
 if [ "$1" = "list" ]; then
   for a in "$@"; do
+    if [ "$a" = "--metadata" ]; then
+      # PMR-ZNDM: work-mode runs resolve the epic's jira-ref metadata via
+      # aven list --metadata jira-ref=<ref> --all-projects --json — serve an
+      # empty array (no pull-in) so the run path continues past it.
+      echo '[]'
+      exit 0
+    fi
+  done
+  for a in "$@"; do
     if [ "$a" = "--ready" ]; then
       printf '%s' 'YLO_TICKETS_JSON'
       exit 0
@@ -1114,6 +1129,142 @@ test('flow handler: plain /flow keeps the ready-ticket picker and run path (unch
     assert.match(calls, /show YLO-2/)
     assert.doesNotMatch(calls, /edit YLO-2/)
     assert.doesNotMatch(calls, /note YLO-2/)
+  })
+})
+
+// --- /flow entry gate: modes.work.autonomous is work-mode-scoped (PMR-ZNDM) ---
+
+const HANDLER_CONFIG = path.join(HANDLER_WS, '.pi', 'pi-flow', 'config.json')
+const HANDLER_BASELINE_CONFIG = JSON.stringify({
+  workRoots: [],
+  runServer: { enabled: false },
+})
+
+/** Write a per-test project config; callers restore the baseline via t.after. */
+function writeHandlerConfig(config: Record<string, unknown>): void {
+  writeFileSync(HANDLER_CONFIG, JSON.stringify(config))
+}
+
+test('flow handler: modes.work.autonomous true never gates a personal run (PMR-ZNDM)', async (t) => {
+  await withHandlerEnv(async () => {
+    writeHandlerConfig({
+      modes: { work: { autonomous: true } },
+      runServer: { enabled: false },
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+    })
+    writeFileSync(HANDLER_MODE, 'error')
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler('aven:YLO-2', flowCtx(notifications))
+    writeFileSync(HANDLER_MODE, 'ok')
+    assert.equal(sent.length, 0)
+    // The work-scoped key must not arm the autonomy gate here: a plain
+    // gated personal run PROCEEDS to the fail-closed labels read instead of
+    // the --autonomous refusal (the PMR-CPZK global read refused this run).
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0].level, 'warning')
+    assert.match(notifications[0].message, /cannot read aven labels/)
+    assert.doesNotMatch(notifications[0].message, /work-mode only/)
+    assert.match(readFileSync(HANDLER_LOG, 'utf8'), /show YLO-2/)
+  })
+})
+
+test('flow handler: modes.work.autonomous true still carries a work run past the entry gate (PMR-ZNDM)', async (t) => {
+  await withHandlerEnv(async () => {
+    writeHandlerConfig({
+      // workRoots mirrors modes.work.roots (equal arrays) — the 3-layer load
+      // seeds workRoots: [], and the legacy alias conflicts with a different
+      // modes.work.roots value.
+      workRoots: [HANDLER_WS],
+      modes: { work: { roots: [HANDLER_WS], autonomous: true } },
+      runServer: { enabled: false },
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_MODE, 'ok')
+    })
+    writeFileSync(HANDLER_MODE, 'error')
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler('aven:YLO-2', flowCtx(notifications))
+    writeFileSync(HANDLER_MODE, 'ok')
+    assert.equal(sent.length, 0)
+    // Work mode honors the always-on scalar: the autonomy gate resolves
+    // `enabled` (no refusal) and the run proceeds to the labels read — the
+    // key stays load-bearing in the mode it names.
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0].level, 'warning')
+    assert.match(notifications[0].message, /cannot read aven labels/)
+    assert.doesNotMatch(notifications[0].message, /work-mode only/)
+    assert.match(readFileSync(HANDLER_LOG, 'utf8'), /show YLO-2/)
+  })
+})
+
+test('flow handler: modes.work.autonomous true still drives a work run into the autonomy gates (PMR-ZNDM)', async (t) => {
+  await withHandlerEnv(async () => {
+    writeHandlerConfig({
+      // workRoots mirrors modes.work.roots — see the sibling test above.
+      workRoots: [HANDLER_WS],
+      modes: {
+        work: {
+          roots: [HANDLER_WS],
+          autonomous: true,
+          features: { validate: { humanGate: 'human' } },
+        },
+      },
+      runServer: { enabled: false },
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_LABELS, '')
+      writeFileSync(HANDLER_MODE, 'ok')
+    })
+    // Labels succeed so the run reaches the autonomy machinery: the config
+    // bit is what arms `autonomous`, and an autonomous run answers no human
+    // test gate — the humanGate conflict must refuse pre-journal.
+    writeFileSync(HANDLER_LABELS, JSON.stringify({ ref: 'ZNDM-1', labels: [] }))
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler('aven:ZNDM-1', flowCtx(notifications))
+    assert.equal(sent.length, 0)
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0].level, 'warning')
+    assert.match(
+      notifications[0].message,
+      /conflicts with modes\.work\.features\.validate\.humanGate/,
+    )
+    // The conflict refuses BEFORE the run-start journal: nothing journaled.
+    assert.equal(
+      existsSync(journalPath(HANDLER_AGENT_DIR, 'ZNDM-1')),
+      false,
+      'nothing journaled on the humanGate conflict refusal',
+    )
+  })
+})
+
+test('flow handler: --autonomous still refuses a personal run before any aven call (PMR-ZNDM keeps the CPZK invariant)', async (t) => {
+  await withHandlerEnv(async () => {
+    // The config is present too — in personal mode it is inert (PMR-ZNDM),
+    // so this refusal comes purely from the FLAG, which stays work-only.
+    writeHandlerConfig({
+      modes: { work: { autonomous: true } },
+      runServer: { enabled: false },
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+    })
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler('aven:YLO-2 --autonomous', flowCtx(notifications))
+    assert.equal(sent.length, 0)
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0].level, 'warning')
+    assert.match(notifications[0].message, /--autonomous is work-mode only/)
+    assert.match(notifications[0].message, /--yolo/)
+    // Refused at the entry gate: the run path (labels read) never started.
+    assert.doesNotMatch(readFileSync(HANDLER_LOG, 'utf8'), /show YLO-2/)
   })
 })
 

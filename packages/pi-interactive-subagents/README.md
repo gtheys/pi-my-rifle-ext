@@ -187,7 +187,7 @@ Subagent-side (auto-injected, never deniable):
 | --- | --- | --- | --- |
 | `name` | string | required | Display name (widget + tab label) |
 | `task` | string | required | Task prompt for the sub-agent |
-| `agent` | string | — | Load defaults from an agent definition |
+| `agent` | string | — | Load defaults from an agent definition. Omitting it on a **non-fork** spawn defaults to the bundled **worker** agent (auto-exit + worker conventions); `fork: true` without `agent` stays bare (interactive, `/iterate` intent) |
 | `fork` | boolean | `false` | Force full-context fork for this spawn |
 | `worktree` | boolean \| `{base?}` | `false` | Spawn in a fresh git worktree (`~/.herdr/worktrees/<repo>/<branch>`); removal is manual |
 | `interactive` | boolean | derived | Don't wake the parent on stall/recovery (default: inverse of `auto-exit`) |

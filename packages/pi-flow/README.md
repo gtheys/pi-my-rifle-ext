@@ -171,11 +171,11 @@ checkout) instead of machine-wide.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `workRoots` | `string[]` (optional legacy alias) | seeded `[]` | Absolute path prefixes; a git toplevel under any prefix is `work` mode. Legacy alias: fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence. The first entry is also the parent of the sh-devctl repo (the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts`) |
+| `workRoots` | `string[]` (optional legacy alias) | absent unless a config layer declares it | Absolute path prefixes; a git toplevel under any prefix is `work` mode. Legacy alias: fills `modes.work.roots` when that block omits `roots` — both set with different values is a config error naming both paths, never a silent precedence. The first entry is also the parent of the sh-devctl repo (the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts`) |
 | `modes` | `object` (`work` / `personal` blocks) | built-in defaults (`BUILTIN_MODES` in `mode-registry.ts`) | Named mode registry (PMR-M4D5). Per mode: `roots`, `artifactRoot`, `features` (per-phase blocks `plan` / `implement` / `validate` / `feedback`, PMR-E3HC) — every field optional per key, merged per-key over the built-in defaults. Strict blocks: an unknown mode key, unknown phase key, unknown feature key, or bad `specPath`/`humanGate`/`deviationGate`/`basePin`/`defaultMode` value is a config error naming the key path |
-| `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins |
+| `modes.<mode>.roots` | `string[]` | `[]` | Git toplevels under any prefix resolve to this mode; first match in mode declaration order wins. For `work`, the first root is also the sh-devctl scripts parent — the `/validate` gate resolves its scripts as `<workRoot>/sh-devctl/scripts` from the merged roots (PMR-JC49), so a modes-only config needs no `workRoots` alias |
 | `modes.<mode>.artifactRoot` | `string` | unset (repo-local fallback) | External root for this mode's flow documents (plans/specs/notes/brainstorm): `<artifactRoot>/<repo>/…`; absent = repo-local `<git-toplevel>/…` fallback. Read live by the resolver tools (they serve standalone use outside flows); `/flow` gates and prompts read the journaled feature snapshot instead, so a mid-flow edit can move only where the next file lands |
-| `modes.work.autonomous` | `boolean` (work mode only) | unset (= `false`) | Always-on work autonomy (PMR-CPZK): `true` makes every work run autonomous — no `--autonomous` flag needed (the flag is the per-run alternative; either alone enables, `resolveAutonomy` in `flow/args.ts`). `modes.personal.autonomous: true` is a config error (`readConfigFile`) — personal mode stays gated; ungated personal runs use `--yolo`. The resolved bit is journaled at run start and epoch-read by the gates (fail-closed), and a work config whose validate `humanGate` is `"human"` conflicts with autonomy — the run refuses at start |
+| `modes.work.autonomous` | `boolean` (work mode only) | unset (= `false`) | Always-on work autonomy (PMR-CPZK): `true` makes every work run autonomous — no `--autonomous` flag needed (the flag is the per-run alternative; either alone enables, `resolveAutonomy` in `flow/args.ts`). Mode-scoped read (PMR-ZNDM): the `/flow` entry gate reads the key only when the resolved mode is `work` — personal runs are never gated by it (plain gated personal `/flow` proceeds normally). `modes.personal.autonomous: true` is a config error (`readConfigFile`) — personal mode stays gated; ungated personal runs use `--yolo`. The resolved bit is journaled at run start and epoch-read by the gates (fail-closed), and a work config whose validate `humanGate` is `"human"` conflicts with autonomy — the run refuses at start |
 | `modes.<mode>.features.plan.jiraRefs` | `boolean` | work `true`, personal `false` | `/flow` accepts Jira IDs (with the local-epic pull-in) and brainstorm classifies Jira-shaped topics as tickets |
 | `modes.<mode>.features.plan.avenDirectRead` | `boolean` | work `false`, personal `true` | Plan prompt fetches ticket context inline (`aven show` / `aven context --full`) vs skill-driven fetch |
 | `modes.<mode>.features.plan.epicCreation` | `boolean` | `true` (both modes) | Plan prompt creates an aven epic + phase/subtask tree via the skill vs the agent writing the plan artifact itself (still receipt-gated) |
@@ -184,7 +184,7 @@ checkout) instead of machine-wide.
 | `modes.<mode>.features.plan.planEval` | `boolean` | `false` (both modes) | Plan-quality eval (PMR-8W15): decision-support findings posted while the spec sits at plan-state=review — the settle pause hook runs the eval before the pause note and the `plan_eval` tool scores on demand; never gates approval |
 | `modes.<mode>.features.implement.branchRule` | `boolean` | work `true`, personal `false` | Branch derivation prose in the implement prompt: work uses the `jira_create_branch` tool, personal uses a conventional `<type>/<REF>-<slug>` branch with the ref after the scope in the commit subject |
 | `modes.<mode>.features.validate.evidenceComment` | `boolean` | work `true`, personal `false` | Jira evidence-comment step in the work human-gate ladder vs personal prohibition prose |
-| `modes.<mode>.features.validate.ocrScout` | `boolean` | work `true`, personal `false` | OCR scout + second-opinion delegate in flow reviews (`/review`); off = the scout leg is skipped |
+| `modes.<mode>.features.validate.ocrScout` | `boolean` | work `true`, personal `false` | OCR scout + second-opinion delegate in flow reviews (`/review`); off = the scout leg is skipped and the "Review with ocr delegate rules" preset is hidden (its dispatch is refused) |
 | `modes.<mode>.features.validate.landingRoute` | `boolean` | work `true`, personal `false` | Landing-step prose in the validate prompt (prompt composition only) |
 | `modes.<mode>.features.validate.humanGate` | `"cluster" \| "human"` | work `"cluster"`, personal `"human"` | Which test ladder the validate phase runs: `"cluster"` = devctl-driven local-cluster ladder, `"human"` = human-as-test-env ladder |
 | `modes.<mode>.features.validate.deviationGate` | `"jira-spec" \| "feature-plan"` | work `"jira-spec"`, personal `"feature-plan"` | Spec source the validate prompt directs the agent to: `"jira-spec"` = Jira text + `resolve_spec_path`, `"feature-plan"` = plan-path/description |
@@ -195,6 +195,7 @@ checkout) instead of machine-wide.
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no mode's `roots` match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 | `yolo` | `boolean` | `false` | Run `/flow` phases without confirmation gates. Only applies when the `--yolo` flag is absent on the invocation — an explicit flag wins over config |
+| `viewerPlacement` | `"right" \| "below" \| "left" \| "above" \| "tab"` | unset (`/flow-view` prompts) | Default Herdr pane placement for `/flow-view` when no placement argument is given (PMR-JP37); unset = the command asks instead |
 | `landTestCommand` | `string[]` | detected, else `["bun","run","test"]` | Argv of the test command `flow_land` runs itself before authorizing a landing — the gate never trusts a claimed-green suite. When unset, the command is detected from repo signals in a fixed order: `bun.lock`/`bunfig.toml` → `bun run test`, `Cargo.toml` → `cargo test`, `package-lock.json` → `npm test`, `pnpm-lock.yaml` → `pnpm test`. The summary of every run names the command and its source (config / detection / default) |
 | `telemetry.enabled` | `boolean` | `false` | Master switch for OTLP telemetry. `false` or a missing `telemetry` block = the session probe subscribes to nothing, allocates nothing, makes no network calls |
 | `telemetry.otlpEndpoint` | `string` | unset (required when `telemetry.enabled` is `true`) | OTLP/HTTP base URL (e.g. `https://host:4478`); spans POST to `<endpoint>/v1/traces`. May be omitted when OTLP export is off — a Loki-only setup (`telemetry.enabled: false` + `telemetry.loki.enabled: true`) needs no OTLP base |
@@ -227,6 +228,7 @@ checkout) instead of machine-wide.
           "avenDirectRead": false,
           "epicCreation": true,
           "oneshotRouting": false,
+          "planEval": false,
           "specPath": "jira-spec"
         },
         "implement": {
@@ -236,6 +238,7 @@ checkout) instead of machine-wide.
           "evidenceComment": true,
           "ocrScout": true,
           "landingRoute": true,
+          "flowEval": false,
           "humanGate": "cluster",
           "deviationGate": "jira-spec",
           "basePin": "recorded-sha"
@@ -254,6 +257,7 @@ checkout) instead of machine-wide.
           "avenDirectRead": true,
           "epicCreation": true,
           "oneshotRouting": true,
+          "planEval": false,
           "specPath": "feature-plan"
         },
         "implement": {
@@ -263,6 +267,7 @@ checkout) instead of machine-wide.
           "evidenceComment": false,
           "ocrScout": false,
           "landingRoute": false,
+          "flowEval": false,
           "humanGate": "human",
           "deviationGate": "feature-plan",
           "basePin": "recorded-sha-integrity"
@@ -277,12 +282,14 @@ checkout) instead of machine-wide.
   "defaultMode": "personal",
   "avenWorkspace": "personal",
   "yolo": false,
+  "viewerPlacement": "right",
   "landTestCommand": ["bun", "run", "test"],
   "telemetry": {
     "enabled": false,
     "otlpEndpoint": "https://tempo.example.com:4478",
     "headers": {},
     "captureContent": "off",
+    "jiraBaseUrl": "https://example.atlassian.net/browse/",
     "maxContentChars": 2000,
     "loki": {
       "enabled": false,
@@ -313,7 +320,8 @@ The `modes` block above spells out the built-in defaults explicitly — omit
 the whole block (and `defaultMode`) and behavior is identical. Absent
 `modes.<mode>.artifactRoot` = repo-local fallback and `modes.work.autonomous`
 is unset by default (gated runs), so neither has a value to show here;
-`workRoots` seeds `[]` when absent and fills
+`workRoots` appears in the merged config only when some layer declares it
+(the load merge fabricates no default — PMR-JC49) and fills
 `modes.work.roots` only when that block omits `roots`.
 
 ### Durable run server
@@ -572,12 +580,15 @@ subagent still working, a deviation gate re-run — is a Grafana/Loki concern,
 never a notification, and `running` / `done` are silent. A subagent that is in
 flight **but parked on an `ask_owner` question** is the exception that used to
 be mislabelled: it pages as `waiting_human` / `subagent_ask_pending`, because
-nothing moves until you answer it. The message is the journal event, nothing
-else:
+nothing moves until you answer it. The message is the journal event, plus the
+identity line the desktop-notify module appends so you know WHERE the page came
+from (PMR-DNF3 — composed from the session cwd/label/pane, absent members
+omitted):
 
 ```
 pi-flow PMR-ZV9Y: waiting_human
 /flow answer PMR-ZV9Y approve — reason: spec_approval_pending
+repo pi-my-rifle-ext · branch feat/PMR-DNF3 · session triage · pane 3
 ```
 
 ```
@@ -607,6 +618,13 @@ Semantics (test-gated, see `telemetry/dispatch.ts` and `test/notify-hook.test.ts
 - **Opt-out.** `notify.desktop.enabled` defaults to `true`: a fresh install
   pages. Set it to `false` (global or per-project config) for silence, no Pi
   restart needed beyond the next config read (`session_start` / `/flow` start).
+- **Identity line (PMR-DNF3).** The sink composes `repo · branch · session ·
+  pane` through the rifle-batteries `./notify` subpath (`gatherIdentity` +
+  `buildIdentityLine`) and appends it to the body; the summary/action/reason
+  format above stays byte-identical. The members are feature-checked, so an
+  older rifle-batteries without the identity exports degrades to no line, and
+  the session segment follows the session label captured at `session_start`
+  (an unlabeled session just omits it).
 - **One page per event, not per state.** The loop already suppresses
   same-state repeats inside a process, so a duplicate only happens when a gate
   genuinely re-asks (you declined a review, the run re-parked) — that earns a

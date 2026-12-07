@@ -1,7 +1,8 @@
 // AIDEV-NOTE: PMR-8YDK — pins the migration contract table from the plan
 // (shared/migrate.ts) over real mkdtemp trees: 4 rows × file + dir variants,
 // the copy-failure → old-path fallback, and idempotence (second call touches
-// nothing — asserted on content AND mtime). Copy failure is provoked by a
+// nothing — asserted on content AND mtime). PMR-XX2P adds the no-copy
+// `freshDir` contract for rebuildable caches (the tool-pills fff LMDB dir). Copy failure is provoked by a
 // regular file blocking the directory where the new parent must be created
 // (mkdirSync recursive then throws EEXIST) — deterministic regardless of the
 // effective uid, unlike chmod-based unwritable dirs which root ignores.
@@ -18,7 +19,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { migratedDir, migratedPath } from './migrate.ts'
+import { freshDir, migratedDir, migratedPath } from './migrate.ts'
 
 function makeTempRoot(): string {
   return mkdtempSync(path.join(tmpdir(), 'rifle-migrate-'))
@@ -281,3 +282,69 @@ const NEW_TREE: Record<string, string> = {
   'settings.json': '{"z":9}',
   'nested/inner.json': '{"y":8}',
 }
+
+// AIDEV-NOTE: PMR-XX2P — pins the no-copy contract for rebuildable caches:
+// freshDir NEVER touches the old dir (a still-running OLD session may hold
+// its LMDB files open — copying would risk a torn DB) and never creates or
+// copies anything; the caller starts with fresh state at the new dir.
+describe('freshDir', () => {
+  it('old present + new absent → new dir returned, nothing created, old untouched', () => {
+    const root = makeTempRoot()
+    try {
+      const oldDir = path.join(root, 'old', 'fff')
+      const newDir = path.join(root, 'new', 'fff')
+      writeTree(oldDir, OLD_TREE)
+      const result = freshDir(oldDir, newDir)
+      expect(result).toBe(newDir)
+      expect(existsSync(newDir)).toBe(false)
+      expect(readTree(oldDir)).toEqual(OLD_TREE)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('old absent + new absent → new dir returned, nothing created', () => {
+    const root = makeTempRoot()
+    try {
+      const oldDir = path.join(root, 'old', 'fff')
+      const newDir = path.join(root, 'new', 'fff')
+      const result = freshDir(oldDir, newDir)
+      expect(result).toBe(newDir)
+      expect(existsSync(newDir)).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('old present + new present → new dir returned, both untouched (never overwrites)', () => {
+    const root = makeTempRoot()
+    try {
+      const oldDir = path.join(root, 'old', 'fff')
+      const newDir = path.join(root, 'new', 'fff')
+      writeTree(oldDir, OLD_TREE)
+      writeTree(newDir, NEW_TREE)
+      const result = freshDir(oldDir, newDir)
+      expect(result).toBe(newDir)
+      expect(readTree(newDir)).toEqual(NEW_TREE)
+      expect(readTree(oldDir)).toEqual(OLD_TREE)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('idempotent: repeated calls return new, old stays untouched', () => {
+    const root = makeTempRoot()
+    try {
+      const oldDir = path.join(root, 'old', 'fff')
+      const newDir = path.join(root, 'new', 'fff')
+      writeTree(oldDir, OLD_TREE)
+      const first = freshDir(oldDir, newDir)
+      const second = freshDir(oldDir, newDir)
+      expect(first).toBe(newDir)
+      expect(second).toBe(newDir)
+      expect(readTree(oldDir)).toEqual(OLD_TREE)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

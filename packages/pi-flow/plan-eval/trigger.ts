@@ -11,8 +11,11 @@
 // the only path the human has; a throwing/corrupt journal degrades to "no
 // eval", never to "no pause"). THE DEDUPE (Risk 6 — note spam on repeated
 // pauses): the plan bytes are pre-read and hashed BEFORE the core runs, and
-// a latest-in-epoch plan-eval-record with the same sha skips the re-score —
-// the note is already on the ticket. The record fold (run-state.ts
+// a latest-in-epoch plan-eval-record with the same sha AND a delivered
+// note (noteWritten !== false, PMR-SVQK) skips the re-score — the note is
+// already on the ticket; a same-sha record whose note write MISSED
+// (noteWritten:false) re-runs so the findings reach the ticket. The record
+// fold (run-state.ts
 // latestPlanEvalSinceRunStart) resets on each run-start, so every new run
 // epoch re-evaluates fresh. The hash pre-read failing (unreadable plan)
 // does NOT fail here — dedupe is simply impossible, and the core produces
@@ -21,6 +24,13 @@
 // the mode-aware writer, so no direct recordRunEvent fallback is needed —
 // unlike the tool, which keeps one for bare-deps callers). Decision support
 // only: no gate, no routing — the pause lands regardless of the outcome.
+// PMR-VVG8: the auto half is also TIME-BOUNDED — the exec seam handed to
+// the core is wrapped in budgetCappedExec (total command-clean wall time
+// ≤ AUTO_COMMAND_BUDGET_MS unless overridden), so a custom command-clean
+// rubric cannot hold the spec-approval pause open for the eval-core 600 s
+// per-command default; capped checks fail their own dimension with a
+// budget reason and the pause note lands promptly. The manual plan_eval
+// tool keeps the plain seams (a human invoked it and is watching).
 import { readFile as fsReadFile } from 'node:fs/promises'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
@@ -32,6 +42,7 @@ import type {
 } from '../run-state.ts'
 import { readLatestPlanEvalRecord, readRunPhaseFeatures } from '../run-state.ts'
 import type { Exec } from '../shared/diff-base.ts'
+import { productionEvalExec } from '../tools/flow-eval.ts'
 import { sha256Hex } from '../validate/gate-target.ts'
 import type { PlanEvalOutcome } from './run.ts'
 import { runPlanEvalCore } from './run.ts'
@@ -40,7 +51,8 @@ import { runPlanEvalCore } from './run.ts'
  * The auto-trigger outcome for one spec-approval pause. `off` = the eval is
  * not enabled for this run (or there is no journal) — the pause note stays
  * byte-identical. `skipped` = dedupe hit (same plan bytes already scored
- * this epoch — the note is already on the ticket). `failed` = tried and
+ * this epoch AND the prior findings note landed — noteWritten !== false,
+ * PMR-SVQK: an undelivered note never dedupes). `failed` = tried and
  * failed; the reason is surfaced as a pause-note line but never blocks.
  * `scored` = the core ran, the note was posted (noteWritten false = the
  * aven write missed — the caller phrases its own miss) and the record was
@@ -68,6 +80,61 @@ interface ResolvedSeams {
   readFile?: (p: string) => Promise<string>
   writeNote?: (ref: string, text: string) => Promise<boolean>
   record?: (event: FlowRunEvent) => Promise<void>
+  commandBudgetMs: number
+}
+
+/**
+ * AIDEV-NOTE: PMR-VVG8 — the total command-clean wall time the AUTO
+ * trigger's eval may spend before the remaining commands are refused.
+ * The shipped default plan rubric has no command-clean checks (pinned in
+ * test/plan-eval-run.test.ts), so this only bounds the opt-in case: a
+ * custom command-clean override rubric at the spec-approval pause. The
+ * manual plan_eval tool is deliberately NOT capped.
+ */
+export const AUTO_COMMAND_BUDGET_MS = 300_000
+
+/**
+ * AIDEV-NOTE: PMR-VVG8 — the auto-half command-time bound. Wraps the exec
+ * seam the auto trigger hands to runPlanEvalCore so the TOTAL wall time of
+ * the eval's command-clean checks stays within `budgetMs`. Three legs, all
+ * measured against the cumulative time actually spent inside awaited exec
+ * calls:
+ * 1. budget spent → the next command is REFUSED without running (a thrown
+ *    Error; runCommandClean words it `command failed to run: …` and the
+ *    check fails its own dimension — the eval still scores and the pause
+ *    note lands promptly);
+ * 2. an explicit per-call timeoutMs larger than the remaining budget is
+ *    shrunk to it, so the in-flight command cannot extend the total past
+ *    the cap (productionEvalExec translates the seam's timeoutMs into Pi's
+ *    `timeout` key, whose kill runCommandClean words as a timeout);
+ * 3. a call without an explicit timeoutMs gets the remaining budget, so
+ *    "unbounded" can never slip through the seam.
+ */
+export function budgetCappedExec(exec: Exec, budgetMs: number): Exec {
+  let spentMs = 0
+  return async (cmd, args, options) => {
+    if (spentMs >= budgetMs) {
+      throw new Error(
+        `plan-eval auto command budget exhausted (${spentMs} ms spent of the ${budgetMs} ms total cap) — the remaining command-clean checks were skipped so the spec-approval pause is not held open`,
+      )
+    }
+    const remainingMs = budgetMs - spentMs
+    let boundedOptions: { cwd?: string; timeoutMs?: number } | undefined =
+      options
+    if (
+      options === undefined ||
+      options.timeoutMs === undefined ||
+      options.timeoutMs > remainingMs
+    ) {
+      boundedOptions = { ...options, timeoutMs: remainingMs }
+    }
+    const startedAt = Date.now()
+    try {
+      return await exec(cmd, args, boundedOptions)
+    } finally {
+      spentMs += Date.now() - startedAt
+    }
+  }
 }
 
 function reasonOf(error: unknown): string {
@@ -117,7 +184,15 @@ async function hashPlanBytes(
 /** The dedupe compare over the latest in-epoch record (Risk 6). A record
  * carrying the same planSha256 yields the skip reason; anything else (no
  * record, different bytes, previous epoch — the fold resets on run-start)
- * yields null = proceed. */
+ * yields null = proceed.
+ *
+ * AIDEV-NOTE: PMR-SVQK — the skip fires ONLY when the prior record's note
+ * actually landed (noteWritten !== false). A scored-but-undelivered record
+ * (the aven write missed, noteWritten:false) must re-run so the findings
+ * reach the ticket, instead of claiming "the findings note is already on
+ * <ref>" while the pause note carries no plan-eval line. Records written
+ * before the flag existed (noteWritten undefined) keep the old
+ * skip-on-same-sha behavior — old-reader-lenient. */
 async function findDuplicateReason(
   ref: string,
   planSha256: string,
@@ -126,6 +201,7 @@ async function findDuplicateReason(
   const latest = await readLatestEval(ref)
   if (latest === null) return null
   if (latest.planSha256 !== planSha256) return null
+  if (latest.noteWritten === false) return null
   return `plan bytes unchanged since the last plan-eval-record (${latest.at}) — the findings note is already on ${ref}`
 }
 
@@ -155,6 +231,11 @@ async function journalAutoRecord(
     planSha256: outcome.planSha256,
     planPath,
     rubricPath: outcome.rubricPath,
+    // AIDEV-NOTE: PMR-SVQK — the flag the dedupe consumes: a same-sha
+    // record only skips when the note actually landed (false = undelivered
+    // → the next pause re-runs the core instead of a false "already there"
+    // skip).
+    noteWritten: outcome.noteWritten,
   }
   try {
     await record(event)
@@ -189,8 +270,9 @@ async function runPlanEvalForRef(
 
   // AIDEV-NOTE: PMR-8W15 — dedupe pre-read (Risk 6: note spam on repeated
   // pauses). The plan bytes are hashed BEFORE the core so an unchanged plan
-  // can skip the re-score entirely — the note is already on the ticket and
-  // the score would be byte-identical. A hash-read failure leaves
+  // can skip the re-score entirely — the note is already on the ticket (a
+  // same-sha record only skips when its note landed, PMR-SVQK) and the
+  // score would be byte-identical. A hash-read failure leaves
   // planSha256 null: dedupe is impossible and the core runs. The fold's
   // epoch rule (latestPlanEvalSinceRunStart resets on every run-start) is
   // what makes a NEW run re-evaluate unchanged bytes — same-run pauses
@@ -207,8 +289,25 @@ async function runPlanEvalForRef(
     }
   }
 
+  // AIDEV-NOTE: PMR-VVG8 — the command-time bound rides THIS seam hand-off
+  // only: whichever exec the core would use (the injected test seam or the
+  // production productionEvalExec bridge) is wrapped in budgetCappedExec,
+  // so the auto half is bounded on BOTH paths while the manual plan_eval
+  // tool keeps the plain seams. Uniform wrapping is safe: the seam only
+  // ever carries command-clean calls (the rubric resolver probes git
+  // through pi.exec directly), and with no command checks in the rubric it
+  // is a pass-through.
+  let boundedExec: Exec
+  if (seams.exec !== undefined) {
+    boundedExec = budgetCappedExec(seams.exec, seams.commandBudgetMs)
+  } else {
+    boundedExec = budgetCappedExec(
+      productionEvalExec(pi),
+      seams.commandBudgetMs,
+    )
+  }
   const outcome = await runPlanEvalCore(pi, ref, planPath, {
-    exec: seams.exec,
+    exec: boundedExec,
     readFile: seams.readFile,
     writeNote: seams.writeNote,
   })
@@ -242,6 +341,9 @@ export function createPlanEvalTrigger(
     readFile?: (p: string) => Promise<string>
     writeNote?: (ref: string, text: string) => Promise<boolean>
     record?: (event: FlowRunEvent) => Promise<void>
+    // AIDEV-NOTE: PMR-VVG8 — total command-clean wall time the auto eval
+    // may spend (budgetCappedExec above); default AUTO_COMMAND_BUDGET_MS.
+    commandBudgetMs?: number
   } = {},
 ): (ref: string) => Promise<PlanEvalRunOutcome> {
   const seams: ResolvedSeams = {
@@ -254,6 +356,7 @@ export function createPlanEvalTrigger(
     readFile: deps.readFile,
     writeNote: deps.writeNote,
     record: deps.record,
+    commandBudgetMs: deps.commandBudgetMs ?? AUTO_COMMAND_BUDGET_MS,
   }
   // AIDEV-NOTE: PMR-8W15 — belt and braces: ANY throw above collapses to a
   // 'failed' outcome (the loop-settle caller wraps a throwing dep again —

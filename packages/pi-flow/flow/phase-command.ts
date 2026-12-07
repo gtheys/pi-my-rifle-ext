@@ -99,7 +99,16 @@ export async function commandPhaseInput(
     // the same source the plan-tool resolvers use, so /brainstorm writes to
     // <artifactRoot>/<origin-name>/… instead of a per-worktree junk dir.
     repoName: await getRepoName(pi),
-    workRoots: config.workRoots ?? [],
+    // AIDEV-NOTE: PMR-JC49 — the devctl scripts parent resolves from the
+    // MERGED mode registry, not the raw legacy alias: resolveModeRegistry
+    // applies the alias (top-level workRoots fills modes.work.roots when
+    // that block omits roots), so a modes-only work config keeps the
+    // scripts dir too. The WORK mode's roots — never
+    // registry.modes[input.mode].roots — because the personal cluster
+    // ladder embeds the devctl scripts as well (PMR-P6X1). The field keeps
+    // its name and the ISC-9 rule: scripts live at
+    // <workRoot>/sh-devctl/scripts.
+    workRoots: registry.modes.work.roots,
     // AIDEV-NOTE: PMR-M4D5 — the CURRENT mode's artifactRoot from the mode
     // registry (modes.<mode>.artifactRoot): brainstormPrompt sources the
     // artifact dir from it. Live-config read at input-build time (resolver
@@ -298,9 +307,10 @@ export function registerPhaseCommands(pi: ExtensionAPI): void {
     }),
   })
 
-  // AIDEV-NOTE: Work mode resolves the sh-devctl scripts dir from the first
-  // configured workRoot (validate/paths.ts) inside buildPhasePrompt; missing
-  // workRoots blocks loudly. Personal mode (PMR-8449) never hits the work gate.
+  // AIDEV-NOTE: phase-prompts resolves the sh-devctl scripts dir (first
+  // workRoot) whenever the humanGate row picks the cluster ladder — the
+  // feature row is the key since PMR-P6X1, not the mode; missing workRoots
+  // blocks loudly, the human ladder never touches the resolution.
   registerPhaseCommand(pi, {
     name: 'validate',
     description:

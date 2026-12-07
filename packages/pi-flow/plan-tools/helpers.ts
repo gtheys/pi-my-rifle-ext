@@ -118,9 +118,17 @@ async function resolveArtifactRoot(
   const registry = resolveModeRegistry(config)
   const mode = modeForToplevel(toplevel, registry)
   const artifactRoot = registry.modes[mode].artifactRoot
+  // AIDEV-NOTE: empty string means "not configured" in the registry —
+  // normalize to undefined so callers only check for absence.
+  let resolvedArtifactRoot: string | undefined
+  if (artifactRoot === '') {
+    resolvedArtifactRoot = undefined
+  } else {
+    resolvedArtifactRoot = artifactRoot
+  }
   return {
     toplevel,
-    artifactRoot: artifactRoot === '' ? undefined : artifactRoot,
+    artifactRoot: resolvedArtifactRoot,
   }
 }
 

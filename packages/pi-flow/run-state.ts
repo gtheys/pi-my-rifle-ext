@@ -524,6 +524,19 @@ export type FlowRunEvent =
        * eval-record — eval-record is validate-budget-shaped (outcome/attempts/
        * baseSha/headSha/diffSha256), so sharing the kind would force every
        * fold to discriminate on tool and force nullable shas.
+       *
+       * AIDEV-NOTE: PMR-SVQK — noteWritten pins whether the findings note
+       * actually reached the ticket (the aven write is best-effort,
+       * PMR-TE7Q: false = scored but NOT delivered). Optional on read —
+       * old-reader-lenient: records written before PMR-SVQK lack the field
+       * (readRunEvents' lenient JSON.parse cast tolerates both shapes), and
+       * only the two writers (tools/plan-eval.ts trigger:'tool',
+       * plan-eval/trigger.ts journalAutoRecord trigger:'auto') set it. The
+       * consumer is the planSha256 dedupe in plan-eval/trigger.ts: a
+       * same-sha record skips the re-score ONLY when noteWritten !== false,
+       * so a scored-but-undelivered record re-runs instead of claiming
+       * "the findings note is already on <ref>"; undefined (old records)
+       * keeps the old skip behavior.
        */
       kind: 'plan-eval-record'
       at: string
@@ -535,6 +548,7 @@ export type FlowRunEvent =
       planSha256: string
       planPath: string
       rubricPath: string
+      noteWritten?: boolean
     }
   | {
       /**

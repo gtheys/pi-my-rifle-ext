@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { CHECKS, runDoctor } from './engine.ts'
 import { renderTable } from './render.ts'
-import type { DoctorEnv, SpawnResult } from './types.ts'
+import type { DoctorEnv, Spawn, SpawnResult } from './types.ts'
 
 const VERIFY_OK =
   'verify OK — 10 packages, pi 1.7.0 (^1.7.0), bun 1.3.14 all match rifle.lock.json'
@@ -20,8 +20,8 @@ const okRun = (stdout: string): SpawnResult => ({
 // AIDEV-NOTE: fake spawn seam copied from checks.test.ts — any binary not in
 // the map reports a spawn error (ENOENT-shaped), matching DoctorEnv's
 // "error surfaced, never thrown" contract from env.ts.
-function spawnReturning(results: Record<string, SpawnResult>) {
-  return (file: string): SpawnResult => {
+function spawnReturning(results: Record<string, SpawnResult>): Spawn {
+  return async (file): Promise<SpawnResult> => {
     const res = results[file]
     if (res === undefined) {
       return {
@@ -49,6 +49,11 @@ async function makeHealthyRoot(): Promise<string> {
   await writeFile(
     path.join(root, 'mise.toml'),
     '[tools]\nbun = "1.3.14"\n',
+    'utf8',
+  )
+  await writeFile(
+    path.join(root, 'package.json'),
+    JSON.stringify({ name: 'pi-my-rifle-ext', packageManager: 'bun@1.3.14' }),
     'utf8',
   )
   await writeFile(
@@ -81,13 +86,13 @@ async function makeBinDir(missing: string[] = []): Promise<string> {
 
 async function withHealthyEnv(
   run: (env: DoctorEnv, root: string) => Promise<void> | void,
-  overrides?: (env: DoctorEnv) => DoctorEnv,
+  overrides?: (env: DoctorEnv) => DoctorEnv | Promise<DoctorEnv>,
 ): Promise<void> {
   const root = await makeHealthyRoot()
   const binDir = await makeBinDir()
   let env = healthyEnv(root, binDir)
   if (overrides !== undefined) {
-    env = overrides(env)
+    env = await overrides(env)
   }
   try {
     await run(env, root)
@@ -117,7 +122,7 @@ function expectedHealthyTable(root: string): string {
   return (
     `rifle doctor — ${root}\n` +
     `✔  pi               pi 1.7.0 satisfies ^1.7.0\n` +
-    `✔  bun              bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14\n` +
+    `✔  bun              bun 1.3.14 = lock 1.3.14 = mise.toml 1.3.14 = packageManager 1.3.14\n` +
     `✔  settings.json    repo registered: ${root}\n` +
     `✔  AGENTS.md        ${root}/AGENTS.md → ${root}/agents/AGENTS.md\n` +
     `✔  rifle.lock.json  ${VERIFY_OK}\n` +
@@ -145,8 +150,8 @@ describe('CHECKS registry', () => {
 
 describe('runDoctor', () => {
   it('returns all-pass rows in registry order with exitCode 0 on a healthy env', async () => {
-    await withHealthyEnv((env, root) => {
-      const report = runDoctor(env)
+    await withHealthyEnv(async (env, root) => {
+      const report = await runDoctor(env)
       expect(report.repoRoot).toBe(root)
       expect(report.results.map((row) => row.id)).toEqual([
         'pi',
@@ -174,9 +179,9 @@ describe('runDoctor', () => {
   })
 
   it('produces identical row order across repeated runs (determinism)', async () => {
-    await withHealthyEnv((env) => {
-      const first = runDoctor(env)
-      const second = runDoctor(env)
+    await withHealthyEnv(async (env) => {
+      const first = await runDoctor(env)
+      const second = await runDoctor(env)
       const sequence = (report: typeof first): string[] =>
         report.results.map((row) => `${row.id}:${row.status}`)
       expect(sequence(second)).toEqual(sequence(first))
@@ -185,8 +190,8 @@ describe('runDoctor', () => {
 
   it('sets exitCode 1 and emits the ✖ row when one check fails', async () => {
     await withHealthyEnv(
-      (env) => {
-        const report = runDoctor(env)
+      async (env) => {
+        const report = await runDoctor(env)
         expect(report.exitCode).toBe(1)
         expect(report.passed).toBe(6)
         expect(report.warnings).toBe(0)
@@ -200,7 +205,7 @@ describe('runDoctor', () => {
         )
         expect(rendered).toContain(`7 checks: 6 passed, 0 warnings, 1 failure`)
       },
-      (env) => {
+      async (env) => {
         // pi 1.6.9 is below the ^1.7.0 caret floor → checkPi fails
         return {
           ...env,
@@ -216,8 +221,8 @@ describe('runDoctor', () => {
 
   it('keeps exitCode 0 when a check only warns', async () => {
     await withHealthyEnv(
-      (env) => {
-        const report = runDoctor(env)
+      async (env) => {
+        const report = await runDoctor(env)
         expect(report.exitCode).toBe(0)
         expect(report.passed).toBe(6)
         expect(report.warnings).toBe(1)
@@ -231,7 +236,7 @@ describe('runDoctor', () => {
         )
         expect(rendered).toContain(`7 checks: 6 passed, 1 warning, 0 failures`)
       },
-      (env) => {
+      async (env) => {
         // empty PATH → every optional binary missing → warn row, never fail
         return { ...env, pathDirs: [] }
       },
@@ -245,7 +250,7 @@ describe('runDoctor', () => {
     return {
       ...env,
       runDrift: true,
-      spawn: (file, args) => {
+      spawn: async (file, args) => {
         if (file === 'node' && args[1] === 'check') {
           return checkResult
         }
@@ -261,8 +266,8 @@ describe('runDoctor', () => {
       'pi-lock: bun: up to date',
       '',
     ].join('\n')
-    await withHealthyEnv((env) => {
-      const report = runDoctor(driftEnv(env, okRun(driftOk)))
+    await withHealthyEnv(async (env) => {
+      const report = await runDoctor(driftEnv(env, okRun(driftOk)))
       expect(report.results.map((row) => row.id)).toEqual([
         'pi',
         'bun',
@@ -292,8 +297,8 @@ describe('runDoctor', () => {
       'pi-lock: bun: up to date',
       '',
     ].join('\n')
-    await withHealthyEnv((env) => {
-      const report = runDoctor(driftEnv(env, okRun(driftWarn)))
+    await withHealthyEnv(async (env) => {
+      const report = await runDoctor(driftEnv(env, okRun(driftWarn)))
       expect(report.exitCode).toBe(0)
       expect(report.warnings).toBe(1)
       expect(report.failures).toBe(0)
@@ -308,19 +313,49 @@ describe('runDoctor', () => {
       )
     })
   })
+
+  // AIDEV-NOTE: PMR-8QXD — pi-lock check's bun-pin inconsistency (exit 1,
+  // deterministic — never drift, pi-lock ISC-13) must flip the doctor's
+  // exit code via a hard ✖ drift row instead of the old warn downgrade.
+  it('turns the pi-lock bun-pin inconsistency into a hard ✖ drift row with exitCode 1', async () => {
+    const inconsistency = [
+      'pi-lock: bun pin inconsistency — rifle.lock.json, mise.toml [tools], and package.json packageManager must all agree:',
+      '  FAIL lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+      '',
+    ].join('\n')
+    await withHealthyEnv(async (env) => {
+      const report = await runDoctor(
+        driftEnv(env, { status: 1, stdout: '', stderr: inconsistency }),
+      )
+      expect(report.exitCode).toBe(1)
+      expect(report.failures).toBe(1)
+      expect(report.warnings).toBe(0)
+      const failRows = report.results.filter((row) => row.status === 'fail')
+      expect(failRows).toHaveLength(1)
+      expect(failRows[0]?.id).toBe('drift')
+      expect(failRows[0]?.detail).toBe(
+        'lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"',
+      )
+      const rendered = renderTable(report)
+      expect(rendered).toContain(
+        `✖  drift            lock toolchain.bun "1.3.14" does not equal package.json packageManager version "1.3.13"`,
+      )
+      expect(rendered).toContain(`8 checks: 7 passed, 0 warnings, 1 failure`)
+    })
+  })
 })
 
 describe('renderTable', () => {
   it('renders the healthy table exactly per the pinned plan.md format', async () => {
     await withHealthyEnv(async (env, root) => {
-      const rendered = renderTable(runDoctor(env))
+      const rendered = renderTable(await runDoctor(env))
       expect(rendered).toBe(expectedHealthyTable(root))
     })
   })
 
   it('pins glyph, two-space gap, 17-wide label field, and detail start by index', async () => {
     await withHealthyEnv(async (env) => {
-      const rendered = renderTable(runDoctor(env))
+      const rendered = renderTable(await runDoctor(env))
       const lines = rendered.split('\n')
       const piRow = lines[1] ?? ''
       // glyph occupies char 0, then exactly two spaces
@@ -334,7 +369,7 @@ describe('renderTable', () => {
 
   it('emits no ANSI escape sequences', async () => {
     await withHealthyEnv(async (env) => {
-      const rendered = renderTable(runDoctor(env))
+      const rendered = renderTable(await runDoctor(env))
       expect(rendered).not.toContain('\u001b')
     })
   })
@@ -345,7 +380,7 @@ describe('renderTable', () => {
     const binDir = await makeBinDir(['sem'])
     const warnEnv: DoctorEnv = { ...healthyEnv(root, binDir) }
     try {
-      const rendered = renderTable(runDoctor(warnEnv))
+      const rendered = renderTable(await runDoctor(warnEnv))
       expect(rendered.split('\n').at(-1)).toBe(
         `7 checks: 6 passed, 1 warning, 0 failures`,
       )
@@ -360,12 +395,12 @@ describe('renderTable', () => {
     await withHealthyEnv(
       async (env) => {
         // zero warnings → plural "0 warnings"; exactly one failure → singular "1 failure"
-        const rendered = renderTable(runDoctor(env))
+        const rendered = renderTable(await runDoctor(env))
         expect(rendered.split('\n').at(-1)).toBe(
           `7 checks: 6 passed, 0 warnings, 1 failure`,
         )
       },
-      (env) => {
+      async (env) => {
         // pi 1.6.9 is below the ^1.7.0 caret floor → checkPi fails
         return {
           ...env,

@@ -171,6 +171,23 @@ describe('mergeConfig', () => {
     )
     expect(merged.notifyOnPrompt).toBe(false)
   })
+
+  // AIDEV-NOTE (PMR-DNF3 1.4): verbosity is a top-level scalar, so it rides
+  // the { ...base, ...override } spread — pinned here alongside the section
+  // merge so an override verbosity never drops the global sections.
+  it('keeps top-level verbosity from the override without dropping sections', () => {
+    const merged = mergeConfig(
+      {
+        verbosity: 'all',
+        desktop: { enabled: false },
+        ntfy: { serverUrl: 'https://a', topic: 't' },
+      },
+      { verbosity: 'quiet' },
+    )
+    expect(merged.verbosity).toBe('quiet')
+    expect(merged.desktop).toEqual({ enabled: false })
+    expect(merged.ntfy?.serverUrl).toBe('https://a')
+  })
 })
 
 describe('channelEnabled', () => {
@@ -265,6 +282,72 @@ describe('loadConfig', () => {
         expect(cfg.desktop).toEqual({ enabled: false })
         expect(cfg.ntfy?.serverUrl).toBe('https://project')
         expect(cfg.ntfy?.priority).toBe(4)
+      } finally {
+        rmSync(cwd, { recursive: true, force: true })
+      }
+    })
+  })
+
+  // AIDEV-NOTE (PMR-DNF3 1.4): the verbosity union — valid values parse,
+  // an unknown one fails with an error naming the key, and an absent key
+  // stays undefined (the quiet default is enforced in code via
+  // resolveVerbosity, not by the schema).
+  it('parses verbosity quiet and all; absent stays undefined', async () => {
+    await withAgentDir(async (dir) => {
+      const cwd = makeTempCwd()
+      try {
+        writeUnifiedGlobalConfig(dir, JSON.stringify({ verbosity: 'quiet' }))
+        expect((await loadConfig(cwd)).verbosity).toBe('quiet')
+        writeUnifiedGlobalConfig(dir, JSON.stringify({ verbosity: 'all' }))
+        expect((await loadConfig(cwd)).verbosity).toBe('all')
+        writeUnifiedGlobalConfig(dir, JSON.stringify({ notifyOnPrompt: true }))
+        expect((await loadConfig(cwd)).verbosity).toBeUndefined()
+      } finally {
+        rmSync(cwd, { recursive: true, force: true })
+      }
+    })
+  })
+
+  it('throws a config error naming verbosity for an unknown value', async () => {
+    await withAgentDir(async (dir) => {
+      const cwd = makeTempCwd()
+      try {
+        const file = writeUnifiedGlobalConfig(
+          dir,
+          JSON.stringify({ verbosity: 'loud' }),
+        )
+        await expect(loadConfig(cwd)).rejects.toThrow(
+          new RegExp(`pi-desktop-notify config ${file} is invalid: .*verbos`),
+        )
+      } finally {
+        rmSync(cwd, { recursive: true, force: true })
+      }
+    })
+  })
+
+  it('project verbosity override wins over the global layer', async () => {
+    await withAgentDir(async (dir) => {
+      const cwd = makeTempCwd()
+      try {
+        writeUnifiedGlobalConfig(
+          dir,
+          JSON.stringify({ verbosity: 'quiet', desktop: { enabled: false } }),
+        )
+        const projectDir = path.join(
+          cwd,
+          '.pi',
+          'pi-rifle-batteries',
+          'desktop-notify',
+        )
+        mkdirSync(projectDir, { recursive: true })
+        writeFileSync(
+          path.join(projectDir, 'config.json'),
+          JSON.stringify({ verbosity: 'all' }),
+          'utf8',
+        )
+        const cfg = await loadConfig(cwd)
+        expect(cfg.verbosity).toBe('all')
+        expect(cfg.desktop).toEqual({ enabled: false })
       } finally {
         rmSync(cwd, { recursive: true, force: true })
       }

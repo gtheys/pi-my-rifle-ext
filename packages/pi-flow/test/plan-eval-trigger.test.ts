@@ -8,7 +8,11 @@
 // scored path (note via the writeNote fake, plan-eval-record trigger:'auto'
 // via the record fake, a throwing record seam swallowed), and the never-
 // escapes contract for throwing readFeatures/readPlanPath/readLatestEval
-// deps. Harness mirrors test/plan-eval-run.test.ts: command-aware fake
+// deps. PMR-VVG8: the auto-half command-time bound — with a command-clean
+// override rubric the trigger caps TOTAL command wall time (injectable
+// commandBudgetMs, default AUTO_COMMAND_BUDGET_MS), refusing the remaining
+// commands once the budget is spent so the approval pause is not held open
+// for the eval-core 600 s-per-command default. Harness mirrors test/plan-eval-run.test.ts: command-aware fake
 // pi.exec answering the rubric-resolver git probes, PI_CODING_AGENT_DIR
 // pinned per-test to a mkTmpDir agent dir (the default readFeatures and
 // readLatestEval closures read it at call time), journal fixtures written
@@ -22,6 +26,8 @@ import { test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { PlanFeatureSet } from '../mode-registry.ts'
 import {
+  AUTO_COMMAND_BUDGET_MS,
+  budgetCappedExec,
   createPlanEvalTrigger,
   type PlanEvalRunOutcome,
 } from '../plan-eval/trigger.ts'
@@ -32,6 +38,7 @@ import type {
   RunPhaseFeatures,
 } from '../run-state.ts'
 import { readRunEvents, recordRunEvent } from '../run-state.ts'
+import type { Exec } from '../shared/diff-base.ts'
 import type { EvalScore } from '../validate/eval-core.ts'
 import { sha256Hex } from '../validate/gate-target.ts'
 import type { Rubric } from '../validate/rubric.ts'
@@ -168,14 +175,29 @@ function writePlanFixture(
 }
 
 /** Fake pi: canned git probes for the rubric resolver (toplevel → repoRoot).
- * The trigger itself never execs — pi only reaches runPlanEvalCore. */
-function fakePi(repoRoot: string): ExtensionAPI {
+ * The trigger itself never execs — pi only reaches runPlanEvalCore.
+ * opts.shCalls/shDelayMs (PMR-VVG8) let a test observe and slow the fake
+ * session's sh -c answers so the production-default exec path (wrapped
+ * productionEvalExec) can be pinned against the command-time budget. */
+function fakePi(
+  repoRoot: string,
+  opts: { shCalls?: string[]; shDelayMs?: number } = {},
+): ExtensionAPI {
   return {
     exec: async (
       cmd: string,
       args: string[],
       _options?: { cwd?: string; timeoutMs?: number },
     ) => {
+      if (cmd === 'sh' && args[0] === '-c') {
+        if (opts.shCalls !== undefined) {
+          opts.shCalls.push(String(args[1]))
+        }
+        if (opts.shDelayMs !== undefined) {
+          await new Promise((resolve) => setTimeout(resolve, opts.shDelayMs))
+        }
+        return { code: 0, stdout: 'clean\n', stderr: '' }
+      }
       if (cmd === 'git' && args[0] === 'remote') {
         return {
           code: 0,
@@ -232,8 +254,12 @@ async function journalPlanEvalRecord(
   ref: string,
   at: string,
   planSha256: string,
+  noteWritten?: boolean,
 ): Promise<void> {
-  await recordRunEvent(agentDir, {
+  // AIDEV-NOTE: PMR-SVQK — the fixture omits noteWritten unless given, so
+  // fixtures without it keep the OLD record shape (old-reader-lenient);
+  // the dedupe pins below feed both shapes through the real fold.
+  const event: PlanEvalRecordEvent = {
     kind: 'plan-eval-record',
     at,
     ref,
@@ -244,7 +270,11 @@ async function journalPlanEvalRecord(
     planSha256,
     planPath: `/tmp/${ref}-plan.md`,
     rubricPath: '/tmp/plan-eval-rubric.json',
-  })
+  }
+  if (noteWritten !== undefined) {
+    event.noteWritten = noteWritten
+  }
+  await recordRunEvent(agentDir, event)
 }
 
 // --- harness ---
@@ -267,6 +297,8 @@ interface HarnessOverrides {
   writeNote?: (ref: string, text: string) => Promise<boolean>
   record?: (event: FlowRunEvent) => Promise<void>
   readLatestEval?: (ref: string) => Promise<PlanEvalRecordEvent | null>
+  exec?: Exec
+  commandBudgetMs?: number
 }
 
 /** Injected-deps harness: guard ON, plan path pointed at the fixture plan,
@@ -278,6 +310,7 @@ interface HarnessOverrides {
 function buildHarness(
   fixture: { repoRoot: string; planPath: string },
   overrides: HarnessOverrides = {},
+  pi?: ExtensionAPI,
 ): SpiedDeps {
   const notes: string[] = []
   const records: FlowRunEvent[] = []
@@ -323,7 +356,17 @@ function buildHarness(
   if (overrides.readLatestEval !== undefined) {
     deps.readLatestEval = overrides.readLatestEval
   }
-  const run = createPlanEvalTrigger(fakePi(fixture.repoRoot), deps)
+  if (overrides.exec !== undefined) {
+    deps.exec = overrides.exec
+  }
+  if (overrides.commandBudgetMs !== undefined) {
+    deps.commandBudgetMs = overrides.commandBudgetMs
+  }
+  let session = fakePi(fixture.repoRoot)
+  if (pi !== undefined) {
+    session = pi
+  }
+  const run = createPlanEvalTrigger(session, deps)
   return {
     notes,
     records,
@@ -518,6 +561,107 @@ test('a different planSha256 in-epoch → re-scored', async () => {
   })
 })
 
+// --- noteWritten dedupe (PMR-SVQK): skip only on a delivered note ---
+
+test('same planSha256 with noteWritten:true still dedupes — the note landed (PMR-SVQK)', async () => {
+  await withAgentDir(async (agentDir) => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    await journalRunStart(
+      agentDir,
+      'PMR-SVQK-OK',
+      '2026-12-05T07:00:00.000Z',
+      true,
+    )
+    await journalPlanEvalRecord(
+      agentDir,
+      'PMR-SVQK-OK',
+      '2026-12-05T07:01:00.000Z',
+      sha256Hex(GOOD_PLAN),
+      true,
+    )
+    const h = buildHarness(fixture, { readFeatures: undefined })
+    const outcome = await h.run('PMR-SVQK-OK')
+    assert.equal(outcome.kind, 'skipped')
+    assert.match(
+      (outcome as { kind: 'skipped'; reason: string }).reason,
+      /unchanged/,
+    )
+    assert.deepEqual(h.notes, [])
+    assert.deepEqual(h.records, [])
+  })
+})
+
+test('a noteWritten:false record with the same sha does NOT dedupe — the core re-runs (PMR-SVQK)', async () => {
+  await withAgentDir(async (agentDir) => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    await journalRunStart(
+      agentDir,
+      'PMR-SVQK-MISS',
+      '2026-12-05T07:00:00.000Z',
+      true,
+    )
+    // The prior pause scored but the aven note write missed: the record
+    // says noteWritten:false with the SAME plan sha. The old behavior
+    // skipped here with "the findings note is already on <ref>" — a false
+    // claim — and the pause note carried no plan-eval line.
+    await journalPlanEvalRecord(
+      agentDir,
+      'PMR-SVQK-MISS',
+      '2026-12-05T07:01:00.000Z',
+      sha256Hex(GOOD_PLAN),
+      false,
+    )
+    const h = buildHarness(fixture, { readFeatures: undefined })
+    const outcome = await h.run('PMR-SVQK-MISS')
+    // Re-run, not skipped: a scored outcome with noteWritten:true is
+    // exactly the shape loop-settle renders the plan-eval pause line for.
+    assert.deepEqual(outcome, {
+      kind: 'scored',
+      score: OVERRIDE_SCORE.score,
+      threshold: OVERRIDE_SCORE.threshold,
+      planSha256: sha256Hex(GOOD_PLAN),
+      noteWritten: true,
+    })
+    assert.equal(h.notes.length, 1)
+    // The fresh record lands with the flag set (delivered this time).
+    assert.equal(h.records.length, 1)
+    const event = h.records[0]
+    assert.ok(event)
+    assert.equal(event.kind, 'plan-eval-record')
+    assert.equal(event.noteWritten, true)
+  })
+})
+
+test('an old record lacking noteWritten still dedupes on the same sha (old-reader-lenient, PMR-SVQK)', async () => {
+  await withAgentDir(async (agentDir) => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    await journalRunStart(
+      agentDir,
+      'PMR-SVQK-OLD',
+      '2026-12-05T07:00:00.000Z',
+      true,
+    )
+    // No noteWritten argument → the journal line has no noteWritten field
+    // (the pre-PMR-SVQK writer shape).
+    await journalPlanEvalRecord(
+      agentDir,
+      'PMR-SVQK-OLD',
+      '2026-12-05T07:01:00.000Z',
+      sha256Hex(GOOD_PLAN),
+    )
+    const events = await readRunEvents(agentDir, 'PMR-SVQK-OLD')
+    const record = events?.find((event) => event.kind === 'plan-eval-record')
+    assert.ok(record)
+    assert.equal('noteWritten' in record, false)
+    // Old records keep the old behavior: same sha → skipped, no re-run.
+    const h = buildHarness(fixture, { readFeatures: undefined })
+    const outcome = await h.run('PMR-SVQK-OLD')
+    assert.equal(outcome.kind, 'skipped')
+    assert.deepEqual(h.notes, [])
+    assert.deepEqual(h.records, [])
+  })
+})
+
 // --- scored path ---
 
 test('scored: note posted via the writeNote fake; plan-eval-record (trigger auto) via the record fake', async () => {
@@ -532,13 +676,13 @@ test('scored: note posted via the writeNote fake; plan-eval-record (trigger auto
       planSha256: sha256Hex(GOOD_PLAN),
       noteWritten: true,
     })
-    // The note fake received the plan-evaluated-at note once.
+    // The note fake received the plan-eval-scored-at note once.
     assert.equal(h.notes.length, 1)
     const note = h.notes[0]
     assert.ok(note)
     assert.match(
       note.split('\n')[0] ?? '',
-      /^plan-evaluated-at: \d{4}-\d{2}-\d{2}T/,
+      /^plan-eval-scored-at: \d{4}-\d{2}-\d{2}T/,
     )
     // The record fake received the well-formed journal-only evidence event.
     assert.equal(h.records.length, 1)
@@ -553,7 +697,33 @@ test('scored: note posted via the writeNote fake; plan-eval-record (trigger auto
     assert.equal(event.planSha256, sha256Hex(GOOD_PLAN))
     assert.equal(event.planPath, fixture.planPath)
     assert.equal(event.rubricPath, fixture.rubricPath)
+    // PMR-SVQK — the record pins whether the note actually landed, so the
+    // dedupe can tell delivered from undelivered.
+    assert.equal(event.noteWritten, true)
     assert.match(event.at, /^\d{4}-\d{2}-\d{2}T/)
+  })
+})
+
+test('scored with a failed note write: the outcome and record carry noteWritten:false (PMR-SVQK)', async () => {
+  await withAgentDir(async () => {
+    const fixture = writePlanFixture(GOOD_PLAN, true)
+    const h = buildHarness(fixture, {
+      writeNote: async () => false,
+    })
+    const outcome = await h.run('PMR-SVQK-NOTEFAIL')
+    assert.equal(outcome.kind, 'scored')
+    assert.equal(
+      (outcome as { kind: 'scored'; noteWritten: boolean }).noteWritten,
+      false,
+    )
+    assert.deepEqual(h.notes, [])
+    // The journal record is the ONLY place that remembers the miss — the
+    // field this ticket adds must carry false here, never be omitted.
+    assert.equal(h.records.length, 1)
+    const event = h.records[0]
+    assert.ok(event)
+    assert.equal(event.kind, 'plan-eval-record')
+    assert.equal(event.noteWritten, false)
   })
 })
 
@@ -645,4 +815,155 @@ test('journal fixtures: readRunEvents sees the run-start and plan-eval-record li
     assert.equal(events[0]?.kind, 'run-start')
     assert.equal(events[1]?.kind, 'plan-eval-record')
   })
+})
+
+// --- PMR-VVG8: the auto-half command-time bound ---
+
+// A command-clean override rubric — the natural custom-rubric extension whose
+// checks would each run up to the eval-core 600 s default and hold the
+// spec-approval pause open with no pause note and no notify. Two commands,
+// weight 10 each: the first earns its weight, the second is capped away.
+const COMMAND_RUBRIC: Rubric = {
+  version: 1,
+  threshold: 50,
+  dimensions: [
+    {
+      id: 'cmd-dim',
+      label: 'Cmd dim',
+      checks: [
+        {
+          id: 'slow-suite',
+          kind: 'command-clean',
+          weight: 10,
+          command: 'bun run test',
+          description: 'suite passes',
+        },
+        {
+          id: 'slow-lint',
+          kind: 'command-clean',
+          weight: 10,
+          command: 'bun run lint',
+          description: 'lint passes',
+        },
+      ],
+    },
+  ],
+}
+
+// Timing margins (PMR-VVG8 pins): each fake command sleeps 60 ms and the
+// budget is 50 ms, so after the FIRST command the budget is spent by a
+// guaranteed margin (setTimeout never fires early) — the second command is
+// refused deterministically, with no dependence on scheduler slop.
+test('command rubric: the auto cap refuses further commands once the budget is spent', async () => {
+  await withAgentDir(async () => {
+    const fixture = writePlanFixture(GOOD_PLAN, false)
+    writeFileSync(fixture.rubricPath, JSON.stringify(COMMAND_RUBRIC))
+    const shCommands: string[] = []
+    const h = buildHarness(fixture, {
+      commandBudgetMs: 50,
+      exec: async (_cmd, args, _options) => {
+        if (args[0] === '-c') {
+          shCommands.push(String(args[1]))
+          await new Promise((resolve) => setTimeout(resolve, 60))
+        }
+        return { code: 0, stdout: 'clean\n', stderr: '' }
+      },
+    })
+    const outcome = await h.run('PMR-VVG8-CAP')
+    // The eval still SCORES: the capped check fails its own dimension and
+    // the pause note lands promptly — decision support degrades honestly,
+    // it never holds the pause open.
+    assert.deepEqual(outcome, {
+      kind: 'scored',
+      score: 50,
+      threshold: 50,
+      planSha256: sha256Hex(GOOD_PLAN),
+      noteWritten: true,
+    })
+    // Exactly ONE command reached the exec seam — the second was refused
+    // by the budget wrapper without running.
+    assert.deepEqual(shCommands, ['bun run test'])
+    // The findings note posted to the ticket names the capped check with
+    // the budget reason, so the human can see WHY it was skipped.
+    assert.equal(h.notes.length, 1)
+    const note = h.notes[0] ?? ''
+    assert.match(
+      note,
+      /FAILED slow-lint — command failed to run: plan-eval auto command budget exhausted/,
+    )
+    assert.match(note, /the spec-approval pause is not held open/)
+    assert.equal(h.records.length, 1)
+  })
+})
+
+test('command rubric: the cap also bounds the production exec default (no injected exec)', async () => {
+  await withAgentDir(async () => {
+    const fixture = writePlanFixture(GOOD_PLAN, false)
+    writeFileSync(fixture.rubricPath, JSON.stringify(COMMAND_RUBRIC))
+    // No exec dep — the trigger must wrap the PRODUCTION default
+    // (productionEvalExec over pi.exec), so the real wiring is bounded too.
+    const shCommands: string[] = []
+    const slowPi = fakePi(fixture.repoRoot, {
+      shCalls: shCommands,
+      shDelayMs: 60,
+    })
+    const h = buildHarness(fixture, { commandBudgetMs: 50 }, slowPi)
+    const outcome = await h.run('PMR-VVG8-PROD')
+    assert.deepEqual(outcome, {
+      kind: 'scored',
+      score: 50,
+      threshold: 50,
+      planSha256: sha256Hex(GOOD_PLAN),
+      noteWritten: true,
+    })
+    assert.deepEqual(shCommands, ['bun run test'])
+    assert.equal(h.notes.length, 1)
+    assert.match(
+      h.notes[0] ?? '',
+      /FAILED slow-lint — command failed to run: plan-eval auto command budget exhausted/,
+    )
+  })
+})
+
+test('budgetCappedExec: shrinks the per-call timeout to the remaining budget and refuses past it', async () => {
+  // The shipped bound: five minutes of TOTAL command wall time per auto eval.
+  assert.equal(AUTO_COMMAND_BUDGET_MS, 300_000)
+  const recorded: Array<{ cwd?: string; timeoutMs?: number } | undefined> = []
+  const inner: Exec = async (_cmd, _args, options) => {
+    recorded.push(options)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    return { code: 0, stdout: '', stderr: '' }
+  }
+  const exec = budgetCappedExec(inner, 1000)
+  // An explicit timeoutMs larger than the whole budget shrinks to it.
+  await exec('sh', ['-c', 'one'], { cwd: '/repo', timeoutMs: 5000 })
+  assert.deepEqual(recorded[0], { cwd: '/repo', timeoutMs: 1000 })
+  // An explicit timeoutMs within the remaining budget is kept verbatim.
+  await exec('sh', ['-c', 'two'], { cwd: '/repo', timeoutMs: 500 })
+  assert.deepEqual(recorded[1], { cwd: '/repo', timeoutMs: 500 })
+  // A call without an explicit timeout is bounded by the remaining budget
+  // (the airtight form of the bound — the in-flight command cannot extend
+  // the total past the cap).
+  await exec('sh', ['-c', 'three'])
+  const bounded = recorded[2]?.timeoutMs
+  assert.equal(typeof bounded, 'number')
+  assert.ok(bounded !== undefined && bounded > 0 && bounded <= 1000)
+  // Past the budget: refusal with the canonical reason, command never run.
+  const spentInner: Exec = async (_cmd, _args, options) => {
+    recorded.push(options)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    return { code: 0, stdout: '', stderr: '' }
+  }
+  const capped = budgetCappedExec(spentInner, 50)
+  await capped('sh', ['-c', 'first-run'], { timeoutMs: 5000 })
+  const afterFirst = recorded.length
+  await assert.rejects(
+    () => capped('sh', ['-c', 'never-run']),
+    /plan-eval auto command budget exhausted/,
+  )
+  assert.equal(
+    recorded.length,
+    afterFirst,
+    'the refused call never reached the inner exec',
+  )
 })

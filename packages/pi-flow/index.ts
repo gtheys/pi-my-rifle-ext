@@ -608,6 +608,11 @@ export default function (
   // affects it, and it is paused/muted in Grafana, never from here.
   let notifyDesktop = true
   let sessionCwd = process.cwd()
+  // AIDEV-NOTE: PMR-DNF3 3.2 — session label for the notify sink's identity
+  // line (`NotifySinkDeps.sessionName`, dispatch.ts). Stamped in the
+  // session_start handler beside `sessionCwd`, so a config-read failure can
+  // never leave it stale relative to the session it pages for.
+  let sessionName: string | undefined
   // late-bound: the telemetry handle only exists after registerTelemetry far
   // below; it is declared HERE because the v2 fan-out reads it per event (the
   // ad-hoc tracker uses the same holder).
@@ -646,6 +651,10 @@ export default function (
     notify: {
       desktop: () => notifyDesktop,
       cwd: () => sessionCwd,
+      // AIDEV-NOTE: PMR-DNF3 3.2 — wiring site: the sink composes the
+      // identity line (repo/branch/session/pane) through this getter; the
+      // value is captured in the session_start handler below.
+      sessionName: () => sessionName,
       onNote: (ref, error) => {
         void journal({
           kind: 'note',
@@ -1335,6 +1344,20 @@ export default function (
     // resolves its project override against the real session cwd instead of
     // process.cwd().
     sessionCwd = ctx.cwd
+    // AIDEV-NOTE: PMR-DNF3 3.2 — capture site: stamped beside `sessionCwd`
+    // so the identity line on waiting_human/halted pings reflects the real
+    // session label even when the telemetry probe's config read throws.
+    // An unlabeled session stays undefined → no session segment, never a
+    // stale value (dispatch.ts omits it from the composed line). The
+    // typeof guard mirrors the sink's own feature-check (PMR-DNF3 3.1,
+    // ISC-10): pi-flow's session_start test harnesses pass partial
+    // sessionManager fakes, and a missing method must degrade to "no
+    // session segment", never a TypeError that aborts the handler.
+    if (typeof ctx.sessionManager.getSessionName === 'function') {
+      sessionName = ctx.sessionManager.getSessionName()
+    } else {
+      sessionName = undefined
+    }
     void ensureLabels(notifyUser)
     // AIDEV-NOTE: PMR-7B8M rev 1 — best-effort daemon staleness probe at
     // session start: the daemon records the spawner checkout's SHA in the
@@ -2665,7 +2688,18 @@ export default function (
       // /flow (nothing requested) must fall through as a normal gated run.
       // `configAutonomous`/`parsed.autonomous` are re-read in the hoisted
       // block below — pure field reads, no drift.
-      const configAutonomous = config.modes?.work?.autonomous === true
+      // AIDEV-NOTE: PMR-ZNDM — the config read is MODE-SCOPED:
+      // modes.work.autonomous arms the gate only on WORK-mode runs. The
+      // PMR-CPZK global read made the work-scoped key gate EVERY personal
+      // /flow (plain gated runs included); personal runs now ignore it —
+      // the key stays load-bearing in the mode it names (config.ts keeps
+      // modes.personal.autonomous a load error, so a personal user is told
+      // at the config boundary, never silently). Pinned by the flow handler
+      // PMR-ZNDM tests in test/flow.test.ts; the loop-start personal
+      // autonomous refusal (flow/loop.ts) stays as the journaled-seed
+      // safety net.
+      const configAutonomous =
+        mode === 'work' && config.modes?.work?.autonomous === true
       if (parsed.autonomous || configAutonomous) {
         const resolution = resolveAutonomy(
           parsed.autonomous,
@@ -2950,7 +2984,10 @@ export default function (
       // featuresSnapshotForJournal applies omit-when-default PER PHASE and
       // omits the whole key when every phase equals the built-in defaults
       // for the journaled mode, keeping default-config run-start lines
-      // byte-identical to the pre-M4D5 shape.
+      // byte-identical to the pre-M4D5 shape. PMR-6YGF — the seed re-derives
+      // the journaled mode's built-in defaults for an absent key/slice (the
+      // readRunFeatures derivation), so a default-config run's restart stays
+      // frozen too instead of merging the freshly resolved config.
       const runFeatures = mergeSeedFeatures(freshFeatures, seed)
       // AIDEV-NOTE: PMR-CPZK — autonomy conflicts with the human test gate.
       // An autonomous run answers no human validate ladder, so a config with

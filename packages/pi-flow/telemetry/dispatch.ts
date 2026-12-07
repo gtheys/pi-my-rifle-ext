@@ -398,6 +398,9 @@ export function createTelemetryHandlers(
 //            e.g. `answer the code_review ask (pass/fail in this session) — reason: code_review_pending`
 //            halted        → `reason: <reason> — recover with /flow <ref>`
 //            no registered action/reason → `recover with /flow <ref>`
+//   (PMR-DNF3 3.1: when the loaded module provides the identity functions,
+//    the `repo … · branch … · session … · pane …` line is appended BELOW the
+//    body, separated by a newline; summary and body formats stay unchanged.)
 // The action half comes from `expectedAction` (flow/vocabulary.ts is the single
 // source; the Waiting-on-me board mirrors the same strings), so the command an
 // operator types is exactly what the board already advertises. Free text (halt
@@ -415,9 +418,25 @@ export function createTelemetryHandlers(
  * dynamically, inside a try/catch). Caveat: a consumer that runs `tsc` over
  * pi-flow's SOURCES needs the optional package present to resolve the type —
  * pi's loader does not typecheck, so an installed-without-batteries setup
- * still runs, it just degrades the channel on the first paging event. */
-export type DesktopNotifyModule =
-  typeof import('@gtheys/rifle-batteries/notify')
+ * still runs, it just degrades the channel on the first paging event.
+ *
+ * AIDEV-NOTE: PMR-DNF3 1.1 — narrowed from the whole-module `typeof import`
+ * to the surface the sink actually consumes, plus PARTIAL identity members.
+ * The full-module alias silently bound every test fake to each new notify.ts
+ * export (1.1's re-exports broke `tsc` on the fakes); Pick decouples them.
+ * The identity members stay optional so a version-skewed OLD published
+ * module (no identity, ISC-10) still satisfies the type and the sink's
+ * `typeof … === 'function'` feature-check degrades to no identity line. */
+export type DesktopNotifyModule = Pick<
+  typeof import('@gtheys/rifle-batteries/notify'),
+  'loadConfig' | 'dispatchNotification'
+> &
+  Partial<
+    Pick<
+      typeof import('@gtheys/rifle-batteries/notify'),
+      'buildIdentityLine' | 'gatherIdentity'
+    >
+  >
 
 /** The production dynamic-import seam. Rejects when the package is absent or
  * broken; `createNotifySink` turns that into one warn line + channel off. */
@@ -434,6 +453,11 @@ export interface NotifySinkDeps {
    * herdr / ntfy toggles) with it, so the user's per-repo notify settings win
    * and pi-flow only decides whether a flow event pages at all. */
   cwd: () => string
+  /** PMR-DNF3 3.1 — session label for the identity line; absent → the line
+   * carries repo/branch/pane only. Optional dep: index.ts wires it once the
+   * session_start capture exists (3.2); sinks built without it still get the
+   * identity line, just without the session segment. */
+  sessionName?: () => string | undefined
   /** Dynamic-import seam (tests inject a fake; default = the 5.1 subpath). */
   loadModule?: () => Promise<DesktopNotifyModule>
   /** ONE call per sink instance on the first channel failure. */
@@ -503,11 +527,43 @@ export function createNotifySink(deps: NotifySinkDeps): NotifySink {
         const pending = loading
         const notify = await pending
         const config = await notify.loadConfig(deps.cwd())
-        await notify.dispatchNotification(
-          config,
-          notifySummary(event),
-          notifyBody(event),
-        )
+        // AIDEV-NOTE: PMR-DNF3 3.1 — identity-line composition (D4/D5). The
+        // line is appended to the BODY only; notifySummary/notifyBody stay
+        // byte-identical (the `pi-flow <ref>: <state>` grep prefix and the
+        // action/reason format are pinned by the tests above). Composing
+        // HERE, inside the sink's own fire-and-forget block, keeps the git
+        // exec in gatherIdentity off the flow loop's critical path. The
+        // `typeof … === 'function'` feature-check looks redundant next to
+        // the PARTIAL type (1.1) but guards a version-skewed OLD published
+        // module — the TYPE comes from the workspace version, the RUNTIME
+        // module may predate the identity exports — so a missing function
+        // degrades to "no identity line", never a TypeError into the catch
+        // that would flip the channel off (ISC-10). The members are bound to
+        // LOCAL consts first: strict tsc does not keep property-access
+        // narrowing across the awaits below (the same reason the module is
+        // aliased to `notify` above). An empty composed line appends
+        // nothing. D5: rifle-batteries stays reachable ONLY through the
+        // dynamic `loadModule` seam — no static import of
+        // '@gtheys/rifle-batteries' may ever appear in this file (the
+        // textual guard in test/notify-hook.test.ts rejects it).
+        const gatherIdentity = notify.gatherIdentity
+        const buildIdentityLine = notify.buildIdentityLine
+        let body = notifyBody(event)
+        if (
+          typeof gatherIdentity === 'function' &&
+          typeof buildIdentityLine === 'function'
+        ) {
+          const parts = await gatherIdentity({
+            cwd: deps.cwd(),
+            sessionName: deps.sessionName?.(),
+            env: process.env,
+          })
+          const line = buildIdentityLine(parts)
+          if (line !== '') {
+            body = `${body}\n${line}`
+          }
+        }
+        await notify.dispatchNotification(config, notifySummary(event), body)
       } catch (error) {
         // Absent/broken package, a malformed notify config, or a dead channel:
         // ONE line, then the channel stays off for the session. The module

@@ -52,9 +52,13 @@ the pinned toolchain exists to prevent.
    matches the old distro version to `X.Y.Z` (ranges and other specs are
    untouched); re-running with the same version is a no-op. Then run
    `bun install` — it confirms the rewritten pins resolve against the
-   workspace packages and refreshes `node_modules` (a pin left at the old
-   version makes this fail loudly against the npm registry). `bun.lock`
-   needs no re-resolution here (workspace deps resolve by path), but its
+   workspace packages and refreshes `node_modules`. A pin left at the old
+   version makes this fail loudly only on the first release, while nothing
+   under `@gtheys/*` exists on npm yet; on later releases the old version is
+   already published, so `bun install` resolves it silently —
+   `bun run release verify` (step 3) is the gate that catches that drift
+   loudly in both cases. `bun.lock` needs no re-resolution here (workspace
+   deps resolve by path), but its
    workspace `version` snapshots still read the old distro version: bun
    never rewrites them on install, and a from-scratch regen would churn
    external resolutions — so hand-correct those few `"version"` lines

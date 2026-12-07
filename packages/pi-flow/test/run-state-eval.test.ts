@@ -20,6 +20,7 @@ import {
   journalPathFor,
   latestEvalSince,
   latestPlanEvalSinceRunStart,
+  type PlanEvalRecordEvent,
   projectRunState,
   readLatestEvalRecord,
   readLatestPlanEvalRecord,
@@ -489,10 +490,18 @@ interface PlanEvalRecordOverrides {
   score?: number
   threshold?: number
   passed?: boolean
+  noteWritten?: boolean
 }
 
-function planEvalRecord(overrides: PlanEvalRecordOverrides = {}): FlowRunEvent {
-  return {
+// AIDEV-NOTE: PMR-SVQK — the factory omits noteWritten unless the override
+// supplies it, so override-less fixtures keep the OLD record shape
+// (old-reader-lenient: records written before PMR-SVQK lack the field).
+// Returns the narrowed PlanEvalRecordEvent so pins can read noteWritten
+// directly (still assignable to FlowRunEvent at every call site).
+function planEvalRecord(
+  overrides: PlanEvalRecordOverrides = {},
+): PlanEvalRecordEvent {
+  const event: PlanEvalRecordEvent = {
     kind: 'plan-eval-record',
     at: overrides.at ?? SINCE,
     ref: overrides.ref ?? 'PMR-8W15',
@@ -504,6 +513,10 @@ function planEvalRecord(overrides: PlanEvalRecordOverrides = {}): FlowRunEvent {
     planPath: '/notes/pi-my-rifle-ext/2026-12-05-8w15/plan.md',
     rubricPath: '/rubrics/flow-eval-rubric.json',
   }
+  if (overrides.noteWritten !== undefined) {
+    event.noteWritten = overrides.noteWritten
+  }
+  return event
 }
 
 // --- plan-eval-record: isJournalOnlyEvent / journal-only route ---
@@ -703,6 +716,52 @@ test('round trip: recordRunEvent → readRunEvents → fold keeps every field in
       ['run-start', 'plan-eval-record'],
     )
     assert.deepEqual(latestPlanEvalSinceRunStart(events, 'PMR-8W15RT'), written)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// --- noteWritten (PMR-SVQK) — the flag the dedupe needs ---
+
+test('round trip: a record carrying noteWritten keeps the flag through the journal and the fold (PMR-SVQK)', async () => {
+  const dir = mkTmpDir('pi-flow-plan-eval-notewritten-')
+  try {
+    await recordRunEvent(
+      dir,
+      runStart('2026-12-04T09:00:00.000Z', 'PMR-SVQKRT'),
+    )
+    const landed = planEvalRecord({
+      ref: 'PMR-SVQKRT',
+      at: '2026-12-04T10:00:00.000Z',
+      trigger: 'auto',
+      noteWritten: true,
+    })
+    // The later record models the failure this ticket fixes: scored, but
+    // the aven note write missed (noteWritten false).
+    const missed = planEvalRecord({
+      ref: 'PMR-SVQKRT',
+      at: '2026-12-04T10:05:00.000Z',
+      trigger: 'auto',
+      score: 60,
+      threshold: 70,
+      passed: false,
+      noteWritten: false,
+    })
+    await recordRunEvent(dir, landed)
+    await recordRunEvent(dir, missed)
+    const events = await readRunEvents(dir, 'PMR-SVQKRT')
+    assert.ok(events)
+    assert.deepEqual(
+      events.map((event) => event.kind),
+      ['run-start', 'plan-eval-record', 'plan-eval-record'],
+    )
+    // Both shapes survive the lenient journal parse with the flag intact.
+    assert.equal(landed.noteWritten, true)
+    assert.equal(missed.noteWritten, false)
+    // The true-latest fold returns the record as-is, flag included.
+    const latest = latestPlanEvalSinceRunStart(events, 'PMR-SVQKRT')
+    assert.deepEqual(latest, missed)
+    assert.equal(latest?.noteWritten, false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

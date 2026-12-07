@@ -189,10 +189,34 @@ const AVEN_CWD_RULE =
 // PLAN_FEATURE_KEYS).
 function featureSummary(features: PlanFeatureSet): string {
   const parts: string[] = []
-  parts.push(`jiraRefs=${features.jiraRefs ? 'on' : 'off'}`)
-  parts.push(`avenDirectRead=${features.avenDirectRead ? 'on' : 'off'}`)
-  parts.push(`epicCreation=${features.epicCreation ? 'on' : 'off'}`)
-  parts.push(`oneshotRouting=${features.oneshotRouting ? 'on' : 'off'}`)
+  let jiraRefs: string
+  if (features.jiraRefs) {
+    jiraRefs = 'on'
+  } else {
+    jiraRefs = 'off'
+  }
+  parts.push(`jiraRefs=${jiraRefs}`)
+  let avenDirectRead: string
+  if (features.avenDirectRead) {
+    avenDirectRead = 'on'
+  } else {
+    avenDirectRead = 'off'
+  }
+  parts.push(`avenDirectRead=${avenDirectRead}`)
+  let epicCreation: string
+  if (features.epicCreation) {
+    epicCreation = 'on'
+  } else {
+    epicCreation = 'off'
+  }
+  parts.push(`epicCreation=${epicCreation}`)
+  let oneshotRouting: string
+  if (features.oneshotRouting) {
+    oneshotRouting = 'on'
+  } else {
+    oneshotRouting = 'off'
+  }
+  parts.push(`oneshotRouting=${oneshotRouting}`)
   parts.push(`specPath=${features.specPath}`)
   return `Features(plan): ${parts.join(' ')}`
 }
@@ -518,7 +542,11 @@ ${autonomousPlanTail(ref, features.specPath)}`
 }
 
 // Part (6)+(7) unnumbered flavor: straight to the plan branch (no route
-// steps — today's work-prompt shape). AIDEV-NOTE: PMR-CPZK 4.1 — the
+// steps — today's work-prompt shape). PMR-M9D8 — the same text doubles as
+// the plan-branch step content in the fetch-only numbered shape
+// (avenDirectRead=on + oneshotRouting=false): without the route gate the
+// plan branch must not presuppose a confirmed verdict, and this flavor's
+// wording never does. AIDEV-NOTE: PMR-CPZK 4.1 — the
 // autonomous branches compose here too: the autonomy sections never depend
 // on oneshotRouting, and this unnumbered shape is the one the work loop
 // actually sends (work defaults have oneshotRouting=off).
@@ -623,12 +651,26 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
     planN = n
     n += 1
   }
-  let body: string
+  // AIDEV-NOTE: PMR-M9D8 — the numbered flavor keys on ANY composed step,
+  // not on the route steps alone: the ticket-fetch step (part 3) composes
+  // on avenDirectRead alone, so avenDirectRead=on + oneshotRouting=false
+  // renders it as step 1 with the plan branch numbered after it. Before
+  // this fix the branch gated on planN and silently dropped the fetch step
+  // for that combo, contradicting the part-3 docstring contract. The plan
+  // branch itself is ALWAYS present — it is the last step (planN) when the
+  // route gate composes, else the step after the fetch step.
+  let lastN = 0
   if (planN > 0) {
+    lastN = planN
+  } else if (fetchN > 0) {
+    lastN = fetchN + 1
+  }
+  let body: string
+  if (lastN > 0) {
     // Numbered steps: the plan branch is always the last step.
     const numbered: string[] = []
     let step = 1
-    while (step <= planN) {
+    while (step <= lastN) {
       let content: string
       if (step === fetchN) {
         content = fetchStep(input.ref)
@@ -639,18 +681,32 @@ export function buildPlanPrompt(input: PlanPromptInput): string {
       } else if (step === oneshotN) {
         content = oneshotStep(input.ref, autoRoute, confirmN, planN)
       } else {
-        if (features.epicCreation) {
-          content = planStepNumbered(
+        if (planN > 0) {
+          // The route gate confirmed the verdict, so the plan branch may
+          // presuppose it ("If confirmed as plan").
+          if (features.epicCreation) {
+            content = planStepNumbered(
+              input.ref,
+              input.mode,
+              yolo,
+              autonomous,
+              features,
+            )
+          } else {
+            content = planStepNumberedEpicOff(
+              input.ref,
+              yolo,
+              autonomous,
+              features,
+            )
+          }
+        } else {
+          // PMR-M9D8 — fetch-only numbering: no route gate ever ran, so
+          // the plan branch keeps the unnumbered (no "If confirmed as
+          // plan" presupposition) text as its step content.
+          content = planBranchUnnumbered(
             input.ref,
             input.mode,
-            yolo,
-            autonomous,
-            features,
-          )
-        } else {
-          content = planStepNumberedEpicOff(
-            input.ref,
-            yolo,
             autonomous,
             features,
           )

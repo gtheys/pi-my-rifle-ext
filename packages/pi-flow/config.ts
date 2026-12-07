@@ -249,10 +249,13 @@ const ModeConfigSchema = Type.Object(
     // readConfigFile boundary below (same posture as the OTLP coupling: not
     // in the schema, so the error message can name the key and the --yolo
     // alternative). Absent = false (gated run, unchanged default).
+    // PMR-ZNDM: the /flow entry gate reads the key work-scoped only —
+    // personal runs never gate on it (documented in the description so the
+    // editor hover states the resolved semantics).
     autonomous: Type.Optional(
       Type.Boolean({
         description:
-          'Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Personal mode must not set this (config error); personal ungated runs use --yolo',
+          'Always-on work autonomy (PMR-CPZK): true makes every work run autonomous — no --autonomous flag needed (the flag is the per-run alternative). Work-scoped read (PMR-ZNDM): the /flow entry gate reads it only for work-mode runs; personal runs never gate on it. Personal mode must not set this (config error); personal ungated runs use --yolo',
       }),
     ),
     features: Type.Optional(ModeFeaturesSchema),
@@ -877,7 +880,18 @@ export async function loadConfigWithOrigins(
   let mainPath: string | undefined
   if (mainRoot === undefined) mainPath = undefined
   else mainPath = path.join(mainRoot, CONFIG_DIR_NAME, 'pi-flow', 'config.json')
-  const merged: PiFlowConfig = { workRoots: [] }
+  // AIDEV-NOTE: PMR-JC49 — NO workRoots seed: workRoots is present in the
+  // merged view iff some config layer actually declared it. The retired
+  // `{ workRoots: [] }` seed (pre-PMR-M4D5 era, before workRoots went
+  // optional) fabricated a declaration, so a modes-only config (roots in
+  // modes.work.roots, no top-level workRoots) reached
+  // describeWorkRootsConflict as [] vs declared roots and threw
+  // "config is invalid" at every resolveModeRegistry read — /validate
+  // included. The single-file boundary pins modes-only configs as valid
+  // ("workRoots is now optional"); the merged layer must not contradict
+  // it. Registry reads treat an absent workRoots as "no alias declared"
+  // (conflict check null, alias fill skipped).
+  const merged: PiFlowConfig = {}
   const origins: LoadedConfig['origins'] = {}
   mergeLayer(merged, origins, 'global', await readConfigFile(globalPath))
   if (mainPath !== undefined) {

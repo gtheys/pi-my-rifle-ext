@@ -20,11 +20,16 @@
 // journaled validate slice in-flow (the loop's per-phase override),
 // built-in defaults for direct builder calls, live registry for standalone
 // /validate (commandPhaseInput). ocrScout composes nothing in this file —
-// it is a runtime flag (review/review.ts skipOcrScout). The yolo variant
+// it is a runtime flag (review/review.ts skipOcrScout / ocrDelegate —
+// PMR-D5R5 keyed the delegate onto the same flag). The yolo variant
 // stays yolo-bit-driven (never-flag list) and keeps the personal-default
 // shape; its 6a step reads the same basePin row, and PMR-CQ35 2.1 composes
 // the flowEval eval step into it identically for both A/B arms (journaled
-// snapshot — a mid-run config edit cannot flip it).
+// snapshot — a mid-run config edit cannot flip it). PMR-TC1G — the 6a
+// base-pin failure routes and the D3 integrity-failure route compose
+// autonomy-aware wording on the autonomous cluster body (route back via
+// the reviewed-at note, never "ask the human"); non-autonomous bytes stay
+// identical.
 
 import {
   type BasePin,
@@ -72,27 +77,67 @@ function buildDeltaReviewStep(ref: string): string {
 // construction. The integrity cross-check is
 // merge-base(HEAD, <flowbase branch>) === flowbasesha: it holds while the
 // branch is unrebased however far main advances; a difference means an early
-// rebase or base-merge — STOP and ask the human (never adopt the merge-base,
-// never include upstream commits). The integrity pin still NEVER resolves
-// against the base's upstream ref.
-function buildBasePinStep(basePin: BasePin): string {
+// rebase or base-merge — stop and surface it (ask the human on non-
+// autonomous runs; PMR-TC1G composes a route-back via the reviewed-at note
+// on autonomous ones; never adopt the merge-base, never include upstream
+// commits). The integrity pin still NEVER resolves against the base's
+// upstream ref.
+// AIDEV-NOTE: PMR-TC1G — autonomy-aware integrity wording (completes the
+// 04a7c1c sweep). The 6a failure routes (base mismatch, unresolvable <base>,
+// integrity cross-check difference, missing flowbasesha) used to compose
+// "STOP and ask the human" unconditionally, contradicting the AUTONOMOUS
+// header's no-human promise on autonomous cluster runs. The routes are now
+// composed branch-wise on the `autonomous` flag (same pattern as
+// d5MoreRoute / manualTestsStep): the autonomous variant records the failure
+// as an aven note carrying the PMR-69V8 "reviewed-at:" marker and STOPs —
+// the loop routes back to implement via the bounded blocker-retry loop.
+// ref is required because the autonomous route names the note target.
+// Default-absent autonomous=false keeps every non-autonomous composition
+// byte-identical (byte-guard pins in
+// test/validate-autonomous-integrity-wording.test.ts): the human-ladder body
+// and the yolo variant pass no flag — yolo is yolo-bit-driven and its own
+// never-ask contract sections surround this step (strict ticket scope: the
+// autonomous cluster body only).
+function buildBasePinStep(
+  basePin: BasePin,
+  ref: string,
+  autonomous?: boolean,
+): string {
+  let auto: boolean
+  if (autonomous === true) {
+    auto = true
+  } else {
+    auto = false
+  }
+  let mismatchRoute: string
+  if (auto) {
+    mismatchRoute = `record the mismatch as an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop (never call it a reviewer or tool error, never present the mismatch to the human and WAIT). If <base> cannot be resolved unambiguously, record that the same way and STOP — never proceed on an unpinned base.`
+  } else {
+    mismatchRoute = `ASK the human
+   — never call it a reviewer or tool error. If <base> cannot be resolved
+   unambiguously, STOP and ask the human.`
+  }
   const tail = `Record the SHA as BASE_SHA, then run \`git log BASE_SHA..HEAD --oneline\`
    and \`git diff --stat BASE_SHA..HEAD\`. Use this BASE_SHA for the review
    (7). The deviation gate resolves its own range (base recorded at worktree
    create) and reports the base SHA: if it differs from BASE_SHA, or the
-   range the reviewer describes differs from the recorded one, ASK the human
-   — never call it a reviewer or tool error. If <base> cannot be resolved
-   unambiguously, STOP and ask the human.`
+   range the reviewer describes differs from the recorded one, ${mismatchRoute}`
   if (basePin === 'recorded-sha-integrity') {
+    let integrityRoute: string
+    if (auto) {
+      integrityRoute = `record that as an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop; never present the mismatch to the human and WAIT, never treat the merge-base as the new base, never review upstream commits as flow work. If flowbasesha is missing or unresolvable, record that the same way and STOP.`
+    } else {
+      integrityRoute = `STOP and ask the human — never treat the merge-base as
+   the new base, never review upstream commits as flow work. If flowbasesha is
+   missing or unresolvable, STOP and ask the human.`
+    }
     return `6a. Pin the diff base ONCE, before the review gate: BASE_SHA is the
    creation-time flow base SHA recorded at worktree create — read it with
    \`git config branch.$(git branch --show-current).flowbasesha\`. Integrity
    cross-check: \`git merge-base HEAD $(git config branch.$(git branch --show-current).flowbase)\`
    must EQUAL BASE_SHA — it does while the branch is unrebased, however far
    main advances. If it differs, the branch was rebased or the base was merged
-   into it mid-flow: STOP and ask the human — never treat the merge-base as
-   the new base, never review upstream commits as flow work. If flowbasesha is
-   missing or unresolvable, STOP and ask the human. NEVER resolve against the
+   into it mid-flow: ${integrityRoute} NEVER resolve against the
    base's upstream ref: personal mode never pushes, so the upstream lags local
    main and would sweep unrelated commits into the review.
    ${tail}`
@@ -151,6 +196,9 @@ function buildBasePinStep(basePin: BasePin): string {
 // data row: buildBasePinStep(basePin) (the 6a step) and, through it, the
 // BASE_SHA the step-7 target clause pins (the clause exists because the
 // integrity pin is the recorded flowbase sha — PMR-DQ7Z and PMR-5NZB).
+// PMR-TC1G — the section threads the `autonomous` flag into the 6a step's
+// failure routes (buildBasePinStep); default-absent keeps the human-ladder
+// call site's bytes identical.
 // PMR-E3HC 3.2 resolved the
 // 3.1-era dangling reference: the deviation gate's D5 routing commentary
 // composes off the SAME landingRoute flag (see buildDeviationGateSection),
@@ -159,6 +207,7 @@ function buildReviewGateSection(
   basePin: BasePin,
   ref: string,
   landingRoute: boolean,
+  autonomous?: boolean,
 ): string {
   // AIDEV-NOTE: PMR-V31Z 1.1/1.2 — prompts are route-free: the landing step
   // below calls flow_land without a route (the tool param is optional,
@@ -169,7 +218,7 @@ function buildReviewGateSection(
     return `
 Review gate — run ONLY after validation has fully passed:
 
-${buildBasePinStep(basePin)}
+${buildBasePinStep(basePin, ref, autonomous)}
 7. Call the review tool on this change (the fresh-context reviewer) with target
    { type: "branch", branch: BASE_SHA } — the tool accepts any ref, and the
    pinned SHA keeps the reviewer range identical to 6a even on a legacy
@@ -214,7 +263,7 @@ ${buildDeltaReviewStep(ref)}
   return `
 Review gate — run ONLY after validation has fully passed:
 
-${buildBasePinStep(basePin)}
+${buildBasePinStep(basePin, ref, autonomous)}
 7. Call the review tool on this change (the fresh-context reviewer). When it returns,
    write the review artifact's verdict as machine-readable lines — exactly
    one line "blockers_count: <N>" (N = number of must-fix blockers, integer,
@@ -370,6 +419,23 @@ ends the validate phase`
      HEAD>") and STOP — do not land. The flow loop re-runs implement
      automatically and points the agent at that note.`
   }
+  // AIDEV-NOTE: PMR-TC1G — D3's base-integrity failure route is composed
+  // like d5MoreRoute above (the 04a7c1c sweep fixed D5 and cluster step 5
+  // but missed this sentence): non-autonomous keeps the ask-the-human bytes
+  // byte-for-byte; autonomous records the mismatch as an aven note carrying
+  // the PMR-69V8 "reviewed-at:" marker and STOPs — the loop routes back to
+  // implement via the bounded blocker-retry loop. "Await its result." stays
+  // the shared suffix in both variants: it waits on the deviation_review
+  // tool call, never on a human. Byte-guard pins live in
+  // test/validate-autonomous-integrity-wording.test.ts.
+  let d3IntegrityRoute: string
+  if (autonomousRoute) {
+    d3IntegrityRoute = `if it differs, or the tool errors on a missing base / empty range, record the mismatch as an aven note on ${ref} (append "reviewed-at: <git rev-parse HEAD>") and STOP — in an autonomous run the loop routes back to implement via the blocker-retry loop; never present the mismatch to the human and WAIT (there is no human gate in an autonomous run)`
+  } else {
+    d3IntegrityRoute = `if it
+   differs, or the tool errors on a missing base / empty range, STOP and ask
+   the human`
+  }
   // AIDEV-NOTE: PMR-ZV9Y 1.2 step registry — the lettered deviation steps in
   // the template below bind 1:1 to flow/steps.ts STEP_REGISTRY names, so a
   // future rename there must be reflected here (and vice versa). This section
@@ -396,9 +462,7 @@ D3. Run the deviation reviewer: call the deviation_review tool with
    mode="${mode}", the resolved spec text (D1) and the mined aven notes (D2).
    Do NOT pass a diff or commit messages: the tool resolves the base, diff
    and commits itself in the flow worktree and reports the base SHA and
-   range in its result. Compare that base SHA to BASE_SHA (6a); if it
-   differs, or the tool errors on a missing base / empty range, STOP and ask
-   the human. Await its result.
+   range in its result. Compare that base SHA to BASE_SHA (6a); ${d3IntegrityRoute}. Await its result.
 D4. Read the tool result. The tool already parses the artifact STRICTLY
    (deviations_count contract). An ERROR tool result (spawn failure or
    malformed artifact) means re-run deviation_review — NEVER treat it as 0
@@ -601,7 +665,7 @@ no acli). There is NO human code-review gate in a yolo run.
 ${evalBlock}
 Review gate — run ONLY after the tests have passed:
 
-${buildBasePinStep(features.basePin)}
+${buildBasePinStep(features.basePin, ref)}
 7. Call the review tool on this change (the fresh-context reviewer) with target
    { type: "branch", branch: BASE_SHA } — the pinned SHA keeps the reviewer
    range identical to 6a even on a legacy worktree without a recorded flow
@@ -701,9 +765,10 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
   // personal 'human'). Cross-mode compositions are deliberate: a work
   // config with humanGate='human' gets the human body; a personal config
   // with humanGate='cluster' gets the devctl body, whose steps 2-3 embed
-  // whatever scriptsDir the caller passes (the flow-level workRoots /
-  // scriptsDir block stays mode-keyed and unchanged, so flow-driven
-  // personal runs never reach that body via phase-prompts). The gate
+  // whatever scriptsDir the caller passes (since PMR-P6X1 the flow-level
+  // scriptsDir resolution in phase-prompts keys on THIS row too: the dir
+  // resolves — or workRoots block loudly — exactly when 'cluster' composes,
+  // whatever the mode; 'human' always composes null). The gate
   // sections no longer ride the mode argument for the base pin: the 6a
   // step is basePin-row-keyed (PMR-E3HC 3.3). Only the D3
   // deviation_review tool param prose still names the mode (the tool
@@ -838,7 +903,7 @@ ${evalBlock}${buildCompletionRule(features.evidenceComment)}
 On ANY step failure: STOP. Write the failing step's name and its full failing
 output as an aven note on ${input.ref}, and report the failure to the human.
 Never continue past a failed step, never mark the phase validated.
-${buildReviewGateSection(features.basePin, input.ref, features.landingRoute)}
+${buildReviewGateSection(features.basePin, input.ref, features.landingRoute, autonomous)}
 ${buildDeviationGateSection(
   input.mode,
   input.ref,

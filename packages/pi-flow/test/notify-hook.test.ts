@@ -384,6 +384,161 @@ test('sink: a module namespace without the consumed surface notes once', async (
   assert.deepEqual(fake.dispatched, [])
 })
 
+// --- PMR-DNF3 3.1: identity-line composition in the sink ------------------
+
+// AIDEV-NOTE: PMR-DNF3 3.1 — the identity types are DERIVED from the module
+// type (which itself is a type-only reference to '@gtheys/rifle-batteries/
+// notify'), so this file stays free of a static edge on the package and the
+// fakes cannot drift from the published signatures.
+type GatherIdentityFn = NonNullable<DesktopNotifyModule['gatherIdentity']>
+type IdentityArgs = Parameters<GatherIdentityFn>[0]
+type IdentityParts = Awaited<ReturnType<GatherIdentityFn>>
+
+/**
+ * PMR-DNF3 3.1 — an EXTENDED fake module: the identity surface beside the
+ * consumed 5.1 members. `gatherIdentity` captures its args and resolves the
+ * fixed `parts`; `buildIdentityLine` mirrors rifle-batteries' pinned format
+ * (labeled segments joined with ' · ', absent ones omitted, all-absent '') so
+ * the body assertions below are literal.
+ */
+function identityNotifyFake(parts: IdentityParts) {
+  const identityArgs: IdentityArgs[] = []
+  const dispatched: { summary: string; body: string }[] = []
+  const notes: { ref: string; error: string }[] = []
+  const module: DesktopNotifyModule = {
+    loadConfig: async () => ({ desktop: { enabled: true } }),
+    dispatchNotification: async (_config, summary, body) => {
+      dispatched.push({ summary, body })
+    },
+    gatherIdentity: async (args) => {
+      identityArgs.push(args)
+      return parts
+    },
+    buildIdentityLine: (lineParts) => {
+      const segments: string[] = []
+      if (lineParts.repo !== undefined) {
+        segments.push(`repo ${lineParts.repo}`)
+      }
+      if (lineParts.branch !== undefined) {
+        segments.push(`branch ${lineParts.branch}`)
+      }
+      if (lineParts.session !== undefined) {
+        segments.push(`session ${lineParts.session}`)
+      }
+      if (lineParts.pane !== undefined) {
+        segments.push(`pane ${lineParts.pane}`)
+      }
+      return segments.join(' · ')
+    },
+  }
+  return { module, identityArgs, dispatched, notes }
+}
+
+/** A bare sink over the EXTENDED fake, with the optional sessionName dep. */
+function identitySink(
+  fake: ReturnType<typeof identityNotifyFake>,
+  sessionName?: () => string | undefined,
+): (event: StateChange) => void {
+  return createNotifySink({
+    desktop: () => true,
+    cwd: () => SESSION_CWD,
+    sessionName,
+    loadModule: async () => fake.module,
+    onNote: (ref, error) => {
+      fake.notes.push({ ref, error })
+    },
+  })
+}
+
+test('sink: identity module + sessionName dep → body gains the identity line (PMR-DNF3 3.1)', async () => {
+  const fake = identityNotifyFake({
+    repo: 'salaryhero-api',
+    branch: 'feat/dnf3',
+    session: 'triage',
+    pane: 'pane-7',
+  })
+  const sink = identitySink(fake, () => 'triage')
+
+  sink(WAITING_HUMAN)
+  await settle()
+
+  // The summary stays byte-identical (the grep prefix); the identity line is
+  // appended to the BODY only, on its own line.
+  assert.deepEqual(fake.dispatched, [
+    {
+      summary: 'pi-flow PMR-ZV9Y: waiting_human',
+      body:
+        'answer the code_review ask (pass/fail in this session) — reason: code_review_pending\n' +
+        'repo salaryhero-api · branch feat/dnf3 · session triage · pane pane-7',
+    },
+  ])
+  assert.equal(fake.identityArgs.length, 1)
+  assert.equal(fake.identityArgs[0].cwd, SESSION_CWD)
+  assert.equal(fake.identityArgs[0].sessionName, 'triage')
+  assert.equal(fake.identityArgs[0].env, process.env)
+  assert.deepEqual(fake.notes, [])
+})
+
+test('sink: no sessionName dep → gatherIdentity sees sessionName undefined, repo/branch/pane still compose (PMR-DNF3 3.1)', async () => {
+  const fake = identityNotifyFake({ repo: 'r', branch: 'b', pane: 'p' })
+  const sink = identitySink(fake)
+
+  sink(HALTED)
+  await settle()
+
+  assert.equal(fake.identityArgs.length, 1)
+  assert.equal(fake.identityArgs[0].sessionName, undefined)
+  assert.deepEqual(fake.dispatched, [
+    {
+      summary: 'pi-flow PMR-ZV9Y: halted',
+      body: 'reason: label_miss — recover with /flow PMR-ZV9Y\nrepo r · branch b · pane p',
+    },
+  ])
+})
+
+test('sink: OLD module without the identity functions → plain body, no note, channel stays on (PMR-DNF3 ISC-10)', async () => {
+  // The EXISTING unmodified fixture (notifyFake's module has no identity
+  // members) plus the new sessionName dep: the feature-check must take the
+  // no-identity path — a version-skewed published module degrades the LINE,
+  // never the channel (no TypeError into the catch, no onNote, still live).
+  const fake = notifyFake()
+  const sink = sinkWith(fake, { sessionName: () => 'triage' })
+
+  sink(WAITING_HUMAN)
+  await settle()
+  sink(HALTED)
+  await settle()
+
+  assert.deepEqual(fake.dispatched, [
+    {
+      summary: 'pi-flow PMR-ZV9Y: waiting_human',
+      body: 'answer the code_review ask (pass/fail in this session) — reason: code_review_pending',
+    },
+    {
+      summary: 'pi-flow PMR-ZV9Y: halted',
+      body: 'reason: label_miss — recover with /flow PMR-ZV9Y',
+    },
+  ])
+  assert.deepEqual(
+    fake.notes,
+    [],
+    'a missing identity surface is not a failure',
+  )
+})
+
+test('sink: gatherIdentity returns {} → empty line → plain body, no trailing newline (PMR-DNF3 3.1)', async () => {
+  const fake = identityNotifyFake({})
+  const sink = identitySink(fake, () => 'triage')
+
+  sink(WAITING_HUMAN)
+  await settle()
+
+  assert.equal(fake.identityArgs.length, 1, 'the identity path still ran')
+  assert.equal(fake.dispatched.length, 1)
+  assert.equal(fake.dispatched[0].body, notifyBody(WAITING_HUMAN))
+  assert.ok(!fake.dispatched[0].body.includes('\n'), 'no empty line appended')
+})
+
 // --- composition into createTelemetryHandlers -----------------------------
 
 test('waiting_human through the fan-out notifies with the expected-action body', async () => {

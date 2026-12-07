@@ -279,11 +279,13 @@ export interface ModeDefinition {
 }
 
 /**
- * Built-in mode defaults (absent `modes` block = today exactly). roots are
- * empty — work's roots are filled by the legacy workRoots alias;
- * artifactRoot is absent everywhere = repo-local fallback. Never mutate:
- * resolveModeRegistry builds fresh copies.
+ * The fully-resolved per-phase feature record for one mode
+ * (ModeDefinition.features): plan/implement/validate/feedback slices, every
+ * key of every slice present. The form threaded through prompt inputs, the
+ * resume seed merge and the run-start journal write seam.
  */
+export type ModeFeatures = ModeDefinition['features']
+
 /**
  * Built-in mode defaults (absent `modes` block = today exactly). roots are
  * empty — work's roots are filled by the legacy workRoots alias;
@@ -296,14 +298,6 @@ export interface ModeDefinition {
  * the basePin rows preserve the retired MODE_PROFILE.baseResolution values
  * verbatim (PMR-E3HC 5.1 removed the profile row).
  */
-/**
- * The fully-resolved per-phase feature record for one mode
- * (ModeDefinition.features): plan/implement/validate/feedback slices, every
- * key of every slice present. The form threaded through prompt inputs, the
- * resume seed merge and the run-start journal write seam.
- */
-export type ModeFeatures = ModeDefinition['features']
-
 export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
   work: {
     roots: [],
