@@ -1687,6 +1687,30 @@ describe('checkPiShadow', () => {
     }
   })
 
+  // AIDEV-NOTE: PMR-BW61 regression — a shims-SUFFIX dir (e.g.
+  // ~/.local/share/mise/shims-backup) must NOT classify as mise-managed:
+  // the shims match requires a directory boundary, so the warn-only row
+  // fires instead of the false pass.
+  it('warns on a mise shims-suffix dir (no directory boundary)', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'rifle-doctor-shimssuffix-'))
+    const dir = path.join(root, 'mise', 'shims-backup')
+    await mkdir(dir, { recursive: true })
+    const stub = path.join(dir, 'pi')
+    await writeFile(stub, '#!/bin/sh\n', 'utf8')
+    await chmod(stub, 0o755)
+    try {
+      await withEnv({ pathDirs: [dir] }, async (env) => {
+        const row = expectSingleRow(checkPiShadow(env))
+        expect(row.id).toBe('pi shadow')
+        expect(row.status).toBe('warn')
+        expect(row.detail).toContain(path.join(dir, 'pi'))
+        expect(row.detail).toContain('outside the distro checkout and mise')
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('passes when PATH resolves pi through the mise shims dir', async () => {
     const shims = await makeMiseShimsPiDir()
     try {
