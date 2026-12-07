@@ -99,6 +99,8 @@ Minimal homelab setup:
 
 If your ntfy topic requires access control, prefer the `PI_NTFY_TOKEN` environment variable over putting the token in the config file.
 
+Note that the sudo approval ping includes the root command's first line (truncated at 120 characters) in the ntfy body whenever this section is configured — keep `serverUrl` on a private/tailnet-reachable host, since command lines can contain passwords or tokens.
+
 All channels are best-effort: an unreachable ntfy server or missing `notify-send` never interrupts a Pi session. A present-but-malformed config file is reported as an error at session start instead of being silently ignored.
 
 ## Library subpath (`./notify`)
