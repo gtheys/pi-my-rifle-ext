@@ -9,6 +9,12 @@
 // PMR-M4D5: the LAST run-start's plan-feature snapshot is seeded too, so a
 // restart of a live run re-journals the FROZEN set instead of re-resolving
 // edited config.
+
+// AIDEV-NOTE: PMR-MJ3Q — value import of a type + pure helpers: the resume seed
+// mirrors the policy READER (flow/ask-policy.ts) exactly, the same way it
+// mirrors the feature reader. ask-policy.ts imports run-state.ts, never this
+// module, so no cycle.
+import { type AskPolicyRule, askPolicyFromEvents } from '../flow/ask-policy.ts'
 import type { ModeFeatures } from '../mode-registry.ts'
 import {
   type FlowRunEvent,
@@ -54,9 +60,37 @@ export interface FlowResumeSeed {
    * still leaves features unset — the fresh resolution applies.
    */
   features?: Partial<ModeFeatures>
+  /**
+   * AIDEV-NOTE: PMR-MJ3Q — the LAST run-start's frozen ask-answer policy, the
+   * exact mirror of askPolicyFromEvents (the reader the interceptor uses):
+   * a valid list (possibly EMPTY for a run that started before the policy
+   * existed, or with an empty config) is carried so a restart re-journals the
+   * frozen rules instead of re-resolving an edited config; a CORRUPT snapshot
+   * or a journal with no run-start leaves this unset (undefined), so the fresh
+   * resolution applies — the same fail-closed parity the features slice keeps
+   * with runPhaseFeaturesFromEvents.
+   */
+  askPolicy?: AskPolicyRule[]
 }
 
 const NON_TERMINAL: readonly LoopRunStatus[] = ['running', 'paused']
+
+/**
+ * AIDEV-NOTE: PMR-MJ3Q — the ref the policy fold keys on. One journal file IS
+ * one ref (runStatePath(agentDir, ref)), so the last run-start's ref is the
+ * run's ref; the param exists on askPolicyFromEvents for the interceptor, which
+ * keys on the LOOP's active ref instead. Empty events → '' → the fold answers
+ * null (no run-start) → nothing seeds.
+ */
+function lastRunStartRef(events: readonly FlowRunEvent[]): string {
+  let ref = ''
+  for (const event of events) {
+    if (event.kind === 'run-start') {
+      ref = event.ref
+    }
+  }
+  return ref
+}
 
 export function resumeSeedFromEvents(
   events: FlowRunEvent[] | null,
@@ -89,6 +123,13 @@ export function resumeSeedFromEvents(
     // resolution applies, exactly what the readers answer (fail-closed
     // parity; a fully corrupt last record seeds nothing at all).
     const frozen = runPhaseFeaturesFromEvents(events)
+    // PMR-MJ3Q — the policy freeze carrier: last run-start wins, INCLUDING its
+    // null (a corrupt LAST snapshot unsets the seed — never an EARLIER run's
+    // rules — the same fail-closed parity the features fold keeps above).
+    const frozenPolicy = askPolicyFromEvents(events, lastRunStartRef(events))
+    if (frozenPolicy !== null) {
+      seed.askPolicy = frozenPolicy
+    }
     if (frozen.plan !== null) {
       if (features === null) features = {}
       features.plan = frozen.plan
@@ -223,6 +264,31 @@ export function mergeSeedFeatures(
     merged.feedback = seedFeatures.feedback
   }
   return merged
+}
+
+/**
+ * AIDEV-NOTE: PMR-MJ3Q — the /flow handler's policy-freeze override at the
+ * run-start write, the exact sibling of mergeSeedFeatures: the JOURNALED rules
+ * (seed.askPolicy, folded by resumeSeedFromEvents) win over the freshly
+ * resolved config list, INCLUDING the empty list — so a run that started with
+ * no policy stays "never auto-answer" across a restart even after the operator
+ * adds rules mid-flow, and a restart of a policy run keeps its rules after they
+ * are edited away. Only a corrupt snapshot / no run-start (seed.askPolicy
+ * unset) falls through to the fresh resolution. Extracted pure so tests
+ * exercise exactly what the handler merges before it journals run-start.
+ */
+export function mergeSeedAskPolicy(
+  fresh: AskPolicyRule[],
+  seed: FlowResumeSeed,
+): AskPolicyRule[] {
+  if (seed.askPolicy === undefined) {
+    return fresh
+  }
+  return seed.askPolicy.map((rule) => ({
+    id: rule.id,
+    pattern: rule.pattern,
+    answer: rule.answer,
+  }))
 }
 
 /**

@@ -9,6 +9,12 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import type { AnswerChoice } from './aven/client.ts'
+// AIDEV-NOTE: PMR-MJ3Q — TYPE-ONLY import on purpose: the ask-policy semantics
+// (rule shape, validator, snapshot/fold readers) live in flow/ask-policy.ts,
+// which imports run-state.ts VALUES; `import type` erases at runtime so the
+// journal gains no value edge back (no cycle). Same shape as the
+// AnswerChoice/aven-client edge above.
+import type { AskPolicyRule } from './flow/ask-policy.ts'
 import type { FlowReason, FlowState } from './flow/vocabulary.ts'
 import { FLOW_REASONS, FLOW_STATES } from './flow/vocabulary.ts'
 // AIDEV-NOTE: PMR-XAS2 — MAX_ATTEMPTS (3) is the flow_run_attempt budget
@@ -218,6 +224,23 @@ export type FlowRunEvent =
        * journal parsing is lenient and would otherwise silently no-op them.
        */
       features?: PhaseFeatureSnapshots
+      /**
+       * AIDEV-NOTE: PMR-MJ3Q — the ask-answer policy freeze AT run-start: the
+       * resolved `yoloAskPolicy` rules (config.ts) the run will answer known
+       * asks with, journaled so a mid-flow config edit cannot change what a
+       * live yolo run auto-answers (the features/variant freeze contract; the
+       * freeze boundary rule in AGENTS.md). Additive only — the projection
+       * ignores it (applyEvent's run-start fold builds its state from fixed
+       * fields, pinned by test/ask-policy.test.ts), and the key is OMITTED for
+       * a default-config run (askPolicySnapshotForJournal returns undefined for
+       * an empty list, same discipline as title/oneshot/features), so
+       * pre-MJ3Q run-start lines stay byte-identical and old journals (no key)
+       * stay valid. ABSENT means the run is FROZEN at "never auto-answer" —
+       * askPolicyFromEvents resolves an absent key to the empty list, NOT to
+       * live config. Readers/validators: flow/ask-policy.ts
+       * (askPolicyFromEvents / isAskPolicyRule, fail-closed).
+       */
+      askPolicy?: AskPolicyRule[]
     }
   | {
       kind: 'phase-start'
@@ -587,6 +610,27 @@ export type FlowRunEvent =
     }
   | {
       /**
+       * AIDEV-NOTE: PMR-MJ3Q — one ask the journaled yolo ask-answer policy
+       * resolved WITHOUT a human. JOURNAL-ONLY (isJournalOnlyEvent membership,
+       * the eval-record/review-verdict precedent): the projection never models
+       * it and old readers ignore the unknown kind (PMR-Z2K7); the batch report
+       * scans the raw journal for what an arm auto-answered and with which
+       * rule. `ruleId` is the audit key — the writer appends this line BEFORE
+       * delivering the answer (flow/ask-policy.ts), so an arm never carries an
+       * unexplained answer. `question`/`answer` are the matched ask text and
+       * the fixed policy answer as delivered, so a replay can diff arms.
+       */
+      kind: 'ask-answer'
+      at: string
+      ref: string
+      ruleId: string
+      question: string
+      answer: string
+      /** The blocked ask's tool call id (the correlation key in the session). */
+      toolCallId: string
+    }
+  | {
+      /**
        * AIDEV-NOTE: PMR-VDVJ — effect declaration: journaled BEFORE a
        * side-effecting action may run (push / pr create / worktree create /
        * remove / workspace close). Carries the recovery recipe so undo
@@ -628,6 +672,10 @@ export type FlowRunEvent =
  * PMR-RFYW: 'review-verdict' and 'deviation-verdict' join for the same reason —
  * the validate gates' structured route-back evidence, scanned by the pure
  * gateVerdictsFromEvents fold; the projection never models either.
+ * PMR-MJ3Q: 'ask-answer' joins for the same reason — the journaled yolo
+ * ask-policy audit line (which rule answered which ask, as delivered) is
+ * append-only batch evidence; the projection never models it, and the freeze
+ * record itself (run-start `askPolicy`) is a JOURNALED field, never projected.
  */
 type JournalOnlyKind =
   | 'main-session'
@@ -639,6 +687,7 @@ type JournalOnlyKind =
   | 'plan-eval-record'
   | 'review-verdict'
   | 'deviation-verdict'
+  | 'ask-answer'
 
 export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
   const kinds: JournalOnlyKind[] = [
@@ -651,6 +700,7 @@ export function isJournalOnlyEvent(event: FlowRunEvent): boolean {
     'plan-eval-record',
     'review-verdict',
     'deviation-verdict',
+    'ask-answer',
   ]
   return kinds.some((k) => k === event.kind)
 }

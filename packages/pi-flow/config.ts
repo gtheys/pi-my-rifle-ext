@@ -18,6 +18,9 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { type Static, type TLiteral, type TUnion, Type } from 'typebox'
 import { Value } from 'typebox/value'
+// AIDEV-NOTE: PMR-MJ3Q — type-only edge (no runtime cycle): the rule shape the
+// schema validates is the same shape flow/ask-policy.ts matches with.
+import type { AskPolicyRule } from './flow/ask-policy.ts'
 import {
   BASE_PINS,
   describeWorkRootsConflict,
@@ -58,6 +61,35 @@ function literalUnion<T extends string>(
   const literals = members.map((member) => Type.Literal(member))
   return Type.Union(literals as [TLiteral<T>, ...TLiteral<T>[]], options)
 }
+
+// AIDEV-NOTE: PMR-MJ3Q — one yolo ask-answer rule (config.ts owns the SHAPE,
+// flow/ask-policy.ts owns the SEMANTICS: substring matching, the run-start
+// freeze snapshot and the tool_call interceptor). STRICT object, so an unknown
+// key (a `flags` or `regex` field someone invents) is a config error naming the
+// key path instead of a silently inert rule.
+const AskPolicyRuleSchema = Type.Object(
+  {
+    id: Type.String({
+      minLength: 1,
+      description:
+        'Stable rule id journaled with every auto-answer (ask-answer{ruleId}) so a replay can be audited rule-by-rule',
+    }),
+    pattern: Type.String({
+      minLength: 1,
+      description:
+        'Case-insensitive substring of the ask question text; first matching rule in list order wins',
+    }),
+    answer: Type.String({
+      minLength: 1,
+      description:
+        'The fixed answer text delivered to the phase agent for a matching ask',
+    }),
+  },
+  {
+    description: 'One yolo ask-answer rule; unknown keys are config errors',
+    additionalProperties: false,
+  },
+)
 
 const ModeFeaturesSchema = Type.Object(
   {
@@ -326,6 +358,24 @@ export const PiFlowConfigSchema = Type.Object({
     Type.Boolean({
       description:
         'Run /flow phases without confirmation gates (personal mode only — work-mode runs refuse yolo at loop start). Only applies when the --yolo flag is absent on the /flow invocation — an explicit flag wins over config',
+    }),
+  ),
+  // AIDEV-NOTE: PMR-MJ3Q — the yolo ask-answer POLICY SOURCE. STRICT rules
+  // array (unknown key / missing key / empty string / wrong type is a config
+  // error naming the key path — test/ask-policy.test.ts), because a malformed
+  // auto-answer rule is exactly the case that must never be silently ignored:
+  // it would silently change what an unattended batch answers. The list ORDER IS
+  // priority (first case-insensitive substring match on the ask question wins),
+  // and NOTHING here is consulted live: the /flow entry resolves it ONCE and
+  // journals it on run-start (run-start `askPolicy`), so a mid-flow config edit
+  // cannot change a live run's answers (the freeze boundary rule in AGENTS.md).
+  // Pattern semantics are documented once, in flow/ask-policy.ts: a plain
+  // case-insensitive substring, deliberately not a regex.
+  yoloAskPolicy: Type.Optional(
+    Type.Array(AskPolicyRuleSchema, {
+      description:
+        'Yolo-only ask-answer rules (PMR-MJ3Q): ask_user_question calls whose question text contains `pattern` are answered with `answer` and journalled as ask-answer{ruleId}, WITHOUT paging a human, so batch/replay arms resolve known asks identically. First match in list order wins; case-insensitive substring on the question text. Policy misses, non-yolo runs and tool-owned (nested) asks still page the human. Resolved ONCE and frozen on the run-start journal — editing this list mid-flow changes nothing until the next run',
+      minItems: 0,
     }),
   ),
   viewerPlacement: Type.Optional(
@@ -840,6 +890,31 @@ export function resolveNotifySettings(config: Partial<PiFlowConfig>): {
   const enabled = config.notify?.desktop?.enabled
   if (enabled !== undefined) settings.desktop.enabled = enabled
   return settings
+}
+
+/**
+ * AIDEV-NOTE: PMR-MJ3Q — the typed read of `yoloAskPolicy`. Defaults to the
+ * EMPTY list (no rules = never auto-answer), so the config default equals the
+ * journal default (an absent run-start `askPolicy` key resolves to [] in
+ * flow/ask-policy.ts) and the two sides can never disagree about "off". Rules
+ * are copied out (fresh objects, never aliased to the config) because the
+ * snapshot is handed to the run-start journal write. This is the ONLY live
+ * config read of the policy: the /flow entry calls it ONCE and the journal is
+ * authoritative from there (freeze contract), so no gate/interceptor ever
+ * consults config directly.
+ */
+export function resolveYoloAskPolicy(
+  config: Partial<PiFlowConfig>,
+): AskPolicyRule[] {
+  const rules = config.yoloAskPolicy
+  if (rules === undefined) {
+    return []
+  }
+  return rules.map((rule) => ({
+    id: rule.id,
+    pattern: rule.pattern,
+    answer: rule.answer,
+  }))
 }
 
 /**

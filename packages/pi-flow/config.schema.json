@@ -357,6 +357,34 @@
       "type": "boolean",
       "description": "Run /flow phases without confirmation gates (personal mode only — work-mode runs refuse yolo at loop start). Only applies when the --yolo flag is absent on the /flow invocation — an explicit flag wins over config"
     },
+    "yoloAskPolicy": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "pattern", "answer"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable rule id journaled with every auto-answer (ask-answer{ruleId}) so a replay can be audited rule-by-rule"
+          },
+          "pattern": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Case-insensitive substring of the ask question text; first matching rule in list order wins"
+          },
+          "answer": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The fixed answer text delivered to the phase agent for a matching ask"
+          }
+        },
+        "description": "One yolo ask-answer rule; unknown keys are config errors",
+        "additionalProperties": false
+      },
+      "description": "Yolo-only ask-answer rules (PMR-MJ3Q): ask_user_question calls whose question text contains `pattern` are answered with `answer` and journalled as ask-answer{ruleId}, WITHOUT paging a human, so batch/replay arms resolve known asks identically. First match in list order wins; case-insensitive substring on the question text. Policy misses, non-yolo runs and tool-owned (nested) asks still page the human. Resolved ONCE and frozen on the run-start journal — editing this list mid-flow changes nothing until the next run",
+      "minItems": 0
+    },
     "viewerPlacement": {
       "anyOf": [
         {

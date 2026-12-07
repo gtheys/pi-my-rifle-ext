@@ -195,6 +195,7 @@ checkout) instead of machine-wide.
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no mode's `roots` match the git toplevel |
 | `avenWorkspace` | `string` | unset | Aven workspace name or key forced on every aven call pi-flow makes (skips cwd inference and the search fallback) |
 | `yolo` | `boolean` | `false` | Run `/flow` phases without confirmation gates. Only applies when the `--yolo` flag is absent on the invocation — an explicit flag wins over config |
+| `yoloAskPolicy` | `Array<{id, pattern, answer}>` | `[]` (never auto-answer) | Journaled ask-answer policy for yolo runs (PMR-MJ3Q). In a yolo run, an `ask_user_question` whose question text CONTAINS `pattern` (case-insensitive substring — deliberately not a regex) is answered with `answer` without paging a human; the first matching rule in list order wins and the call is journalled as `ask-answer{ruleId}`. A miss, a non-yolo run and a tool-owned (nested) ask still park on the human. Resolved ONCE at `/flow` start and frozen on the `run-start` journal — editing the list mid-flow changes nothing until the next run |
 | `viewerPlacement` | `"right" \| "below" \| "left" \| "above" \| "tab"` | unset (`/flow-view` prompts) | Default Herdr pane placement for `/flow-view` when no placement argument is given (PMR-JP37); unset = the command asks instead |
 | `landTestCommand` | `string[]` | detected, else `["bun","run","test"]` | Argv of the test command `flow_land` runs itself before authorizing a landing — the gate never trusts a claimed-green suite. When unset, the command is detected from repo signals in a fixed order: `bun.lock`/`bunfig.toml` → `bun run test`, `Cargo.toml` → `cargo test`, `package-lock.json` → `npm test`, `pnpm-lock.yaml` → `pnpm test`. The summary of every run names the command and its source (config / detection / default) |
 | `telemetry.enabled` | `boolean` | `false` | Master switch for OTLP telemetry. `false` or a missing `telemetry` block = the session probe subscribes to nothing, allocates nothing, makes no network calls |
@@ -282,6 +283,7 @@ checkout) instead of machine-wide.
   "defaultMode": "personal",
   "avenWorkspace": "personal",
   "yolo": false,
+  "yoloAskPolicy": [],
   "viewerPlacement": "right",
   "landTestCommand": ["bun", "run", "test"],
   "telemetry": {

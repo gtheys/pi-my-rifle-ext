@@ -48,6 +48,19 @@ export interface SettledTurnEvidence {
 export interface SettleEvidenceTracker {
   /** Open a fresh attempt window (called on phase-prompt injection). */
   begin(): void
+  /**
+   * AIDEV-NOTE: PMR-MJ3Q — the yolo ask policy answered an ask inside THIS
+   * window. The policy delivers its answer by BLOCKING the tool call (see
+   * flow/ask-policy.ts), so the transcript carries an `isError: true` result and
+   * askResultAnswered can never see it — without this feed a policy answer that
+   * ends the turn would halt `label_miss` instead of re-arming like the human
+   * answer it replaces. The interceptor seam calls it, so this stays a FACT from
+   * the owning seam (the same kind of input as observeSettled's abort flag), not
+   * an inference; the existing "real tool work after the answer drops the
+   * excuse" rule still clears it. This module stays pi-free: no import from
+   * ask-policy.ts (which reaches run-state.ts → the pi package).
+   */
+  observePolicyAnswer(): void
   /** Feed one Pi message (`message_end`); foreign shapes are ignored. */
   observeMessage(message: unknown): void
   /** Feed the settle signal itself (`agent_settled.aborted`). */
@@ -115,6 +128,11 @@ export function createSettleEvidenceTracker(): SettleEvidenceTracker {
   return {
     begin(): void {
       evidence = emptyEvidence()
+    },
+    observePolicyAnswer(): void {
+      evidence.observedTurn = true
+      evidence.toolCall = true
+      evidence.askAnswered = true
     },
     observeMessage(message: unknown): void {
       if (!isRecord(message)) return
