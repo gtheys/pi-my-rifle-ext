@@ -46,6 +46,8 @@ function setup(over: {
   pushThrows?: boolean
   /** PMR-30AC: fail this many pushes with HTTP 503, then succeed. */
   pushFailures?: number
+  /** PMR-CCJ2: exact push error string to return (overrides pushOk/503). */
+  pushError?: string
   /** PMR-2EGV: stored group body the purge read-back returns ('' = clean). */
   storedBody?: string
   readError?: string
@@ -74,6 +76,8 @@ function setup(over: {
       if (over.pushThrows) throw new Error('boom')
       order.push('push')
       pushed.push({ ref, body })
+      if (over.pushError !== undefined)
+        return { ok: false, error: over.pushError }
       if (over.pushOk === false) return { ok: false, error: 'HTTP 503' }
       if (failuresLeft > 0) {
         failuresLeft -= 1
@@ -149,6 +153,32 @@ test('auto push: gateway failure warns with the retry command, never throws', as
   await thrown.run(REF)
   assert.equal(thrown.notes[0].level, 'warning')
   assert.match(thrown.notes[0].message, /boom/)
+})
+
+// ---- PMR-CCJ2: only a genuine pushgateway 400 means "body rejected"
+
+const GATEWAY_400 =
+  'pushgateway responded 400 Bad Request: duplicate metric: see the pushgateway log'
+const PROXY_502_MENTIONING_400 =
+  'pushgateway responded 502 Bad Gateway: upstream returned 400'
+
+test('auto push: a non-400 push failure whose text mentions 400 keeps the --push retry advice', async () => {
+  const t = setup({ pushError: PROXY_502_MENTIONING_400 })
+  await t.run(REF)
+  assert.equal(t.notes.length, 1)
+  assert.equal(t.notes[0].level, 'warning')
+  assert.match(t.notes[0].message, /pushgateway responded 502/)
+  assert.match(t.notes[0].message, /\/flow-cost TP-9 --push to retry/)
+  assert.doesNotMatch(t.notes[0].message, /REJECTED/)
+})
+
+test('auto push: a genuine pushgateway 400 takes the body-invalid branch', async () => {
+  const t = setup({ pushError: GATEWAY_400 })
+  await t.run(REF)
+  assert.equal(t.notes.length, 1)
+  assert.equal(t.notes[0].level, 'warning')
+  assert.match(t.notes[0].message, /REJECTED the body as invalid/)
+  assert.doesNotMatch(t.notes[0].message, /--push to retry/)
 })
 
 // ---- PMR-2EGV 2.2: the guarded terminal purge on the done autopush
