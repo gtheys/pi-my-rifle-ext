@@ -69,7 +69,7 @@
 // pending/), so writing them does NOT violate the daemon-never-appends-
 // journal-events invariant above.
 
-import { promises as fsp, watch } from 'node:fs'
+import { existsSync, promises as fsp, watch } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -920,6 +920,116 @@ export function startLivenessTimer(
   })
 }
 
+// --- worktree-vanish watchdog (PMR-15WH) ---
+
+/** AIDEV-NOTE: PMR-15WH — the zombie-daemon root cause, verified live: pi-flow
+ *  daemons spawned from experiment worktrees kept running after the worktree
+ *  was REMOVED (their cwd deleted), and their ref'd liveness/reconcile timers
+ *  kept pushing metric groups (including stale `state="running"`) to the live
+ *  Pushgateway forever — phantom dashboard rows and false alerts; 10 such
+ *  zombies were found and killed by hand. The fix: the daemon self-exits when
+ *  its spawning worktree vanishes.
+ *
+ *  The GRACE is load-bearing: the check is `missThreshold` CONSECUTIVE
+ *  misses, not one — a transient rename/move (herdr re-layout, a tmpdir
+ *  dance) must not kill a live daemon whose cwd briefly resolves false.
+ *  `cwd` is captured ONCE by the caller at startup: `process.cwd()` itself
+ *  can THROW ENOENT once the directory is gone, so it is never called
+ *  per-tick. */
+export const WORKTREE_VANISH_DEFAULT_INTERVAL_MS = 15_000
+export const WORKTREE_VANISH_DEFAULT_MISS_THRESHOLD = 2
+
+export interface WorktreeVanishWatchdogOptions {
+  /** the spawning worktree's path, captured ONCE by the caller (process.cwd()
+   *  can throw ENOENT after the dir is deleted — never re-read it) */
+  cwd: string
+  /** seam: defaults to `fs.existsSync` */
+  exists?: (p: string) => boolean
+  /** seam: defaults to a real `setInterval`, deliberately UNREF'D — pollTimer
+   *  is the daemon's keepalive, and this watchdog must not prolong a shutdown
+   *  (nor keep the loop alive on its own) */
+  schedule?: (fn: () => void, ms: number) => ReconcileTimerHandle
+  intervalMs?: number
+  /** consecutive missing ticks before the worktree counts as vanished (the
+   *  transient-rename grace) */
+  missThreshold?: number
+  onVanish: () => void
+  log: (message: string) => void
+}
+
+/**
+ * Arms a single interval over `exists(cwd)`: a present cwd resets the miss
+ * counter, a missing one increments it, and `missThreshold` consecutive
+ * misses fire `onVanish` EXACTLY ONCE (then cancel the interval and stop
+ * ticking). Best-effort by construction: `exists` never throws in production
+ * (`fs.existsSync`), and a vanish fires the caller's shutdown path.
+ */
+export function startWorktreeVanishWatchdog(
+  options: WorktreeVanishWatchdogOptions,
+): ReconcileTimerHandle {
+  const exists = options.exists ?? existsSync
+  const schedule = options.schedule ?? scheduleWorktreeVanishWatchdog
+  const intervalMs = options.intervalMs ?? WORKTREE_VANISH_DEFAULT_INTERVAL_MS
+  const missThreshold =
+    options.missThreshold ?? WORKTREE_VANISH_DEFAULT_MISS_THRESHOLD
+
+  let handle: ReconcileTimerHandle | null = null
+  let cancelled = false
+  let vanished = false
+  let misses = 0
+
+  const tick = (): void => {
+    if (cancelled || vanished) return
+    if (exists(options.cwd)) {
+      misses = 0
+      return
+    }
+    misses += 1
+    if (misses < missThreshold) return
+    vanished = true
+    if (handle !== null) {
+      handle.cancel()
+      handle = null
+    }
+    options.log(
+      `spawning worktree ${options.cwd} vanished ` +
+        `(${missThreshold} consecutive misses) — daemon self-exiting`,
+    )
+    options.onVanish()
+  }
+
+  handle = schedule(tick, intervalMs)
+
+  return {
+    cancel(): void {
+      cancelled = true
+      if (handle !== null) {
+        handle.cancel()
+        handle = null
+      }
+    },
+    hasRef(): boolean {
+      if (handle === null) return false
+      return handle.hasRef()
+    },
+  }
+}
+
+/** Production scheduler: a real `setInterval`, deliberately UNREF'D. */
+function scheduleWorktreeVanishWatchdog(
+  fn: () => void,
+  ms: number,
+): ReconcileTimerHandle {
+  const timer = setInterval(fn, ms)
+  timer.unref()
+  return {
+    cancel: () => {
+      clearInterval(timer)
+    },
+    hasRef: () => timer.hasRef(),
+  }
+}
+
 function main(): void {
   const agentDir = process.env.PI_FLOW_AGENT_DIR ?? ''
   if (!path.isAbsolute(agentDir)) {
@@ -930,6 +1040,11 @@ function main(): void {
 
   const queue = createSerialQueue()
   const scanCache = createScanCache()
+
+  // PMR-15WH: the spawning worktree's path, captured ONCE here —
+  // process.cwd() can THROW ENOENT once the directory is deleted, so the
+  // watchdog never re-reads it per-tick.
+  const startupCwd = process.cwd()
 
   // Pidfile: the extension's lifecycle module (subtask 1.2) uses pid +
   // version + startedAt + agentDir for liveness and version-mismatch respawn.
@@ -1030,6 +1145,23 @@ function main(): void {
     },
     env: process.env,
   })
+  // AIDEV-NOTE: PMR-15WH — worktree-vanish watchdog. A daemon spawned from a
+  // herdr experiment worktree must self-exit when that worktree is REMOVED;
+  // otherwise its ref'd liveness/reconcile timers keep pushing stale metric
+  // groups to the live Pushgateway forever (10 zombies found and killed by
+  // hand). Unref'd interval (pollTimer stays the keepalive); two consecutive
+  // misses so a transient rename/move doesn't kill a live daemon.
+  const worktreeVanishWatchdog = startWorktreeVanishWatchdog({
+    cwd: startupCwd,
+    log: (message) => {
+      log(agentDir, message)
+    },
+    onVanish: () => {
+      log(agentDir, 'spawning worktree vanished — daemon self-exiting')
+      shutdown()
+      process.exit(0)
+    },
+  })
   try {
     const watcher = watch(runsDir(agentDir), (_event, filename) => {
       if (isJournalWatchEvent(filename)) schedule()
@@ -1046,6 +1178,7 @@ function main(): void {
     clearInterval(pollTimer)
     reconcile.cancel()
     liveness.cancel()
+    worktreeVanishWatchdog.cancel()
     log(agentDir, 'daemon stopping')
     // AIDEV-NOTE: best-effort pidfile unlink on clean shutdown (SIGTERM/SIGINT)
     // so a drained daemon doesn't leave a stale server.pid behind. A SIGKILL
