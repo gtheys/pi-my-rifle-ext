@@ -123,6 +123,16 @@ export interface ValidateFeatureSet {
   deviationGate: SpecPath
   /** Shared diff-base pin for buildBasePinStep + machine consumers. */
   basePin: BasePin
+  /**
+   * Work-mode delivery delegates to the sh-agentic platform (start/finish).
+   * AIDEV-NOTE: PMR-PEJH — default-off rollout (built-in: false for both
+   * modes). The flow_land backend path, the worktree create/bind platform
+   * paths, and the implement/feedback prompt variants read the JOURNALED
+   * validate snapshot (readRunPhaseFeatures), never live config. Cross-phase
+   * readers are deliberate: featuresSnapshotForJournal writes all four
+   * slices atomically in one run-start event, so the value is run-consistent.
+   */
+  shAgenticBackend: boolean
 }
 
 /** Closed key list of the validate feature registry — pinned by tests. */
@@ -134,6 +144,7 @@ export const VALIDATE_FEATURE_KEYS = [
   'humanGate',
   'deviationGate',
   'basePin',
+  'shAgenticBackend',
 ] as const
 
 export type ValidateFeatureKey = (typeof VALIDATE_FEATURE_KEYS)[number]
@@ -236,6 +247,7 @@ export function isValidateFeatureSnapshot(
   if (typeof v.ocrScout !== 'boolean') return false
   if (typeof v.landingRoute !== 'boolean') return false
   if (typeof v.flowEval !== 'boolean') return false
+  if (typeof v.shAgenticBackend !== 'boolean') return false
   if (!HUMAN_GATES.includes(v.humanGate as HumanGate)) return false
   if (!SPEC_PATHS.includes(v.deviationGate as SpecPath)) return false
   if (!BASE_PINS.includes(v.basePin as BasePin)) return false
@@ -322,6 +334,7 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         humanGate: 'cluster',
         deviationGate: 'jira-spec',
         basePin: 'recorded-sha',
+        shAgenticBackend: false,
       },
       feedback: {
         prGate: true,
@@ -352,6 +365,7 @@ export const BUILTIN_MODES: Record<ModeKey, ModeDefinition> = {
         humanGate: 'human',
         deviationGate: 'feature-plan',
         basePin: 'recorded-sha-integrity',
+        shAgenticBackend: false,
       },
       feedback: {
         prGate: false,
@@ -524,6 +538,9 @@ export function resolveModeRegistry(config: ModeRegistryConfig): ModeRegistry {
       }
       if (validateBlock.basePin !== undefined) {
         validate.basePin = validateBlock.basePin
+      }
+      if (validateBlock.shAgenticBackend !== undefined) {
+        validate.shAgenticBackend = validateBlock.shAgenticBackend
       }
     }
     const feedbackBlock = featureBlocks?.feedback

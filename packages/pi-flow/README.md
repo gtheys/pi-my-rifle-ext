@@ -190,6 +190,7 @@ checkout) instead of machine-wide.
 | `modes.<mode>.features.validate.deviationGate` | `"jira-spec" \| "feature-plan"` | work `"jira-spec"`, personal `"feature-plan"` | Spec source the validate prompt directs the agent to: `"jira-spec"` = Jira text + `resolve_spec_path`, `"feature-plan"` = plan-path/description |
 | `modes.<mode>.features.validate.basePin` | `"recorded-sha" \| "recorded-sha-integrity"` | work `"recorded-sha"`, personal `"recorded-sha-integrity"` | Shared diff-base pin for the review/deviation diff range and its machine consumers |
 | `modes.<mode>.features.validate.flowEval` | `boolean` | `false` (both modes) | Graded eval gate (PMR-XAS2): the validate prompt gains an eval step, the validate settle routes a below-threshold `flow_eval` score back to implement with `evalRoundSuffix` feedback (3-attempt journal budget, then the `eval_budget_exhausted` halt), and the `flow_eval` tool refuses while the journaled run says off |
+| `modes.<mode>.features.validate.shAgenticBackend` | `boolean` | `false` (both modes) | sh-agentic platform delivery (PMR-PEJH): work-mode delivery delegates to the sh-agentic platform (`sh-agentic start`/`finish`) — the `flow_land` backend path, the worktree create/bind platform paths, and the implement/feedback prompt variants read the journaled validate snapshot, never live config |
 | `modes.<mode>.features.feedback.prGate` | `boolean` | work `true`, personal `false` | Feedback-phase work steps: `/sonarqube` + `/pr-quality` triage (mechanical fixes committed, behavioral findings become new tasks) |
 | `modes.<mode>.features.feedback.prDelivery` | `boolean` | work `false`, personal `true` | Personal PR-delivery chain in feedback: `flow_land` → push → `gh pr create` → verify → notes → `flow_submit` |
 | `defaultMode` | `"work" \| "personal"` | `"personal"` | Fallback mode when no mode's `roots` match the git toplevel |
@@ -242,7 +243,8 @@ checkout) instead of machine-wide.
           "flowEval": false,
           "humanGate": "cluster",
           "deviationGate": "jira-spec",
-          "basePin": "recorded-sha"
+          "basePin": "recorded-sha",
+          "shAgenticBackend": false
         },
         "feedback": {
           "prGate": true,
@@ -271,7 +273,8 @@ checkout) instead of machine-wide.
           "flowEval": false,
           "humanGate": "human",
           "deviationGate": "feature-plan",
-          "basePin": "recorded-sha-integrity"
+          "basePin": "recorded-sha-integrity",
+          "shAgenticBackend": false
         },
         "feedback": {
           "prGate": false,

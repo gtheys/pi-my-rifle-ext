@@ -210,6 +210,12 @@ const ModeFeaturesSchema = Type.Object(
                 "Shared diff-base pin for buildBasePinStep + machine consumers: 'recorded-sha' or 'recorded-sha-integrity' (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')",
             }),
           ),
+          shAgenticBackend: Type.Optional(
+            Type.Boolean({
+              description:
+                'Work-mode delivery delegates to the sh-agentic platform (sh-agentic start/finish); consumers read the journaled validate snapshot, never live config (built-in: false for both modes)',
+            }),
+          ),
         },
         {
           description:
