@@ -2467,6 +2467,102 @@ test('feedback: ONE shared reviewFeedbackTriage section renders in both composit
   )
 })
 
+// AIDEV-NOTE: PMR-PEJH 4.1 — the shAgenticBackend flag composes the
+// platform variant of the prGate work section (feedback/prompt.ts): the
+// platform (not the gate tools) owns the PR, so the section replaces the
+// sonarqube/pr_quality steps with the pr-comments loop — fetch threads via
+// `sh-agentic pr-comments <run>` in bash (the run id is read from the
+// flow_land result and the `worktree: … run: <id>` note), triage with the
+// existing discipline, fix → test → SINGLE PLAIN git commit, flow_land
+// again (suite re-run + finish adopting the new head updates the PR),
+// flow_submit delivery evidence (prUrl from the flow_land result,
+// prMerged=false), then the usual flow_phase_complete close-out. The flag
+// rides the VALIDATE slice into the feedback prompt (featuresOf(input)
+// .validate in flow/phase-prompts.ts — the same deliberate cross-phase
+// read as 2.4: all four slices are journaled atomically at run start, so
+// the value is run-consistent). Flag-off bytes stay pinned by
+// WORK_FEEDBACK_EXPECTED / NON_YOLO_PERSONAL_FEEDBACK_PROMPT above.
+const workFeedbackValidateFlag = (
+  shAgenticBackend: boolean,
+): PhasePromptInput => ({
+  ...BASE,
+  mode: 'work',
+  features: {
+    ...BUILTIN_MODES.work.features,
+    validate: {
+      ...BUILTIN_MODES.work.features.validate,
+      shAgenticBackend,
+    },
+  },
+})
+
+test('feedback: shAgenticBackend composes the platform work-gate variant (PMR-PEJH 4.1)', async () => {
+  const result = await buildPhasePrompt(
+    'feedback',
+    workFeedbackValidateFlag(true),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  // (1) PR threads are fetched with sh-agentic pr-comments in bash; the run
+  // id comes from the flow_land result / the worktree: note.
+  assert.match(p, /`sh-agentic pr-comments <run>` in bash/)
+  assert.match(p, /flow_land result/)
+  assert.match(p, /worktree: .*run: <id>/)
+  // (2) the existing triage discipline stays (mechanical-fix vs new-task,
+  // non-blocking observations → review-feedback backlog tickets).
+  assert.match(p, /Mechanical findings \(severity minor, style, naming\)/)
+  assert.match(p, /NEVER ignore a comment/)
+  assert.match(p, /review-feedback/)
+  // (3) fix → test → single-plain commit (the platform commit exemption).
+  assert.match(p, /SINGLE\s+PLAIN `git commit`/)
+  // (4) the finish-again landing: flow_land re-runs the suite and finish
+  // adopts the new head; manual push/PR stay blocked.
+  assert.match(p, /call the flow_land tool with ref=TP-1 again/)
+  assert.match(p, /re-runs the land test suite/)
+  assert.match(p, /fresh trailers/)
+  assert.match(p, /updates the PR/)
+  assert.match(p, /do NOT run git push \/ gh pr create/)
+  // (5) the flow_submit delivery row with the flow_land prUrl.
+  assert.match(p, /flow_submit/)
+  assert.match(p, /prUrl=<the PR URL from the flow_land result>/)
+  assert.match(p, /prMerged=false/)
+  // (6) the close-out still runs flow_phase_complete(feedback).
+  assert.match(
+    p,
+    /flow_phase_complete tool with ref=TP-1 and\s+phase="feedback"/,
+  )
+  // the gate-tool steps are gone; no manual PR prose.
+  assert.doesNotMatch(p, /sonarqube/)
+  assert.doesNotMatch(p, /pr_quality/)
+  assert.doesNotMatch(p, /gh pr view/)
+  assert.doesNotMatch(p, /git push -u origin/)
+})
+
+// AIDEV-NOTE: PMR-PEJH 4.1 no-leak — the flag only varies the prGate work
+// section; a prDelivery-only composition (the personal default) renders
+// byte-identical to the pinned golden literal even with the flag on.
+test('feedback: shAgenticBackend never leaks into the prDelivery composition (PMR-PEJH 4.1)', async () => {
+  const flagged = await buildPhasePrompt('feedback', {
+    ...BASE,
+    mode: 'personal',
+    features: {
+      ...BUILTIN_MODES.personal.features,
+      validate: {
+        ...BUILTIN_MODES.personal.features.validate,
+        shAgenticBackend: true,
+      },
+      feedback: {
+        ...BUILTIN_MODES.personal.features.feedback,
+        prGate: false,
+      },
+    },
+  })
+  assert.equal(flagged.kind, 'send')
+  if (flagged.kind !== 'send') return
+  assert.equal(flagged.prompt, NON_YOLO_PERSONAL_FEEDBACK_PROMPT)
+})
+
 test('feedback: direct builder call without features falls back to the built-in defaults (PMR-E3HC 4.1)', () => {
   // work default: prGate only
   const work = buildFeedbackPrompt({ mode: 'work', ref: 'DP-12' })
