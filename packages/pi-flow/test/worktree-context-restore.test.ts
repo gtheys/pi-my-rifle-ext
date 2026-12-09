@@ -44,7 +44,9 @@ test('shAgenticRun survives set -> snapshot -> parse -> restore', () => {
   setBindingChangeListener((s) => seen.push(s))
   setFlowWorktree('/tmp/wt', 'fix/x', 'run-abc123')
   const snapshot = parseFlowBindingSnapshot(seen.at(-1))
-  assert.notEqual(snapshot, null)
+  // assert.ok (not notEqual) so the assertion signature narrows the
+  // FlowBindingSnapshot | null result for restoreFlowBinding below.
+  assert.ok(snapshot)
   restoreFlowBinding(snapshot)
   assert.equal(getFlowWorktree()?.shAgenticRun, 'run-abc123')
 })
