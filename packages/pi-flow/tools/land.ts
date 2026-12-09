@@ -7,7 +7,8 @@
 // is the only story — the route parameter and the merge-main leg are gone.
 
 import { execFile } from 'node:child_process'
-import { promises as fs } from 'node:fs'
+import { promises as fs, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type {
@@ -35,8 +36,23 @@ import {
   createReceiptJournal,
   type EffectJournal,
   type ReceiptJournal,
+  readGateVerdicts,
 } from '../run-state.ts'
 import type { EventWriter } from '../server/writer.ts'
+import {
+  type ShAgenticOutcome,
+  type ShAgenticReviewContext,
+  type ShAgenticRun,
+  type ShAgenticRunner,
+  shAgenticFinish,
+  shAgenticReviewContext,
+  shAgenticStatus,
+} from '../sh-agentic/cli.ts'
+import { parseReviewArtifact } from '../validate/review-gate.ts'
+import {
+  buildShAgenticReviewFile,
+  serializeShAgenticReviewFile,
+} from '../validate/sh-agentic-review.ts'
 import { toolResult } from './result.ts'
 import { productionReviewDeps } from './review-deps.ts'
 
@@ -96,6 +112,313 @@ async function declarePushEffects(
     }
   }
   return { ok: true }
+}
+
+// AIDEV-NOTE: PMR-PEJH 3.2 — the sh-agentic backend delivery seam on
+// RegisterLandToolOptions. ABSENT = backend off: every behavior below this
+// comment is byte-identical to the pre-PEJH landing (declarePushEffects +
+// state.authorized). Production wiring lives in index.ts: enabled reads the
+// JOURNALED validate slice via shAgenticBackendForRef (fail-closed → false,
+// wrapped so a throwing read degrades to the herdr path) and runner defaults
+// to the real CLI wrapper.
+export interface ShAgenticLandBackend {
+  /** Journaled-flag read for the ref's run. */
+  enabled: (ref: string) => Promise<boolean>
+  /** argv-in/process-out CLI seam (tests inject a recording fake). */
+  runner: ShAgenticRunner
+}
+
+// AIDEV-NOTE: PMR-PEJH 3.2 — the journaled-verdict fallback reads the
+// current run epoch (a run-start event re-bounds the fold's window), so the
+// since bound is the epoch itself: verdicts from a superseded run are
+// invisible by construction.
+const VERDICT_SINCE_EPOCH_ISO = '1970-01-01T00:00:00.000Z'
+
+interface DeliverPrLandingInput {
+  ref: string
+  head: string | null
+  message: string
+  /** healWarning (adoption) or healSuiteWarning (fresh suite), pre-composed. */
+  healNote: string
+  /** Stored-receipt timestamp when this call adopted a receipt, else null. */
+  adoptedAt: string | null
+  artifact?: string
+  shAgentic: ShAgenticLandBackend | undefined
+  effects: EffectJournal
+  effectiveReceipts: ReceiptJournal
+  state: LandingState
+}
+
+// AIDEV-NOTE: PMR-PEJH 3.2 — both flow_land success paths (stored-receipt
+// adoption and a fresh green suite) converge HERE. Gate order is unchanged
+// and load-bearing: ref match → heal → labels/artifact → receipt adoption →
+// SUITE → delivery. The suite gate always runs BEFORE any platform call.
+// Flag off: today's declare-before-authorize path verbatim. Flag on: the
+// sh-agentic delivery block, and state.authorized is NEVER set on that path
+// — there is no agent-run landing command to authorize and the push
+// interceptor must keep blocking manual pushes.
+async function deliverPrLanding(
+  input: DeliverPrLandingInput,
+): Promise<AgentToolResult<{ ok: boolean; reason: string }>> {
+  const backend = input.shAgentic
+  if (backend === undefined || !(await backend.enabled(input.ref))) {
+    // AIDEV-NOTE: PMR-4S6V — a fresh green suite records its receipt
+    // best-effort BEFORE the declaration, exactly as before; the adoption
+    // path already has its receipt and records nothing.
+    if (input.adoptedAt === null) {
+      try {
+        await input.effectiveReceipts.record({
+          ref: input.ref,
+          command: 'flow_land',
+          target: 'pr',
+          headSha: input.head ?? undefined,
+        })
+      } catch {
+        // best-effort — journal failures never block a gate transition
+      }
+    }
+    // AIDEV-NOTE: PMR-VDVJ — the herdr landing declares git-push +
+    // gh-pr-create BEFORE authorizing; a failed declaration refuses the
+    // landing (fail-closed).
+    const declared = await declarePushEffects(
+      input.effects,
+      input.ref,
+      input.head,
+    )
+    if (!declared.ok) {
+      return toolResult(
+        `flow_land refused landing ${input.ref} via pr: ${declared.reason} — the landing is NOT authorized`,
+        { ok: false, reason: 'effect declaration failed' },
+        { isError: true },
+      )
+    }
+    input.state.authorized = input.ref
+    if (input.adoptedAt !== null) {
+      return toolResult(
+        `flow_land: landing for ${input.ref} authorized via pr — adopted the stored receipt from ${input.adoptedAt} (HEAD unchanged) — the suite was NOT re-run — run the git push / gh pr create step now${input.healNote}`,
+        { ok: true, reason: '' },
+      )
+    }
+    return toolResult(
+      `flow_land: landing for ${input.ref} authorized via pr — run the git push / gh pr create step now${input.healNote}`,
+      { ok: true, reason: '' },
+    )
+  }
+  return deliverViaShAgentic(input, backend)
+}
+
+// AIDEV-NOTE: PMR-PEJH 3.2 — the sh-agentic delivery block, in the plan's
+// fixed order: binding → review-context → review file (temp) → finish →
+// status → declare effects → record receipt → ok naming the PR. Every
+// refusal happens with NO effects declared, NO receipt recorded, and
+// state.authorized untouched; the temp review file is removed in finally on
+// EVERY path (success and refusal alike).
+//
+// AIDEV-NOTE: DECLARATION ORDER IS A DELIBERATE PMR-VDVJ DEVIATION —
+// declare-AFTER-ok, not declare-before-authorize. PMR-VDVJ's doctrine
+// covers effects the AGENT's bash runs after an authorization; sh-agentic
+// finish is run by THIS TOOL as a child process, so nothing is authorized
+// and nothing can fire undeclared. The git-push/gh-pr-create effects are
+// close-out EVIDENCE for the feedback gate (prLandingEffect), so they must
+// only exist once the PR actually does — declaring before finish would
+// journal a PR that may never exist.
+async function deliverViaShAgentic(
+  input: DeliverPrLandingInput,
+  backend: ShAgenticLandBackend,
+): Promise<AgentToolResult<{ ok: boolean; reason: string }>> {
+  // 1. The run id comes from the flow binding, never from stored state the
+  // agent could shape. A binding for a DIFFERENT ref (or none) means this
+  // landing has no platform run — the herdr-path binding cannot deliver.
+  const worktree = getFlowWorktree()
+  const runId =
+    worktree !== null && worktree.ref === input.ref
+      ? worktree.shAgenticRun
+      : undefined
+  if (runId === undefined || runId === '') {
+    return toolResult(
+      `flow_land refused landing ${input.ref}: the active flow is not bound to a sh-agentic run — re-bind via the worktree tool`,
+      { ok: false, reason: 'not bound to a sh-agentic run' },
+      { isError: true },
+    )
+  }
+
+  // 2. review-context: single repo + the diffHash the review file must pin.
+  let context: ShAgenticReviewContext
+  try {
+    context = await shAgenticReviewContext(backend.runner, runId)
+  } catch (error) {
+    return shAgenticRefusal(input.ref, runId, 'review-context', error)
+  }
+  const repoEntries = Object.entries(context.repositories)
+  if (repoEntries.length !== 1) {
+    return toolResult(
+      `flow_land refused landing ${input.ref}: sh-agentic review-context for run ${runId} returned ${repoEntries.length} repositories; the flow worktree contract is exactly one — refusing to deliver a multi-repo run`,
+      { ok: false, reason: 'multi-repo run' },
+      { isError: true },
+    )
+  }
+  const repoEntry = repoEntries[0]
+  if (repoEntry === undefined) {
+    return toolResult(
+      `flow_land refused landing ${input.ref}: sh-agentic review-context for run ${runId} returned no repositories`,
+      { ok: false, reason: 'empty review-context' },
+      { isError: true },
+    )
+  }
+  const [repo, repoContext] = repoEntry
+
+  // 3. Verdicts for the review file: the artifact param wins (parsed
+  // verbatim — landDecision already cross-checked it above); the journaled
+  // review-verdict is the fallback, the deviation count rides along. Both
+  // reads are best-effort: at landing they are zero BY CONSTRUCTION
+  // (flow_land refuses on artifact blockers; the deviation gate routes back
+  // on >0), so an unreadable/missing journal degrades to NO findings, never
+  // to a refusal — the load-bearing output is the diff pin.
+  let blockers: readonly string[] = []
+  let deviationCount: number | null = null
+  if (input.artifact !== undefined) {
+    const parsed = parseReviewArtifact(input.artifact)
+    if (parsed.ok) {
+      blockers = parsed.blockers
+    }
+  } else {
+    try {
+      const verdicts = await readGateVerdicts(
+        getAgentDir(),
+        input.ref,
+        VERDICT_SINCE_EPOCH_ISO,
+      )
+      if (verdicts !== null) {
+        if (verdicts.reviewBlockers !== null && verdicts.reviewBlockers > 0) {
+          blockers = [
+            `${verdicts.reviewBlockers} review blocker(s) recorded in the journaled review verdict`,
+          ]
+        }
+        if (verdicts.deviation !== null) {
+          deviationCount = verdicts.deviation.count
+        }
+      }
+    } catch {
+      // best-effort — absent verdicts land as zero findings (see above)
+    }
+  }
+  const reviewFile = buildShAgenticReviewFile({
+    repo,
+    diffHash: repoContext.diffHash,
+    blockers,
+    deviationCount,
+  })
+
+  // 4-7. Temp review file → finish → status → declare → receipt, with the
+  // temp dir removed in finally on every path.
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-land-review-'))
+  const reviewPath = path.join(tmpDir, 'review.json')
+  writeFileSync(reviewPath, serializeShAgenticReviewFile(reviewFile))
+  // AIDEV-NOTE: the canonical finish argv — the exact command string is
+  // what the git-push/gh-pr-create effects declare as their command below
+  // (the close-out evidence names what actually ran).
+  const finishCommand = `sh-agentic finish ${runId} "${input.message}" --review-file ${reviewPath}`
+  try {
+    let outcome: ShAgenticOutcome
+    try {
+      outcome = await shAgenticFinish(backend.runner, {
+        run: runId,
+        message: input.message,
+        reviewFile: reviewPath,
+      })
+    } catch (error) {
+      return shAgenticRefusal(input.ref, runId, 'finish', error)
+    }
+    if (!outcome.ok) {
+      return toolResult(
+        `flow_land refused landing ${input.ref}: sh-agentic finish reported ok:false for run ${runId} — the platform did not deliver the landing`,
+        { ok: false, reason: 'sh-agentic finish reported ok:false' },
+        { isError: true },
+      )
+    }
+
+    // 5. The PR is the landing evidence: status must name it.
+    let status: ShAgenticRun
+    try {
+      status = await shAgenticStatus(backend.runner, runId)
+    } catch (error) {
+      return shAgenticRefusal(input.ref, runId, 'status', error)
+    }
+    const pr = status.repositories[repo]?.pr
+    if (pr === undefined || pr === '') {
+      return toolResult(
+        `flow_land refused landing ${input.ref}: sh-agentic finish reported ok for run ${runId}, but sh-agentic status shows no PR for repository ${repo} — the PR is the landing evidence, so the landing effects were NOT declared. Recovery: inspect the run with sh-agentic status ${runId}.`,
+        { ok: false, reason: 'no PR in sh-agentic status' },
+        { isError: true },
+      )
+    }
+
+    // 6. Declare-after-ok (the deliberate PMR-VDVJ deviation — see the
+    // function's AIDEV-NOTE). Failure names the PR and the recovery: retry
+    // flow_land — finish converges (HEAD already equals the validated
+    // commit, the re-push is a no-op and the PR already exists).
+    for (const effect of ['git-push', 'gh-pr-create'] as const) {
+      const declared = await input.effects.declare({
+        ref: input.ref,
+        effect,
+        command: finishCommand,
+        recipe: DEFAULT_RECIPES[effect],
+        headSha: input.head ?? undefined,
+      })
+      if (!declared.ok) {
+        return toolResult(
+          `flow_land: sh-agentic finish opened ${pr}, but journaling the ${effect} effect failed (${declared.reason}) — the git-push + gh-pr-create effect recipes are NOT journaled. Recovery: re-run flow_land; finish converges (HEAD already equals the validated commit, the re-push is a no-op and the PR already exists)`,
+          { ok: false, reason: 'effect declaration failed' },
+          { isError: true },
+        )
+      }
+    }
+
+    // 7. Best-effort receipt, unchanged semantics.
+    try {
+      await input.effectiveReceipts.record({
+        ref: input.ref,
+        command: 'flow_land',
+        target: 'pr',
+        headSha: input.head ?? undefined,
+      })
+    } catch {
+      // best-effort — journal failures never block a gate transition
+    }
+    const adoptionNote =
+      input.adoptedAt !== null
+        ? ` — adopted the stored receipt from ${input.adoptedAt} (HEAD unchanged) — the suite was NOT re-run`
+        : ''
+    return toolResult(
+      `flow_land: landing for ${input.ref} delivered via sh-agentic finish — PR: ${pr}${adoptionNote}${input.healNote}`,
+      { ok: true, reason: '' },
+    )
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+}
+
+// AIDEV-NOTE: PMR-PEJH 3.2 — a thrown ShAgenticError carries the platform's
+// error text verbatim (the wrapper maps both failure shapes: non-zero exit
+// stderr JSON, and an exit-0 ok:false body); the refusal must surface it
+// untouched so gate names in the platform message reach the agent.
+function shAgenticRefusal(
+  ref: string,
+  runId: string,
+  step: string,
+  error: unknown,
+): AgentToolResult<{ ok: boolean; reason: string }> {
+  let detail: string
+  if (error instanceof Error) {
+    detail = error.message
+  } else {
+    detail = String(error)
+  }
+  return toolResult(
+    `flow_land refused landing ${ref}: sh-agentic ${step} failed for run ${runId} — ${detail}`,
+    { ok: false, reason: `sh-agentic ${step} failed` },
+    { isError: true },
+  )
 }
 
 // AIDEV-NOTE: shared with the bash tool_call interceptor in index.ts — the
@@ -379,6 +702,12 @@ export interface RegisterLandToolOptions {
   // with the merge-main leg in 4.1; their defaults and the orphaned helpers
   // died in 4.2, and the remaining sanctioned-rebase machinery in 5.1.
   healBinding?: (ref: string) => Promise<HealResult>
+  // AIDEV-NOTE: PMR-PEJH 3.2 — the sh-agentic backend delivery seam. Absent =
+  // backend off: the success paths keep today's declarePushEffects +
+  // state.authorized behavior exactly (tests without the seam stay
+  // byte-identical). Present: BOTH success paths deliver via sh-agentic
+  // finish instead and state.authorized stays null.
+  shAgentic?: ShAgenticLandBackend
 }
 
 export function registerLandTool(
@@ -426,12 +755,22 @@ export function registerLandTool(
             'The review artifact text (must contain "blockers_count: <N>") — cross-checked when provided',
         }),
       ),
+      // AIDEV-NOTE: PMR-PEJH 3.2 — the platform derives the PR title from
+      // the finish message: single line, at most 256 chars. Validated in
+      // execute (TypeBox cannot express "no newlines" portably).
+      message: Type.Optional(
+        Type.String({
+          description:
+            'The sh-agentic finish message — becomes the PR title (single line, ≤256 chars; default "pi-flow landing <ref>")',
+        }),
+      ),
     }),
     async execute(
       _toolCallId: string,
       params: {
         ref: string
         artifact?: string
+        message?: string
       },
       _signal?: AbortSignal,
       _onUpdate?: unknown,
@@ -445,6 +784,17 @@ export function registerLandTool(
         return toolResult(
           `flow_land refused landing ${params.ref}: it does not match the active flow ref ${flowRef} — land the active flow's ref, or run outside the flow`,
           { ok: false, reason: 'ref does not match active flow ref' },
+          { isError: true },
+        )
+      }
+      // AIDEV-NOTE: PMR-PEJH 3.2 — the finish message (platform PR title
+      // source): single line, ≤256 chars, a boring default. Refused early —
+      // a malformed message must never reach the platform.
+      const message = params.message ?? `pi-flow landing ${params.ref}`
+      if (message.includes('\n') || message.length > 256) {
+        return toolResult(
+          `flow_land refused landing ${params.ref}: message must be a single line of at most 256 characters — the platform derives the PR title from it`,
+          { ok: false, reason: 'invalid message' },
           { isError: true },
         )
       }
@@ -544,19 +894,22 @@ export function registerLandTool(
           headSha: head,
         })
         if (stored !== null) {
-          const declared = await declarePushEffects(effects, params.ref, head)
-          if (!declared.ok) {
-            return toolResult(
-              `flow_land refused landing ${params.ref} via pr: ${declared.reason} — the landing is NOT authorized`,
-              { ok: false, reason: 'effect declaration failed' },
-              { isError: true },
-            )
-          }
-          state.authorized = params.ref
-          return toolResult(
-            `flow_land: landing for ${params.ref} authorized via pr — adopted the stored receipt from ${stored.at} (HEAD unchanged) — the suite was NOT re-run — run the git push / gh pr create step now${healWarning}`,
-            { ok: true, reason: '' },
-          )
+          // AIDEV-NOTE: PMR-PEJH 3.2 — both success paths converge on
+          // deliverPrLanding: flag off keeps the adoption behavior verbatim
+          // (declare + authorize), flag on delivers via sh-agentic finish
+          // instead (authorized stays null).
+          return deliverPrLanding({
+            ref: params.ref,
+            head,
+            message,
+            healNote: healWarning,
+            adoptedAt: stored.at,
+            artifact: params.artifact,
+            shAgentic: options.shAgentic,
+            effects,
+            effectiveReceipts,
+            state,
+          })
         }
       }
       // AIDEV-NOTE: PMR-05HX — guardrail, not a prompt: the gate runs the
@@ -572,37 +925,25 @@ export function registerLandTool(
           { isError: true },
         )
       }
-      // AIDEV-NOTE: PMR-4S6V — best-effort receipt record after a green
-      // suite; a journal failure never blocks authorization.
-      try {
-        await effectiveReceipts.record({
-          ref: params.ref,
-          command: 'flow_land',
-          target: 'pr',
-          headSha: head ?? undefined,
-        })
-      } catch {
-        // best-effort — journal failures never block a gate transition
-      }
+      // AIDEV-NOTE: PMR-4S6V — the receipt record moved into
+      // deliverPrLanding (fresh-suite leg only, best-effort first, exactly
+      // the pre-PEJH order) so both success paths share one tail.
       // AIDEV-NOTE: PMR-VDVJ — both pr success paths (receipt adoption and
-      // fresh suite) declare the push effects BEFORE setting `authorized`:
-      // declarations are fail-closed, receipts stay best-effort — the
-      // deliberate split (plan Key decision 3). On a failed declaration the
-      // landing is NOT authorized (any suite cost already spent is accepted;
-      // correctness first).
-      const declared = await declarePushEffects(effects, params.ref, head)
-      if (!declared.ok) {
-        return toolResult(
-          `flow_land refused landing ${params.ref} via pr: ${declared.reason} — the landing is NOT authorized`,
-          { ok: false, reason: 'effect declaration failed' },
-          { isError: true },
-        )
-      }
-      state.authorized = params.ref
-      return toolResult(
-        `flow_land: landing for ${params.ref} authorized via pr — run the git push / gh pr create step now${healSuiteWarning}`,
-        { ok: true, reason: '' },
-      )
+      // fresh suite) declare the push effects BEFORE setting `authorized`
+      // on the herdr path; the sh-agentic path declares AFTER a successful
+      // finish instead (see deliverViaShAgentic's AIDEV-NOTE).
+      return deliverPrLanding({
+        ref: params.ref,
+        head,
+        message,
+        healNote: healSuiteWarning,
+        adoptedAt: null,
+        artifact: params.artifact,
+        shAgentic: options.shAgentic,
+        effects,
+        effectiveReceipts,
+        state,
+      })
     },
   })
 }

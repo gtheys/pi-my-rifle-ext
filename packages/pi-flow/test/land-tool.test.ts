@@ -285,7 +285,8 @@ import { effectDeclarationId } from '../run-state.ts'
 
 type LandExecuteFull = (
   toolCallId: string,
-  params: { ref: string; artifact?: string },
+  // PMR-PEJH 3.2 — the optional finish message (platform PR title source).
+  params: { ref: string; artifact?: string; message?: string },
 ) => Promise<{
   content: { type: string; text: string }[]
   isError?: boolean
@@ -340,6 +341,12 @@ function landHarness(options?: {
   resolveHead?: () => Promise<string | null>
   landing?: ReturnType<typeof createLandingState>
   effects?: EffectJournal
+  // PMR-PEJH 3.2 — the sh-agentic backend seam (absent in every pre-PEJH
+  // test above, which keeps their behavior byte-identical).
+  shAgentic?: {
+    enabled: (ref: string) => Promise<boolean>
+    runner: ShAgenticRunner
+  }
 }): LandHarness {
   let suiteRunCount = 0
   const countingSuite: SuiteRunner =
@@ -365,6 +372,7 @@ function landHarness(options?: {
       receipts,
       resolveHead: options?.resolveHead ?? (async () => 'aaa111'),
       effects: options?.effects ?? memEffects(),
+      shAgentic: options?.shAgentic,
     },
   )
   if (!execute) throw new Error('flow_land tool not registered')
@@ -515,4 +523,526 @@ test('landing is unaffected by legacy code_review receipts', async () => {
     assert.match(result.content[0].text, /authorized via pr/)
     assert.equal(harness.suiteRuns(), 1)
   })
+})
+
+// ---------------------------------------------------------------------------
+// PMR-PEJH 3.2 — the sh-agentic backend delivery path. With the seam injected
+// and the flag on, BOTH success paths (fresh green suite + stored-receipt
+// adoption) converge on the delivery block: review-context → review file →
+// finish → status → declare effects (AFTER the PR exists) → receipt → ok.
+// Gate order is load-bearing: labels refuse before the suite, a red suite
+// refuses BEFORE any platform argv is recorded. state.authorized stays null
+// throughout — there is no agent-run landing command to authorize and the
+// push interceptor must keep blocking manual pushes. The fake runner records
+// every argv; the temp review file is asserted gone after every call.
+// ---------------------------------------------------------------------------
+import { existsSync, readFileSync } from 'node:fs'
+import {
+  clearFlowWorktree,
+  setActiveFlowRef,
+  setFlowWorktree,
+} from '../flow/worktree-context.ts'
+import type { ShAgenticRunner } from '../sh-agentic/cli.ts'
+
+const BACKEND_RUN_ID = 'run-backend-1'
+const BACKEND_REPO = 'pi-flow'
+const BACKEND_DIFF = 'sha256:diffpin123'
+const BACKEND_PR_URL = 'https://github.com/example/pi-flow/pull/42'
+const DEFAULT_MESSAGE = 'pi-flow landing PMR-ABC1'
+
+interface FakeShAgenticCli {
+  runner: ShAgenticRunner
+  /** every argv the tool passed to the runner, in call order. */
+  calls: string[][]
+  /** argv of every finish call. */
+  finishCalls: string[][]
+  /**
+   * Parsed review-file bodies captured DURING the finish call — proves the
+   * temp file existed mid-call and pinned the review-context diffHash.
+   */
+  reviewFiles: Array<Record<string, unknown>>
+  reviewContextBody?: unknown
+  statusBody?: unknown
+  /** When set, finish exits non-zero with this stderr (platform error shape). */
+  finishFailure?: { code: number; stderr: string }
+  /** When set, finish exits 0 with an ok:false result body carrying this error. */
+  finishOkFalseError?: string
+}
+
+function fakeShAgenticCli(): FakeShAgenticCli {
+  const cli = {
+    calls: [] as string[][],
+    finishCalls: [] as string[][],
+    reviewFiles: [] as Array<Record<string, unknown>>,
+  } as FakeShAgenticCli
+  cli.runner = async (args: readonly string[]) => {
+    const argv = [...args]
+    cli.calls.push(argv)
+    const cmd = argv[0]
+    if (cmd === 'review-context') {
+      const body = cli.reviewContextBody ?? {
+        repositories: {
+          [BACKEND_REPO]: {
+            diffHash: BACKEND_DIFF,
+            workspace: '/tmp/fake-platform-ws',
+            base: 'main',
+          },
+        },
+      }
+      return { stdout: JSON.stringify(body), stderr: '', code: 0 }
+    }
+    if (cmd === 'finish') {
+      cli.finishCalls.push(argv)
+      const reviewFlagAt = argv.indexOf('--review-file')
+      if (reviewFlagAt !== -1) {
+        const reviewPath = argv[reviewFlagAt + 1] as string
+        cli.reviewFiles.push(
+          JSON.parse(readFileSync(reviewPath, 'utf8')) as Record<
+            string,
+            unknown
+          >,
+        )
+      }
+      if (cli.finishFailure !== undefined) {
+        return {
+          stdout: '',
+          stderr: cli.finishFailure.stderr,
+          code: cli.finishFailure.code,
+        }
+      }
+      if (cli.finishOkFalseError !== undefined) {
+        return {
+          stdout: JSON.stringify({ ok: false, error: cli.finishOkFalseError }),
+          stderr: '',
+          code: 0,
+        }
+      }
+      return {
+        stdout: JSON.stringify({
+          ok: true,
+          run: { id: BACKEND_RUN_ID },
+          errors: {},
+        }),
+        stderr: '',
+        code: 0,
+      }
+    }
+    if (cmd === 'status') {
+      const body = cli.statusBody ?? {
+        id: BACKEND_RUN_ID,
+        issue: 'PMR-ABC1',
+        branch: 'sh-agentic/PMR-ABC1',
+        repositories: {
+          [BACKEND_REPO]: {
+            workspace: '/tmp/fake-platform-ws',
+            pr: BACKEND_PR_URL,
+            config: { targetBranch: 'main' },
+          },
+        },
+      }
+      return { stdout: JSON.stringify(body), stderr: '', code: 0 }
+    }
+    throw new Error(`fake sh-agentic: unexpected argv ${argv.join(' ')}`)
+  }
+  return cli
+}
+
+// Bind the module-global flow worktree to the platform run for the duration
+// of one test; always cleared so later tests keep the herdr-path cwd
+// fallback. runId undefined simulates a binding WITHOUT a platform run.
+async function withBackendBinding(
+  options: { runId?: string } | undefined,
+  fn: () => Promise<void>,
+): Promise<void> {
+  setActiveFlowRef('PMR-ABC1')
+  if (options?.runId === undefined) {
+    setFlowWorktree('/tmp/fake-platform-ws', 'sh-agentic/PMR-ABC1')
+  } else {
+    setFlowWorktree(
+      '/tmp/fake-platform-ws',
+      'sh-agentic/PMR-ABC1',
+      options.runId,
+    )
+  }
+  try {
+    await fn()
+  } finally {
+    setActiveFlowRef(null)
+    clearFlowWorktree()
+  }
+}
+
+function backendOn(cli: FakeShAgenticCli): {
+  enabled: (ref: string) => Promise<boolean>
+  runner: ShAgenticRunner
+} {
+  return { enabled: async () => true, runner: cli.runner }
+}
+
+function lastReviewPath(cli: FakeShAgenticCli): string {
+  const finishArgv = cli.finishCalls[cli.finishCalls.length - 1] as string[]
+  const reviewFlagAt = finishArgv.indexOf('--review-file')
+  return finishArgv[reviewFlagAt + 1] as string
+}
+
+test('backend on: green suite delivers via finish + status and declares effects after the PR (authorized stays null)', async () => {
+  const cli = fakeShAgenticCli()
+  const effects = memEffects()
+  const landing = createLandingState()
+  const harness = landHarness({
+    landing,
+    effects,
+    shAgentic: backendOn(cli),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b1', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.equal(harness.suiteRuns(), 1, 'suite ran first')
+      // Platform calls in the contract order: review-context → finish → status.
+      assert.deepEqual(
+        cli.calls.map((argv) => argv[0]),
+        ['review-context', 'finish', 'status'],
+      )
+      // finish called with the exact argv (run, default message, --review-file).
+      assert.equal(cli.finishCalls.length, 1)
+      const finishArgv = cli.finishCalls[0] as string[]
+      assert.deepEqual(finishArgv.slice(0, 3), [
+        'finish',
+        BACKEND_RUN_ID,
+        DEFAULT_MESSAGE,
+      ])
+      assert.equal(finishArgv[3], '--review-file')
+      // The review file existed during finish and pinned the diffHash.
+      assert.deepEqual(cli.reviewFiles[0], {
+        [BACKEND_REPO]: { diff: BACKEND_DIFF, findings: [] },
+      })
+      // Effects declared with the canonical finish argv, recipes unchanged.
+      assert.equal(effects.declared.length, 2)
+      assert.deepEqual(
+        effects.declared.map((input) => input.effect),
+        ['git-push', 'gh-pr-create'],
+      )
+      const reviewPath = finishArgv[4] as string
+      const finishCommand = `sh-agentic finish ${BACKEND_RUN_ID} "${DEFAULT_MESSAGE}" --review-file ${reviewPath}`
+      for (const input of effects.declared) {
+        assert.equal(input.ref, 'PMR-ABC1')
+        assert.equal(input.headSha, 'aaa111')
+        assert.equal(input.command, finishCommand)
+      }
+      assert.deepEqual(effects.declared[0]?.recipe, DEFAULT_RECIPES['git-push'])
+      assert.deepEqual(
+        effects.declared[1]?.recipe,
+        DEFAULT_RECIPES['gh-pr-create'],
+      )
+      // ok names the PR; the temp review file is gone; authorized stays null.
+      assert.match(result.content[0].text, /delivered via sh-agentic finish/)
+      assert.ok(result.content[0].text.includes(BACKEND_PR_URL))
+      assert.equal(existsSync(reviewPath), false, 'temp review file removed')
+      assert.equal(landing.authorized, null, 'authorized stays null')
+      // Receipt recorded best-effort with the pinned HEAD.
+      assert.deepEqual(harness.receipts.entries[0], {
+        ref: 'PMR-ABC1',
+        command: 'flow_land',
+        target: 'pr',
+        headSha: 'aaa111',
+      })
+    })
+  })
+})
+
+test('backend on: label gate refuses before the suite and nothing reaches the platform', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({ shAgentic: backendOn(cli) })
+  const noLabelBin = mkTmpDir('pi-flow-backend-nolabel-')
+  const avenPath = path.join(noLabelBin, 'aven')
+  writeFileSync(avenPath, `#!/bin/sh\necho '{"ref":"PMR-ABC1","labels":[]}'\n`)
+  chmodSync(avenPath, 0o755)
+  const previousPath = process.env.PATH ?? ''
+  process.env.PATH = `${noLabelBin}:${previousPath}`
+  try {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b2', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /review-passed/)
+      assert.equal(harness.suiteRuns(), 0, 'suite NOT run after a label refuse')
+      assert.equal(cli.calls.length, 0, 'no platform call after a label refuse')
+    })
+  } finally {
+    process.env.PATH = previousPath
+  }
+})
+
+test('backend on: a red suite refuses BEFORE any finish argv is recorded', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    runSuite: async () => ({ ok: false, summary: 'suite crashed' }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b3', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /test suite FAILED/)
+      assert.equal(cli.finishCalls.length, 0)
+      assert.equal(cli.calls.length, 0, 'no platform call on a red suite')
+    })
+  })
+})
+
+test('backend on: finish exit-1 refuses with the platform error verbatim — no effects, no receipt, temp file gone', async () => {
+  const cli = fakeShAgenticCli()
+  cli.finishFailure = {
+    code: 1,
+    stderr: '{"ok":false,"error":"review-file gate: diff mismatch"}',
+  }
+  const effects = memEffects()
+  const receipts = memReceipts()
+  const landing = createLandingState()
+  const harness = landHarness({
+    landing,
+    effects,
+    receipts,
+    shAgentic: backendOn(cli),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b4', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.ok(
+        result.content[0].text.includes('review-file gate: diff mismatch'),
+        'platform error text verbatim (gate name included)',
+      )
+      assert.equal(effects.declared.length, 0, 'NO effects on finish failure')
+      assert.equal(receipts.entries.length, 0, 'NO receipt on finish failure')
+      assert.equal(landing.authorized, null)
+      assert.equal(
+        existsSync(lastReviewPath(cli)),
+        false,
+        'temp review file removed in finally',
+      )
+    })
+  })
+})
+
+test('backend on: finish ok:false body refuses with the platform error verbatim', async () => {
+  const cli = fakeShAgenticCli()
+  cli.finishOkFalseError = 'finish gate: suite evidence stale'
+  const effects = memEffects()
+  const harness = landHarness({ effects, shAgentic: backendOn(cli) })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b5', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.ok(
+        result.content[0].text.includes('finish gate: suite evidence stale'),
+      )
+      assert.equal(effects.declared.length, 0)
+      assert.equal(
+        existsSync(lastReviewPath(cli)),
+        false,
+        'temp review file removed in finally',
+      )
+    })
+  })
+})
+
+test('backend on: receipt adoption skips the suite but still runs finish', async () => {
+  const cli = fakeShAgenticCli()
+  const receipts = memReceipts()
+  receipts.entries.push({
+    ref: 'PMR-ABC1',
+    command: 'flow_land',
+    target: 'pr',
+    headSha: 'aaa111',
+  })
+  const landing = createLandingState()
+  const harness = landHarness({
+    landing,
+    receipts,
+    shAgentic: backendOn(cli),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b6', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.equal(harness.suiteRuns(), 0, 'adoption skips the suite')
+      assert.equal(
+        cli.finishCalls.length,
+        1,
+        'adoption still delivers via finish',
+      )
+      assert.ok(result.content[0].text.includes(BACKEND_PR_URL))
+      assert.match(result.content[0].text, /adopted the stored receipt/)
+      assert.equal(landing.authorized, null)
+    })
+  })
+})
+
+test('backend on: a worktree without a sh-agentic run refuses with the re-bind message', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({ shAgentic: backendOn(cli) })
+  await withFakeAven(async () => {
+    // Binding WITHOUT a run id (plain herdr binding).
+    await withBackendBinding(undefined, async () => {
+      const result = await harness.execute('b7', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(
+        result.content[0].text,
+        /not bound to a sh-agentic run — re-bind via the worktree tool/,
+      )
+      assert.equal(cli.calls.length, 0)
+    })
+    // No binding at all (hand-run landing outside a flow).
+    setActiveFlowRef(null)
+    clearFlowWorktree()
+    const result = await harness.execute('b8', { ref: 'PMR-ABC1' })
+    assert.equal(result.isError, true)
+    assert.match(
+      result.content[0].text,
+      /not bound to a sh-agentic run — re-bind via the worktree tool/,
+    )
+    assert.equal(cli.calls.length, 0)
+  })
+})
+
+test('backend on: multi-repo review-context refuses (the flow contract is exactly one repo)', async () => {
+  const cli = fakeShAgenticCli()
+  cli.reviewContextBody = {
+    repositories: {
+      'repo-one': { diffHash: 'a1', workspace: '/tmp/w1', base: 'main' },
+      'repo-two': { diffHash: 'b2', workspace: '/tmp/w2', base: 'main' },
+    },
+  }
+  const effects = memEffects()
+  const harness = landHarness({ effects, shAgentic: backendOn(cli) })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b9', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /2 repositories/)
+      assert.match(result.content[0].text, /exactly one/)
+      assert.equal(effects.declared.length, 0)
+    })
+  })
+})
+
+test('backend on: ok finish without a PR in status refuses naming the finish outcome', async () => {
+  const cli = fakeShAgenticCli()
+  cli.statusBody = {
+    id: BACKEND_RUN_ID,
+    issue: 'PMR-ABC1',
+    branch: 'sh-agentic/PMR-ABC1',
+    repositories: {
+      [BACKEND_REPO]: {
+        workspace: '/tmp/fake-platform-ws',
+        config: { targetBranch: 'main' },
+      },
+    },
+  }
+  const effects = memEffects()
+  const harness = landHarness({ effects, shAgentic: backendOn(cli) })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b10', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /finish reported ok/)
+      assert.match(result.content[0].text, new RegExp(BACKEND_REPO))
+      assert.equal(
+        effects.declared.length,
+        0,
+        'NO effects without the PR evidence',
+      )
+    })
+  })
+})
+
+test('backend on: a declaration failure after a successful finish names the PR and the recovery', async () => {
+  const cli = fakeShAgenticCli()
+  const effects = memEffects({ declareFailing: true })
+  const receipts = memReceipts()
+  const harness = landHarness({ effects, receipts, shAgentic: backendOn(cli) })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b11', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.ok(result.content[0].text.includes(BACKEND_PR_URL))
+      assert.match(
+        result.content[0].text,
+        /git-push.*gh-pr-create|gh-pr-create/,
+      )
+      assert.match(result.content[0].text, /re-run flow_land/)
+      assert.equal(
+        receipts.entries.length,
+        0,
+        'receipt only after declarations',
+      )
+    })
+  })
+})
+
+test('backend on: the message parameter is used verbatim and validated (single line, ≤256 chars)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({ shAgentic: backendOn(cli) })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const okResult = await harness.execute('b12', {
+        ref: 'PMR-ABC1',
+        message: 'ship the platform backend',
+      })
+      assert.equal(okResult.isError, undefined)
+      const finishArgv = cli.finishCalls[0] as string[]
+      assert.equal(finishArgv[2], 'ship the platform backend')
+
+      // New fake so the failing validation sees a clean call log.
+      const cli2 = fakeShAgenticCli()
+      const harness2 = landHarness({ shAgentic: backendOn(cli2) })
+      const multiline = await harness2.execute('b13', {
+        ref: 'PMR-ABC1',
+        message: 'two\nlines',
+      })
+      assert.equal(multiline.isError, true)
+      assert.match(multiline.content[0].text, /single line/)
+      assert.equal(cli2.calls.length, 0)
+
+      const cli3 = fakeShAgenticCli()
+      const harness3 = landHarness({ shAgentic: backendOn(cli3) })
+      const tooLong = await harness3.execute('b14', {
+        ref: 'PMR-ABC1',
+        message: 'x'.repeat(257),
+      })
+      assert.equal(tooLong.isError, true)
+      assert.match(tooLong.content[0].text, /256/)
+      assert.equal(cli3.calls.length, 0)
+    })
+  })
+})
+
+test('schema accepts the optional message parameter (PMR-PEJH 3.2)', async () => {
+  const { Value } = await import('typebox/value')
+  let parameters: unknown
+  const schemaPi = {
+    registerTool: (options: { parameters: unknown }) => {
+      parameters = options.parameters
+    },
+  }
+  registerLandTool(
+    schemaPi as unknown as Parameters<typeof registerLandTool>[0],
+    {
+      state: createLandingState(),
+      activeRef: () => null,
+      runSuite: greenSuite,
+    },
+  )
+  const props = (parameters as { properties: Record<string, unknown> })
+    .properties
+  assert.equal('message' in props, true)
+  assert.equal(
+    Value.Check(parameters as never, { ref: 'PMR-ABC1', message: 'hello' }),
+    true,
+  )
+  assert.equal(
+    Value.Check(parameters as never, { ref: 'PMR-ABC1', message: 42 }),
+    false,
+  )
 })

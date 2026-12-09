@@ -1818,6 +1818,23 @@ export default function (
     // declare-before-authorize gate; journal-only O_APPEND writes are
     // daemon-safe by design (the projection folds in on the next full write).
     effects: createEffectJournal(getAgentDir()),
+    // AIDEV-NOTE: PMR-PEJH 3.2 — the sh-agentic delivery seam: enabled reads
+    // the SAME journaled validate slice the prompts and the worktree tool
+    // read (decision 1: one run-consistent value); the try/catch → false
+    // mirrors the worktree seam so a journal read error degrades to the
+    // herdr path instead of refusing landings. On the backend path
+    // state.authorized stays null — the push interceptor keeps blocking
+    // manual pushes.
+    shAgentic: {
+      enabled: async (ref) => {
+        try {
+          return await shAgenticBackendForRef(ref)
+        } catch {
+          return false
+        }
+      },
+      runner: defaultShAgenticRunner,
+    },
   })
   // AIDEV-NOTE: PMR-T8ZG — the ad-hoc human code-review tool (PMR-3ZY1;
   // PMR-V31Z 7.2 made it standalone): it shares no state with the flow
