@@ -1707,6 +1707,85 @@ test('cleanupFlowWorktree: no binding is a no-op touching nothing', async () => 
   assert.equal(input.annotateCalls.length, 0)
 })
 
+// AIDEV-NOTE: PMR-PEJH 2.3 — platform-managed worktrees (sh-agentic branch
+// prefix, or a binding carrying a run id) are owned by the platform's idle
+// sweep; cleanup skips them with the named reason, before any dirty probe.
+test('cleanupFlowWorktree: sh-agentic branch is skipped with the platform-managed reason', async () => {
+  const { exec } = makeCleanupExec()
+  const executed: string[] = []
+  const recordingExec = async (
+    command: string,
+    args: string[],
+    options?: { cwd?: string },
+  ) => {
+    executed.push(`${command} ${args.join(' ')}`)
+    return exec(command, args, options)
+  }
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal', {
+    worktree: {
+      ref: 'PMR-CLN',
+      path: CLEANUP_WT_PATH,
+      branch: 'sh-agentic/DP-121',
+    },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec: recordingExec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+  assert.deepEqual(summary, {
+    action: 'noop',
+    reason: "platform-managed — the platform's idle sweep owns removal",
+    annotated: true,
+  })
+  assert.equal(
+    executed.length,
+    0,
+    'platform skip must run before any dirty/status probe',
+  )
+  assert.equal(effects.declarations.length, 0)
+  assert.equal(input.annotateCalls.length, 1)
+  assert.match(
+    input.annotateCalls[0]?.body ?? '',
+    /platform-managed — the platform's idle sweep owns removal/,
+  )
+})
+
+test('cleanupFlowWorktree: binding carrying a run id is skipped with the platform-managed reason', async () => {
+  const { exec } = makeCleanupExec()
+  const executed: string[] = []
+  const recordingExec = async (
+    command: string,
+    args: string[],
+    options?: { cwd?: string },
+  ) => {
+    executed.push(`${command} ${args.join(' ')}`)
+    return exec(command, args, options)
+  }
+  const effects = makeFakeEffects(true)
+  const input = makeCleanupInput('personal', {
+    worktree: {
+      ref: 'PMR-CLN',
+      path: CLEANUP_WT_PATH,
+      branch: CLEANUP_BRANCH,
+      shAgenticRun: '550e8400-e29b-41d4-a716-446655440000',
+    },
+  })
+  const summary = await cleanupFlowWorktree(
+    { exec: recordingExec } as unknown as ExtensionAPI,
+    effects,
+    input,
+  )
+  assert.equal(summary.action, 'noop')
+  assert.equal(
+    summary.reason,
+    "platform-managed — the platform's idle sweep owns removal",
+  )
+  assert.equal(executed.length, 0)
+  assert.equal(effects.declarations.length, 0)
+})
+
 test('cleanupFlowWorktree: dirty worktree defers before any agent probe or removal', async () => {
   const { exec, herdrCalls, configCalls, branchDeleteCalls } = makeCleanupExec({
     dirty: ' M src/foo.ts\n',

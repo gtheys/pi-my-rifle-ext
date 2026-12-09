@@ -31,6 +31,7 @@ import {
 import {
   applyAvenErrorLabel,
   avenExec,
+  avenShowFull,
   discoverAvenPrefixes,
   ensureLabels,
   epicHasOpenChildren,
@@ -1949,6 +1950,13 @@ export default function (
     // path instead of refusing the create. The plan-path reader and note
     // writer are the aven/client.ts singletons — same call the flow loop
     // and spec-review use.
+    // AIDEV-NOTE: PMR-PEJH 2.3 — the bind platform path reads the ref's
+    // worktree notes through the aven/client.ts singleton (fail-closed:
+    // null → ''), the same --full shape the sweep and code_review parse.
+    avenShowFull: async (ref) => {
+      const stdout = await avenShowFull(ref)
+      return stdout ?? ''
+    },
     shAgenticBackend: async () => {
       try {
         return await shAgenticBackendForRef(getActiveFlowRef())
