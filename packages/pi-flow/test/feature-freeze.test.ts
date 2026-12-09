@@ -94,6 +94,7 @@ const CUSTOM_VALIDATE: ValidateFeatureSet = {
   humanGate: 'human',
   deviationGate: 'feature-plan',
   basePin: 'recorded-sha-integrity',
+  shAgenticBackend: true,
 }
 const CUSTOM_FEEDBACK: FeedbackFeatureSet = { prGate: false, prDelivery: true }
 
@@ -347,6 +348,67 @@ test('freeze: planEval round trip — journaled true reads back; default set jou
       kind: 'run-start',
       at: '2026-12-03T07:00:00.000Z',
       ref: 'PMR-FR07B',
+      mode: 'work',
+    })
+    const line = JSON.parse(readFileSync(journalPath, 'utf8').trim()) as Record<
+      string,
+      unknown
+    >
+    assert.equal('features' in line, false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// AIDEV-NOTE: PMR-PEJH — the shAgenticBackend key rides the established
+// per-phase freeze contract: a journaled validate snapshot carrying
+// shAgenticBackend: true reads back true through the fail-closed validator
+// (readRunPhaseFeatures), an unknown-key snapshot still fails closed (the
+// validate slice reads null), and the built-in shAgenticBackend: false stays
+// inside omit-when-default — a default-config run-start never gains a
+// features key just because the registry grew.
+test('freeze: shAgenticBackend round trip — journaled true reads back; unknown key fails closed; default journals no features key', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStart('PMR-FR15', 'work', {
+      validate: {
+        ...BUILTIN_MODES.work.features.validate,
+        shAgenticBackend: true,
+      },
+    })
+    const phases = await readRunPhaseFeatures('PMR-FR15')
+    assert.ok(phases !== null)
+    assert.equal(phases.validate?.shAgenticBackend, true)
+    // The untouched phases fall back to the journaled mode's built-ins.
+    assert.deepEqual(phases.plan, { ...BUILTIN_MODES.work.features.plan })
+    // An unknown key next to shAgenticBackend still fails closed: the
+    // validate slice reads null, never a partial trust of the snapshot.
+    await journalRunStart('PMR-FR15B', 'work', {
+      validate: {
+        ...BUILTIN_MODES.work.features.validate,
+        shAgenticBackend: true,
+        mysteryKey: true,
+      } as unknown as ValidateFeatureSet,
+    })
+    const corrupt = await readRunPhaseFeatures('PMR-FR15B')
+    assert.ok(corrupt !== null)
+    assert.equal(corrupt.validate, null)
+    // Default-config write seam: shAgenticBackend: false equals the built-in
+    // default → every phase omits → the run-start line carries no features
+    // key.
+    assert.equal(
+      featuresSnapshotForJournal('work', BUILTIN_MODES.work.features),
+      undefined,
+    )
+  })
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-flow-freeze-shagentic-'))
+  try {
+    const statePath = runStatePath(dir, 'PMR-FR15C')
+    assert.ok(statePath !== null)
+    const journalPath = `${statePath.slice(0, -'.json'.length)}.journal.jsonl`
+    await recordRunEvent(dir, {
+      kind: 'run-start',
+      at: '2026-12-03T07:00:00.000Z',
+      ref: 'PMR-FR15C',
       mode: 'work',
     })
     const line = JSON.parse(readFileSync(journalPath, 'utf8').trim()) as Record<

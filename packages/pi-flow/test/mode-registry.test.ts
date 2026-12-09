@@ -276,6 +276,7 @@ const WORK_VALIDATE_DEFAULTS: ValidateFeatureSet = {
   humanGate: 'cluster',
   deviationGate: 'jira-spec',
   basePin: 'recorded-sha',
+  shAgenticBackend: false,
 }
 const PERSONAL_VALIDATE_DEFAULTS: ValidateFeatureSet = {
   evidenceComment: false,
@@ -285,6 +286,7 @@ const PERSONAL_VALIDATE_DEFAULTS: ValidateFeatureSet = {
   humanGate: 'human',
   deviationGate: 'feature-plan',
   basePin: 'recorded-sha-integrity',
+  shAgenticBackend: false,
 }
 const WORK_FEEDBACK_DEFAULTS: FeedbackFeatureSet = {
   prGate: true,
@@ -345,7 +347,7 @@ test('IMPLEMENT_FEATURE_KEYS is the closed one-key registry, pinned', () => {
   }
 })
 
-test('VALIDATE_FEATURE_KEYS is the closed seven-key registry, pinned', () => {
+test('VALIDATE_FEATURE_KEYS is the closed eight-key registry, pinned', () => {
   assert.deepEqual(
     [...VALIDATE_FEATURE_KEYS],
     [
@@ -356,6 +358,7 @@ test('VALIDATE_FEATURE_KEYS is the closed seven-key registry, pinned', () => {
       'humanGate',
       'deviationGate',
       'basePin',
+      'shAgenticBackend',
     ],
   )
   for (const key of MODE_KEYS) {
@@ -444,6 +447,12 @@ test('per-key validate merge: partial block overrides only the given keys', () =
   // PMR-XAS2 — flowEval rides the same per-key merge: untouched here, so the
   // built-in default (false) passes through.
   assert.equal(registry.modes.personal.features.validate.flowEval, false)
+  // PMR-PEJH — shAgenticBackend rides the same per-key merge: untouched
+  // here, so the built-in default (false) passes through.
+  assert.equal(
+    registry.modes.personal.features.validate.shAgenticBackend,
+    false,
+  )
   assert.equal(
     registry.modes.personal.features.validate.deviationGate,
     'feature-plan',
@@ -489,7 +498,8 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
 
   // validate
   // PMR-XAS2 — the accept case carries flowEval: true: the new boolean is a
-  // first-class member of the frozen validate snapshot.
+  // first-class member of the frozen validate snapshot. PMR-PEJH —
+  // shAgenticBackend: true joins it for the same reason.
   assert.equal(
     isValidateFeatureSnapshot({
       evidenceComment: true,
@@ -499,6 +509,7 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       humanGate: 'cluster',
       deviationGate: 'jira-spec',
       basePin: 'recorded-sha',
+      shAgenticBackend: true,
     }),
     true,
   )
@@ -513,6 +524,7 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       humanGate: 'cluster',
       deviationGate: 'jira-spec',
       basePin: 'recorded-sha',
+      shAgenticBackend: true,
     }),
     false,
   )
@@ -525,6 +537,34 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       humanGate: 'cluster',
       deviationGate: 'jira-spec',
       basePin: 'recorded-sha',
+      shAgenticBackend: true,
+    }),
+    false,
+  )
+  // PMR-PEJH — shAgenticBackend is fail-closed like every other key: a
+  // missing or non-boolean shAgenticBackend invalidates the snapshot.
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      flowEval: true,
+      humanGate: 'cluster',
+      deviationGate: 'jira-spec',
+      basePin: 'recorded-sha',
+    }),
+    false,
+  )
+  assert.equal(
+    isValidateFeatureSnapshot({
+      evidenceComment: true,
+      ocrScout: true,
+      landingRoute: true,
+      flowEval: true,
+      humanGate: 'cluster',
+      deviationGate: 'jira-spec',
+      basePin: 'recorded-sha',
+      shAgenticBackend: 'yes',
     }),
     false,
   )
@@ -537,6 +577,7 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       humanGate: 'ladder',
       deviationGate: 'jira-spec',
       basePin: 'recorded-sha',
+      shAgenticBackend: true,
     }),
     false,
   )
@@ -549,6 +590,7 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       humanGate: 'cluster',
       deviationGate: 'jira',
       basePin: 'recorded-sha',
+      shAgenticBackend: true,
     }),
     false,
   )
@@ -561,6 +603,7 @@ test('per-phase snapshot validators are fail-closed (PMR-E3HC)', () => {
       humanGate: 'cluster',
       deviationGate: 'jira-spec',
       basePin: 'merge-base',
+      shAgenticBackend: true,
     }),
     false,
   )

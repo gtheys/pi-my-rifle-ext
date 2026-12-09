@@ -330,6 +330,7 @@ const CUSTOM_VALIDATE: ValidateFeatureSet = {
   humanGate: 'human',
   deviationGate: 'feature-plan',
   basePin: 'recorded-sha-integrity',
+  shAgenticBackend: true,
 }
 const CUSTOM_FEEDBACK: FeedbackFeatureSet = { prGate: false, prDelivery: true }
 

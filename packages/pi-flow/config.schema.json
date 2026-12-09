@@ -145,6 +145,10 @@
                         }
                       ],
                       "description": "Shared diff-base pin for buildBasePinStep + machine consumers: 'recorded-sha' or 'recorded-sha-integrity' (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')"
+                    },
+                    "shAgenticBackend": {
+                      "type": "boolean",
+                      "description": "Work-mode delivery delegates to the sh-agentic platform (sh-agentic start/finish); consumers read the journaled validate snapshot, never live config (built-in: false for both modes)"
                     }
                   },
                   "description": "Validate-phase feature flags; unknown feature keys are config errors",
@@ -304,6 +308,10 @@
                         }
                       ],
                       "description": "Shared diff-base pin for buildBasePinStep + machine consumers: 'recorded-sha' or 'recorded-sha-integrity' (built-in: work 'recorded-sha', personal 'recorded-sha-integrity')"
+                    },
+                    "shAgenticBackend": {
+                      "type": "boolean",
+                      "description": "Work-mode delivery delegates to the sh-agentic platform (sh-agentic start/finish); consumers read the journaled validate snapshot, never live config (built-in: false for both modes)"
                     }
                   },
                   "description": "Validate-phase feature flags; unknown feature keys are config errors",

@@ -361,6 +361,7 @@ function validateSlice(flowEval: boolean): RunPhaseFeatures['validate'] {
     humanGate: 'human',
     deviationGate: 'feature-plan',
     basePin: 'recorded-sha',
+    shAgenticBackend: false,
   }
 }
 
