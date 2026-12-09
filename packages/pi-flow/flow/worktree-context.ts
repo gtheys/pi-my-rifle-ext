@@ -13,6 +13,9 @@ export interface FlowWorktree {
   ref: string
   path: string
   branch: string
+  // AIDEV-NOTE: PMR-PEJH 2.1 — optional sh-agentic platform run id bound to
+  // this worktree; survives restarts via the persisted binding snapshot.
+  shAgenticRun?: string
 }
 
 let activeRef: string | null = null
@@ -62,9 +65,16 @@ export function parseFlowBindingSnapshot(
   ) {
     return null
   }
+  // AIDEV-NOTE: PMR-PEJH 2.1 (PMR-P2MK untrusted-session rule) — a malformed
+  // shAgenticRun degrades to ABSENT, never a throw and never a null snapshot:
+  // the run id is advisory state, so a bad field must not sink the binding.
+  const worktree: FlowWorktree = { ref: w.ref, path: w.path, branch: w.branch }
+  if (typeof w.shAgenticRun === 'string') {
+    worktree.shAgenticRun = w.shAgenticRun
+  }
   return {
     ref: v.ref,
-    worktree: { ref: w.ref, path: w.path, branch: w.branch },
+    worktree,
   }
 }
 
@@ -118,9 +128,16 @@ export const NO_ACTIVE_FLOW_WARNING =
  * Bind a created worktree to the active flow ref. Returns false (and binds
  * nothing) when no flow runs, so callers can warn instead of failing silently.
  */
-export function setFlowWorktree(path: string, branch: string): boolean {
+export function setFlowWorktree(
+  path: string,
+  branch: string,
+  shAgenticRun?: string,
+): boolean {
   if (activeRef === null) return false
   worktree = { ref: activeRef, path, branch }
+  if (shAgenticRun !== undefined) {
+    worktree.shAgenticRun = shAgenticRun
+  }
   notifyChange()
   return true
 }

@@ -50,8 +50,8 @@ EOF
 test('parseWorktreeNotes: only heredoc note bodies count', () => {
   const notes = parseWorktreeNotes(NOTE_FIXTURE)
   assert.deepEqual(notes, [
-    { path: '/repo/.worktrees/feat-a', branch: 'feat/alpha' },
-    { path: '/repo/.worktrees/feat-b', branch: null },
+    { path: '/repo/.worktrees/feat-a', branch: 'feat/alpha', run: null },
+    { path: '/repo/.worktrees/feat-b', branch: null, run: null },
   ])
 })
 
@@ -64,7 +64,39 @@ worktree: /home/u/wt/fix-a branch: fix/a-b
 EOF
 `
   assert.deepEqual(parseWorktreeNotes(out), [
-    { path: '/home/u/wt/fix-a', branch: 'fix/a-b' },
+    { path: '/home/u/wt/fix-a', branch: 'fix/a-b', run: null },
+  ])
+})
+
+test('parseWorktreeNotes: run line on the two-line form', () => {
+  const out = `PMR-R4AP status=active title="x"
+
+note id=n10 author=pi at=2026-01-06
+body<<EOF
+worktree: /repo/.worktrees/feat-c
+branch: feat/gamma
+run: run-abc123
+EOF
+`
+  assert.deepEqual(parseWorktreeNotes(out), [
+    {
+      path: '/repo/.worktrees/feat-c',
+      branch: 'feat/gamma',
+      run: 'run-abc123',
+    },
+  ])
+})
+
+test('parseWorktreeNotes: run on the single-line form the skill writes', () => {
+  const out = `PMR-R4AP status=active title="x"
+
+note id=n11 author=pi at=2026-01-07
+body<<EOF
+worktree: /home/u/wt/fix-b run: run-def456
+EOF
+`
+  assert.deepEqual(parseWorktreeNotes(out), [
+    { path: '/home/u/wt/fix-b', branch: null, run: 'run-def456' },
   ])
 })
 
@@ -76,6 +108,7 @@ test('latestWorktreeNote: takes the LAST matching note', () => {
   assert.deepEqual(latestWorktreeNote(NOTE_FIXTURE), {
     path: '/repo/.worktrees/feat-b',
     branch: null,
+    run: null,
   })
 })
 
