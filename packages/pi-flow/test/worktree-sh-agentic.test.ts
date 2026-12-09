@@ -94,15 +94,20 @@ function makeFakeEffects(): EffectJournal & {
 // exact git commands createFlowPlatform issues and records git config
 // writes (flow base) and herdr calls (must stay empty: the platform path
 // skips herdrAvailable). failFlowBase simulates a flow-base write failure.
+// gitConfigCwds records the cwd of every config write — the PMR-PEJH fix
+// round (blocker 1) pins the flow base to the PLATFORM WORKSPACE git dir,
+// never the session checkout's.
 function makePlatformExec(opts?: {
   failFlowBase?: boolean
   workspaceBranch?: string
 }): {
   exec: ExecFn
   gitConfigCalls: string[]
+  gitConfigCwds: string[]
   herdrCalls: string[]
 } {
   const gitConfigCalls: string[] = []
+  const gitConfigCwds: string[] = []
   const herdrCalls: string[] = []
   const exec: ExecFn = async (command, args, options) => {
     if (command === 'herdr') {
@@ -129,6 +134,7 @@ function makePlatformExec(opts?: {
     }
     if (command === 'git' && args[0] === 'config') {
       gitConfigCalls.push(args.join(' '))
+      gitConfigCwds.push(options?.cwd ?? '')
       if (opts?.failFlowBase === true) {
         return { code: 1, stderr: 'config.lock present', stdout: '' }
       }
@@ -152,7 +158,7 @@ function makePlatformExec(opts?: {
     }
     return { code: 0, stderr: '', stdout: '' }
   }
-  return { exec, gitConfigCalls, herdrCalls }
+  return { exec, gitConfigCalls, gitConfigCwds, herdrCalls }
 }
 
 function makeRunner(outcome: unknown): {
@@ -275,7 +281,7 @@ afterEach(() => {
 })
 
 test('platform create: jira_id delegates to sh-agentic start, binds workspace + run id, records flow base, writes the note', async () => {
-  const { exec, gitConfigCalls, herdrCalls } = makePlatformExec()
+  const { exec, gitConfigCalls, gitConfigCwds, herdrCalls } = makePlatformExec()
   const { runner, calls } = makeRunner(startOutcome())
   const notes: NoteCall[] = []
   const effects = makeFakeEffects()
@@ -329,6 +335,15 @@ test('platform create: jira_id delegates to sh-agentic start, binds workspace + 
       (c) => c === `config branch.${BRANCH}.flowbasesha ${WS_HEAD}`,
     ),
     `flowbasesha config write missing, got: ${gitConfigCalls.join(' | ')}`,
+  )
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 1) — the flow base MUST be
+  // written to the platform workspace's git dir: a platform workspace reads
+  // the base clone's shared config (~/.sh-agentic/repos/<repo>/.git), which
+  // the session checkout's config never reaches.
+  assert.deepEqual(
+    gitConfigCwds,
+    gitConfigCalls.map(() => WORKSPACE),
+    `every flow-base config write must target the workspace, got: ${gitConfigCwds.join(' | ')}`,
   )
   // binding carries the run id
   assert.deepEqual(getFlowWorktree(), {
@@ -1082,4 +1097,111 @@ test('real git: branch.sh-agentic/<KEY>.flowbase round-trips through recordFlowB
   if (!base.ok) return
   assert.equal(base.value.branch, 'develop')
   assert.equal(base.value.sha, sha)
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 1) — REAL two-repository fixture.
+// A platform workspace's common git dir is the platform base clone
+// (~/.sh-agentic/repos/<repo>/.git), NEVER the session checkout's, so a flow
+// base written to the session checkout's config is invisible to every git
+// read inside the bound workspace (resolveDeviationRange refuses with "no
+// recorded flow base"). The fixture builds exactly that topology: the
+// session checkout and an independent platform base clone whose bound
+// workspace carries the feature branch, then asserts the created flow base
+// reads back from INSIDE the workspace while the session checkout's config
+// stays clean.
+test('real git: platform create records the flow base in the workspace git dir, not the session checkout', async () => {
+  const root = registerSandbox(mkdtempSync(path.join(tmpdir(), 'pmr-pejh-b1-')))
+  // Session checkout — the tool's cwd; mainCheckout's first worktree entry.
+  const session = path.join(root, 'session-checkout')
+  runInSandbox('git', ['init', '-q', session], root)
+  runInSandbox('sh', ['-c', 'echo base >> a.txt'], session)
+  runInSandbox('git', ['add', '-A'], session)
+  runInSandbox(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base'],
+    session,
+  )
+  runInSandbox(
+    'git',
+    ['remote', 'add', 'origin', 'git@github.com:salaryhero/sandbox-api.git'],
+    session,
+  )
+  // Platform base clone + its bound workspace on the feature branch — a
+  // DIFFERENT repository with its own .git dir (the ~/.sh-agentic/repos/…
+  // shape a real platform workspace binds to).
+  const platformBase = path.join(root, 'platform-base')
+  runInSandbox('git', ['init', '-q', platformBase], root)
+  runInSandbox('sh', ['-c', 'echo base >> a.txt'], platformBase)
+  runInSandbox('git', ['add', '-A'], platformBase)
+  runInSandbox(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base'],
+    platformBase,
+  )
+  const workspace = path.join(root, 'platform-ws')
+  runInSandbox(
+    'git',
+    ['-C', platformBase, 'worktree', 'add', '-q', '-b', BRANCH, workspace],
+    root,
+  )
+  const wsHead = runInSandbox('git', ['rev-parse', 'HEAD'], workspace)
+
+  // Real git for every production call — the fix is about WHICH cwd the
+  // flow-base config writes land in, so nothing here is faked.
+  const sandboxExec = makeSandboxExec()
+  const exec: ExecFn = async (command, args, options) => {
+    const result = await sandboxExec(command, args, options)
+    return {
+      code: result.code,
+      stdout: result.stdout,
+      stderr: result.stderr ?? '',
+    }
+  }
+  const { runner } = makeRunner(
+    startOutcome({
+      repositories: {
+        [REPO]: { workspace, config: { targetBranch: 'develop' } },
+      },
+    }),
+  )
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-b1',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    { cwd: session, hasUI: false, mode: 'tui' },
+  )
+  assert.match(result.content[0]?.text ?? '', /Worktree ready/)
+
+  // Reading branch.<branch>.flowbasesha INSIDE the workspace sees the record.
+  const fromWorkspace = await exec(
+    'git',
+    ['config', `branch.${BRANCH}.flowbasesha`],
+    { cwd: workspace },
+  )
+  assert.equal(fromWorkspace.code, 0)
+  assert.equal(fromWorkspace.stdout.trim(), wsHead)
+  // The session checkout's config does NOT carry it — different common dir.
+  const fromSession = await exec(
+    'git',
+    ['config', `branch.${BRANCH}.flowbasesha`],
+    { cwd: session },
+  )
+  assert.equal(
+    fromSession.code,
+    1,
+    'the session checkout config must NOT contain the recorded flow base',
+  )
+  // The shared resolver agrees: readFlowBase from the workspace resolves.
+  const base = await readFlowBase(exec, workspace)
+  assert.ok(base.ok)
+  if (!base.ok) return
+  assert.equal(base.value.branch, 'develop')
+  assert.equal(base.value.sha, wsHead)
 })

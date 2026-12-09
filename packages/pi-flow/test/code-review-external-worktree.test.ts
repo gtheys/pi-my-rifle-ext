@@ -174,6 +174,7 @@ EOF
     path: WORKTREE,
     branch: BRANCH,
     source: 'note',
+    shAgenticRun: RUN_ID,
   })
   assert.deepEqual(
     commonDirCalls,
@@ -208,6 +209,40 @@ test('resolveReviewWorktree: binding carrying a run id resolves without the comm
     path: WORKTREE,
     branch: BRANCH,
     source: 'binding',
+    shAgenticRun: RUN_ID,
+  })
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 3) — this is the EXACT note body
+test('resolveReviewWorktree: the exact createFlowPlatform note (path + branch + run on one line) resolves all three', async () => {
+  // createFlowPlatform writes `worktree: <path> branch: <branch> run: <id>`
+  // (worktree/index.ts); the single-line branch form must tolerate the
+  // trailing `run:` segment or platform note verification silently drops
+  // the branch.
+  const platformWorkspace = '/home/dev/.sh-agentic/workspaces/salaryhero-api'
+  const platformBranch = 'sh-agentic/DP-121'
+  const runId = '550e8400-e29b-41d4-a716-446655440000'
+  const deps = externalWorktreeDeps()
+  deps.avenShowFull = async () => `note id=n1
+body<<EOF
+worktree: ${platformWorkspace} branch: ${platformBranch} run: ${runId}
+EOF
+`
+  const baseExec = deps.exec
+  deps.exec = async (cmd, args, opts) => {
+    if (args.includes('--abbrev-ref')) {
+      return { code: 0, stdout: `${platformBranch}\n`, stderr: '' }
+    }
+    return baseExec(cmd, args, opts)
+  }
+
+  const result = await resolveReviewWorktree('PMR-ABC1', deps)
+
+  assert.deepEqual(result, {
+    path: platformWorkspace,
+    branch: platformBranch,
+    source: 'note',
+    shAgenticRun: runId,
   })
 })
 
