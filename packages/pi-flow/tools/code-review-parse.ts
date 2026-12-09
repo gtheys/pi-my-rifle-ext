@@ -5,6 +5,7 @@
 // injected ReviewDeps — tools/code-review.ts owns registration + wiring.
 
 import { resolve } from 'node:path'
+import type { FlowWorktree } from '../flow/worktree-context.ts'
 import type { BasePin } from '../mode-registry.ts'
 import { type FlowRangeResult, resolveFlowRange } from '../shared/diff-base.ts'
 import { readFlowBase } from '../shared/flow-base.ts'
@@ -227,7 +228,7 @@ export interface ExecResult {
  * registerCodeReviewTool; tests inject fakes and assert exec sequences.
  */
 export interface ReviewDeps {
-  getFlowWorktree: () => { ref: string; path: string; branch: string } | null
+  getFlowWorktree: () => FlowWorktree | null
   avenShowFull: (ref: string) => Promise<string>
   herdrWorktreeList: () => Promise<HerdrWorktree[]>
   exec: (
@@ -249,49 +250,59 @@ export interface ReviewDeps {
  * source — never open tuicr on the wrong tree.
  */
 async function verifyCandidate(
-  candidate: { path: string; branch: string | null },
+  candidate: { path: string; branch: string | null; run?: string | null },
   deps: ReviewDeps,
 ): Promise<{ ok: true; branch: string } | { ok: false; reason: string }> {
   if (!deps.exists(candidate.path)) {
     return { ok: false, reason: `path does not exist: ${candidate.path}` }
   }
-  let candidateCommonDir = ''
-  let repoCommonDir = ''
-  try {
-    const candidateResult = await deps.exec(
-      'git',
-      ['-C', candidate.path, 'rev-parse', '--git-common-dir'],
-      {},
-    )
-    const repoResult = await deps.exec(
-      'git',
-      ['-C', deps.repoRoot, 'rev-parse', '--git-common-dir'],
-      {},
-    )
-    // AIDEV-NOTE: PMR-HXPQ — pi.exec returns non-zero codes without throwing;
-    // empty stdout would otherwise resolve to the base path and falsely match.
-    for (const [label, result] of [
-      ['candidate', candidateResult],
-      ['session', repoResult],
-    ] as const) {
-      if (result.code !== 0) {
-        const detail = (result.stderr || result.stdout).trim()
-        return {
-          ok: false,
-          reason: `git rev-parse --git-common-dir failed for ${label} (exit ${result.code}): ${detail}`,
+  // AIDEV-NOTE: PMR-PEJH 2.3 — a candidate carrying a sh-agentic run id is a
+  // platform workspace: its common git dir is the platform base clone
+  // (~/.sh-agentic/repos/<repo>/.git), never the session checkout's, so the
+  // common-dir equality can never hold and is SKIPPED. Verification is
+  // exists + branch only; herdr candidates (no run id) keep the full check.
+  if (candidate.run === undefined || candidate.run === null) {
+    let candidateCommonDir = ''
+    let repoCommonDir = ''
+    try {
+      const candidateResult = await deps.exec(
+        'git',
+        ['-C', candidate.path, 'rev-parse', '--git-common-dir'],
+        {},
+      )
+      const repoResult = await deps.exec(
+        'git',
+        ['-C', deps.repoRoot, 'rev-parse', '--git-common-dir'],
+        {},
+      )
+      // AIDEV-NOTE: PMR-HXPQ — pi.exec returns non-zero codes without throwing;
+      // empty stdout would otherwise resolve to the base path and falsely match.
+      for (const [label, result] of [
+        ['candidate', candidateResult],
+        ['session', repoResult],
+      ] as const) {
+        if (result.code !== 0) {
+          const detail = (result.stderr || result.stdout).trim()
+          return {
+            ok: false,
+            reason: `git rev-parse --git-common-dir failed for ${label} (exit ${result.code}): ${detail}`,
+          }
         }
       }
+      candidateCommonDir = resolve(
+        candidate.path,
+        candidateResult.stdout.trim(),
+      )
+      repoCommonDir = resolve(deps.repoRoot, repoResult.stdout.trim())
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      return { ok: false, reason: `git rev-parse failed: ${msg}` }
     }
-    candidateCommonDir = resolve(candidate.path, candidateResult.stdout.trim())
-    repoCommonDir = resolve(deps.repoRoot, repoResult.stdout.trim())
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
-    return { ok: false, reason: `git rev-parse failed: ${msg}` }
-  }
-  if (candidateCommonDir !== repoCommonDir) {
-    return {
-      ok: false,
-      reason: `${candidate.path} belongs to a different repository (common git dir ${candidateCommonDir}, expected ${repoCommonDir})`,
+    if (candidateCommonDir !== repoCommonDir) {
+      return {
+        ok: false,
+        reason: `${candidate.path} belongs to a different repository (common git dir ${candidateCommonDir}, expected ${repoCommonDir})`,
+      }
     }
   }
   if (candidate.branch === null) {
@@ -324,7 +335,14 @@ export async function resolveReviewWorktree(
 
   const binding = deps.getFlowWorktree()
   if (binding !== null && binding.ref === ref) {
-    const verified = await verifyCandidate(binding, deps)
+    const verified = await verifyCandidate(
+      {
+        path: binding.path,
+        branch: binding.branch,
+        run: binding.shAgenticRun ?? null,
+      },
+      deps,
+    )
     if (verified.ok) {
       return { path: binding.path, branch: verified.branch, source: 'binding' }
     }

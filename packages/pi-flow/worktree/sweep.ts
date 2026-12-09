@@ -19,6 +19,7 @@ import {
   type CleanupAnnotate,
   type CleanupFlowWorktreeSummary,
   cleanupFlowWorktree,
+  PLATFORM_MANAGED_REASON,
 } from './index.ts'
 import { cleanupOrphanedWorktree } from './orphan.ts'
 
@@ -149,6 +150,7 @@ export async function resolveDoneWorktree(
 export type NoteBinding =
   | { kind: 'bound'; worktree: FlowWorktree }
   | { kind: 'orphan'; path: string; branch: string | null }
+  | { kind: 'platform' }
   | { kind: 'gone' }
   | { kind: 'none' }
   | { kind: 'unverifiable'; reason: string }
@@ -189,6 +191,13 @@ export async function resolveNoteWorktree(
   const note = latestWorktreeNote(stdout)
   if (note === null) {
     return { kind: 'none' }
+  }
+  // AIDEV-NOTE: PMR-PEJH 2.3 — a note carrying a run line, or an sh-agentic/
+  // branch, is a PLATFORM workspace: it must never be classified as an
+  // orphan herdr workspace (the platform's own idle sweep owns removal, so
+  // there is deliberately no existsSync/herdr probing here at all).
+  if (note.run !== null || note.branch?.startsWith('sh-agentic/')) {
+    return { kind: 'platform' }
   }
   if (!existsSync(note.path)) {
     return { kind: 'gone' }
@@ -453,6 +462,25 @@ export async function sweepMergedFlowWorktrees(
       continue
     }
     if (binding.kind === 'unverifiable') {
+      continue
+    }
+    if (binding.kind === 'platform') {
+      // AIDEV-NOTE: PMR-PEJH 2.3 — platform-managed worktree: journal the
+      // terminal noop with the named reason and touch nothing. The platform
+      // workspace is invisible to herdr (no orphan routing) and owned by the
+      // platform's idle sweep (no cleanup engine).
+      try {
+        await deps.appendEvent({
+          kind: 'worktree-sweep',
+          at: new Date().toISOString(),
+          ref,
+          source: 'sweep',
+          outcome: 'noop',
+          detail: PLATFORM_MANAGED_REASON,
+        })
+      } catch {
+        // A failed marker changes nothing else.
+      }
       continue
     }
     if (binding.kind === 'orphan') {

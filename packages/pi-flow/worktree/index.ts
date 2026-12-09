@@ -28,8 +28,10 @@ import { createEffectJournal, type EffectJournal } from '../run-state.ts'
 import {
   defaultShAgenticRunner,
   type ShAgenticOutcome,
+  type ShAgenticRun,
   type ShAgenticRunner,
   shAgenticStart,
+  shAgenticStatus,
 } from '../sh-agentic/cli.ts'
 import {
   clearFlowBase,
@@ -37,6 +39,10 @@ import {
   recordFlowBase,
   resolveBaseSha,
 } from '../shared/flow-base.ts'
+import {
+  latestWorktreeNote,
+  type WorktreeNote,
+} from '../tools/code-review-parse.ts'
 import { copyEnvFiles, runBootstrap } from './bootstrap.ts'
 import { deriveBranch, parseBranchInput, slugify } from './branch.ts'
 import {
@@ -89,6 +95,13 @@ type OnUpdate =
 function errorResult(text: string): ToolResult {
   return textResult(text)
 }
+
+// AIDEV-NOTE: PMR-PEJH 2.3 — the exact reason every platform-managed
+// worktree skip carries (bind note classifier, cleanupFlowWorktree,
+// removeWorktreeCore, and the sweep's platform marker). Keyed on
+// byte-equality by the sweep tests.
+export const PLATFORM_MANAGED_REASON =
+  "platform-managed — the platform's idle sweep owns removal"
 
 // AIDEV-NOTE: PMR-VDVJ phase 5 — declare-before-act for worktree
 // create/remove. The journal is resolved LAZILY: list/bind (and tests that
@@ -708,6 +721,26 @@ async function bindFlow(
     // setFlowWorktree. Setting it here would leak an orphaned active ref
     // when the bind is refused.
   }
+
+  // AIDEV-NOTE: PMR-PEJH 2.3 — bind platform path: before the herdr-list
+  // lookup, read the ref's worktree notes (the SAME aven show --full call
+  // resolveReviewWorktree uses, injected via WorktreeDeps). The latest
+  // note carrying a `run:` line is a platform workspace: verify the live
+  // run status instead of herdr state. A throwing/absent note seam, a
+  // show failure, or a note without a run line keeps the herdr path
+  // below byte-identical.
+  if (ref !== null && deps?.avenShowFull) {
+    let noteStdout = ''
+    try {
+      noteStdout = await deps.avenShowFull(ref)
+    } catch {
+      noteStdout = ''
+    }
+    const note = latestWorktreeNote(noteStdout)
+    if (note !== null && note.run !== null) {
+      return bindFlowPlatform(params, ref, adopted, wtPath, note, deps)
+    }
+  }
   let worktrees: HerdrWorktree[]
   try {
     worktrees = await worktreeList(pi, cwd)
@@ -738,6 +771,77 @@ async function bindFlow(
   }
   return textResult(
     `Bound worktree ${wtPath} (${params.branch}) to flow ${ref}${replaced}${adoptedNote}`,
+  )
+}
+
+// AIDEV-NOTE: PMR-PEJH 2.3 — the bind platform path. The ref's latest
+// worktree note carries a run id, so the target is a platform workspace:
+// the live run status is the authority (NOT the herdr list — platform
+// workspaces are invisible to herdr). Verification: run.branch must equal
+// the requested branch AND the note's workspace must resolve (path.resolve
+// on both sides) to the requested path. Any mismatch refuses loudly,
+// naming the status values; adoption is applied only after verification,
+// mirroring the herdr path's ordering (PMR-NN5A).
+async function bindFlowPlatform(
+  params: {
+    path?: string
+    branch?: string
+  },
+  ref: string,
+  adopted: boolean,
+  wtPath: string,
+  note: WorktreeNote,
+  deps: WorktreeDeps,
+): Promise<ToolResult> {
+  if (note.run === null) {
+    return errorResult('internal: bindFlowPlatform called without a run id')
+  }
+  const branch = params.branch
+  if (branch === undefined) {
+    return errorResult("bind requires 'path' and 'branch'")
+  }
+  const runId = note.run
+  const runner = deps.shAgenticRunner ?? defaultShAgenticRunner
+  let status: ShAgenticRun
+  try {
+    status = await shAgenticStatus(runner, runId)
+  } catch (error) {
+    return errorResult(
+      `sh-agentic status failed for run ${runId}: ${(error as Error).message}`,
+    )
+  }
+  const mismatches: string[] = []
+  if (status.branch !== branch) {
+    mismatches.push(
+      `run branch is '${status.branch}' (bind requested '${branch}')`,
+    )
+  }
+  if (path.resolve(note.path) !== wtPath) {
+    mismatches.push(
+      `note workspace '${note.path}' does not resolve to the requested path '${wtPath}'`,
+    )
+  }
+  if (mismatches.length > 0) {
+    const lines = mismatches.map((m) => `  ${m}`).join('\n')
+    return errorResult(
+      `sh-agentic run ${runId} does not match this bind — refusing:\n${lines}`,
+    )
+  }
+  const previous = getFlowWorktree()
+  if (adopted) {
+    setActiveFlowRef(ref)
+  }
+  setFlowWorktree(wtPath, branch, runId)
+  let replaced = ''
+  if (previous) {
+    replaced = ` (replacing previous binding ${previous.path})`
+  }
+  let adoptedNote = ''
+  if (adopted) {
+    adoptedNote = ' (ref adopted from pending flow state)'
+  }
+  return textResult(
+    `Bound worktree ${wtPath} (${branch}) to flow ${ref} (sh-agentic run ${runId})${replaced}${adoptedNote}`,
   )
 }
 
@@ -893,6 +997,16 @@ export async function removeWorktreeCore(
     }
   }
   const branch = branchResult.stdout.trim()
+
+  // AIDEV-NOTE: PMR-PEJH 2.3 — a sh-agentic/ branch is a platform workspace:
+  // herdr cannot remove it (no herdr record) and pi-flow must not either —
+  // the platform's idle sweep owns removal. Refuse loudly with the named
+  // reason before any status probe or effect declaration.
+  if (branch.startsWith('sh-agentic/')) {
+    return {
+      error: `${PLATFORM_MANAGED_REASON}: refusing to remove ${path} (branch ${branch})`,
+    }
+  }
 
   const force = opts.force
   const status = await pi.exec('git', ['status', '--porcelain'], {
@@ -1132,6 +1246,19 @@ export async function cleanupFlowWorktree(
     }
     const wtPath = input.worktree.path
     const wtBranch = input.worktree.branch
+
+    // AIDEV-NOTE: PMR-PEJH 2.3 — platform-managed worktrees (the sh-agentic/
+    // branch prefix, or any binding carrying a run id) are owned by the
+    // platform's idle sweep: pi-flow cleanup skips them with the named
+    // reason BEFORE any dirty probe or removal, and never deletes the
+    // branch. The sweep's note resolver classifies these separately, so
+    // this guard mainly serves the flow-done/live-binding path.
+    if (
+      wtBranch.startsWith('sh-agentic/') ||
+      input.worktree.shAgenticRun !== undefined
+    ) {
+      return annotateOutcome('noop', PLATFORM_MANAGED_REASON, wtPath)
+    }
 
     // AIDEV-NOTE: PMR-PB3Z — Step 2 CLASSIFIES dirt instead of blanket-
     // deferring (the removal core keeps its own guard; this skip happens
@@ -1594,6 +1721,11 @@ export interface WorktreeDeps {
   shAgenticRunner?: ShAgenticRunner
   readPlanPath?: (ref: string) => Promise<string | null>
   writeAvenNote?: (ref: string, body: string) => Promise<unknown>
+  // AIDEV-NOTE: PMR-PEJH 2.3 — bind platform path seam: the aven
+  // `show <ref> --full` reader (the SAME call resolveReviewWorktree uses)
+  // that finds the `run:` line in the ref's latest worktree note; absent =
+  // herdr bind path byte-identical.
+  avenShowFull?: (ref: string) => Promise<string>
 }
 
 export default function (pi: ExtensionAPI, deps?: WorktreeDeps) {

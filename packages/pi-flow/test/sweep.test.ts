@@ -511,6 +511,41 @@ test('resolveNoteWorktree: unverifiable when herdr worktree list fails', async (
   )
 })
 
+// AIDEV-NOTE: PMR-PEJH 2.3 — a note carrying a run line (or an sh-agentic/
+// branch) is a platform workspace: it is never classified as an orphan herdr
+// workspace, regardless of on-disk state or herdr list contents.
+test('resolveNoteWorktree: platform when the note carries a run line', async () => {
+  await withFakeAven(
+    noteShow([
+      `worktree: ${NOTE_WT_PATH} branch: sh-agentic/DP-121 run: 550e8400-e29b-41d4-a716-446655440000`,
+    ]),
+    'ok',
+    async () => {
+      const binding = await resolveNoteWorktree(
+        { exec: noteExec([]) } as unknown as ExtensionAPI,
+        NOTE_SESSION_CWD,
+        'PMR-1',
+      )
+      assert.deepEqual(binding, { kind: 'platform' })
+    },
+  )
+})
+
+test('resolveNoteWorktree: platform when the note branch starts with sh-agentic/', async () => {
+  await withFakeAven(
+    noteShow([`worktree: ${NOTE_WT_PATH} branch: sh-agentic/DP-121`]),
+    'ok',
+    async () => {
+      const binding = await resolveNoteWorktree(
+        { exec: noteExec([]) } as unknown as ExtensionAPI,
+        NOTE_SESSION_CWD,
+        'PMR-1',
+      )
+      assert.deepEqual(binding, { kind: 'platform' })
+    },
+  )
+})
+
 test('resolveNoteWorktree: chat-text worktree mentions are ignored', async () => {
   await withFakeAven(
     [
@@ -1051,6 +1086,56 @@ test('sweep scenario 1: done+clean+merged removes worktree, declares with the re
     assert.equal(fx.annotations.length, 1)
     assert.equal(fx.annotations[0].ref, ref)
     assert.match(fx.annotations[0].body, /worktree removed/)
+  })
+})
+
+// AIDEV-NOTE: PMR-PEJH 2.3 — a done flow whose worktree note carries a
+// sh-agentic run id is platform-managed: the sweep journals a terminal noop
+// with the named reason and never routes it to the herdr/orphan engines.
+test('sweep scenario 1b: done flow with a run note is skipped as platform-managed', async () => {
+  await withFakeAven('', 'ok', async () => {
+    const ref = 'PMR-SWPLAT'
+    const wtPath = path.join(SWEEP_WT_ROOT, ref.toLowerCase())
+    const fx = makeSweepHarness({
+      refs: [
+        {
+          ref,
+          labels: DONE_LABELS,
+          showBody: [
+            `${ref} status=todo title="sweep fixture"`,
+            'note id=n1 key=worktree',
+            'body<<EOF',
+            `worktree: ${wtPath} branch: feat/sweep-${ref.toLowerCase()} run: 550e8400-e29b-41d4-a716-446655440000`,
+            'EOF',
+            '',
+          ],
+        },
+      ],
+    })
+    await fx.run()
+    assert.equal(fx.herdrRemoves.length, 0, 'no herdr removal')
+    assert.equal(fx.gitWorktreeRemoves.length, 0, 'no orphan removal')
+    assert.equal(fx.declarations.length, 0, 'no effect declared')
+    assert.equal(fx.annotations.length, 0, 'no cleanup annotation')
+    const markers = fx.markersFor(ref)
+    assert.equal(markers.length, 1)
+    assert.equal(markers[0].outcome, 'noop')
+    assert.equal(
+      markers[0].detail,
+      "platform-managed — the platform's idle sweep owns removal",
+    )
+
+    // AIDEV-NOTE: the platform noop is terminal — a second sweep skips the
+    // ref before any aven exec (isTerminalSweepOutcome('noop')). The harness
+    // truncates the aven log at each run() start, so after run 2 the log
+    // holds run-2 calls only: zero.
+    await fx.run()
+    assert.deepEqual(
+      fx.avenRefs(),
+      [],
+      'terminal platform noop skips aven on later sweeps',
+    )
+    assert.equal(fx.markersFor(ref).length, 1)
   })
 })
 

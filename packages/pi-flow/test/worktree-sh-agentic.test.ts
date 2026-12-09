@@ -20,16 +20,18 @@ import type { EffectJournal } from '../run-state.ts'
 import {
   ShAgenticError,
   type ShAgenticOutcome,
+  type ShAgenticRun,
   type ShAgenticRunner,
 } from '../sh-agentic/cli.ts'
 import { readFlowBase, recordFlowBase } from '../shared/flow-base.ts'
-import worktreeExtension from '../worktree/index.ts'
+import worktreeExtension, { removeWorktreeCore } from '../worktree/index.ts'
 import {
   cleanupSandboxes,
   makeSandboxExec,
   registerSandbox,
   runInSandbox,
 } from './git-sandbox.ts'
+import { mkTmpDir } from './tmpdir.ts'
 
 const BASE_SHA = 'a'.repeat(40)
 const WS_HEAD = 'b'.repeat(40)
@@ -163,6 +165,17 @@ function makeRunner(outcome: unknown): {
     return { code: 0, stderr: '', stdout: JSON.stringify(outcome) }
   }
   return { runner, calls }
+}
+
+function statusRun(overrides?: { branch?: string }): ShAgenticRun {
+  return {
+    id: RUN_ID,
+    issue: KEY,
+    branch: overrides?.branch ?? BRANCH,
+    repositories: {
+      [REPO]: { workspace: WORKSPACE, config: { targetBranch: 'develop' } },
+    },
+  }
 }
 
 function startOutcome(overrides?: {
@@ -799,6 +812,248 @@ test('platform create: without an active flow the run is created but not bound (
   assert.match(text, /no active flow/)
   assert.equal(getFlowWorktree(), null)
   assert.deepEqual(notes, [], 'no aven note without an active flow ref')
+})
+
+// --- worktree bind: sh-agentic platform path (PMR-PEJH 2.3) ---
+
+function platformBindDeps(opts: {
+  dir: string
+  runner: ShAgenticRunner
+  noteBody: string
+  effects: EffectJournal
+}): Record<string, unknown> {
+  return {
+    effects: opts.effects,
+    shAgenticRunner: opts.runner,
+    avenShowFull: async () =>
+      `note id=n1 key=worktree\nbody<<EOF\n${opts.noteBody}\nEOF\n`,
+  }
+}
+
+test('platform bind: run note + matching status binds the workspace with the run id (herdr untouched)', async () => {
+  const dir = mkTmpDir('wt-bind-platform-')
+  const { exec, herdrCalls } = makePlatformExec()
+  const { runner, calls } = makeRunner(statusRun())
+  const deps = platformBindDeps({
+    dir,
+    runner,
+    noteBody: `worktree: ${dir} branch: ${BRANCH} run: ${RUN_ID}`,
+    effects: makeFakeEffects(),
+  })
+  const execute = makeWorktreeTool({ exec, deps })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-b1',
+    { action: 'bind', path: dir, branch: BRANCH },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /Bound worktree/)
+  assert.ok(
+    text.includes(`sh-agentic run ${RUN_ID}`),
+    'the bound text names the run id',
+  )
+  assert.deepEqual(getFlowWorktree(), {
+    ref: 'PMR-FLOWREF',
+    path: dir,
+    branch: BRANCH,
+    shAgenticRun: RUN_ID,
+  })
+  assert.deepEqual(calls, [['status', RUN_ID]])
+  assert.deepEqual(
+    herdrCalls,
+    [],
+    'the herdr list must not run once the run note matched',
+  )
+})
+
+test('platform bind: status branch mismatch refuses loudly naming the status values', async () => {
+  const dir = mkTmpDir('wt-bind-platform-')
+  const { exec } = makePlatformExec()
+  const { runner, calls } = makeRunner(
+    statusRun({ branch: 'sh-agentic/DP-999' }),
+  )
+  const deps = platformBindDeps({
+    dir,
+    runner,
+    noteBody: `worktree: ${dir} branch: ${BRANCH} run: ${RUN_ID}`,
+    effects: makeFakeEffects(),
+  })
+  const execute = makeWorktreeTool({ exec, deps })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-b2',
+    { action: 'bind', path: dir, branch: BRANCH },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /refus/i)
+  assert.ok(
+    text.includes('sh-agentic/DP-999'),
+    'the refusal names the status branch',
+  )
+  assert.ok(text.includes(BRANCH), 'the refusal names the requested branch')
+  assert.equal(getFlowWorktree(), null, 'no binding on mismatch')
+  assert.deepEqual(calls, [['status', RUN_ID]])
+})
+
+test('platform bind: note workspace that does not resolve to the requested path refuses', async () => {
+  const dir = mkTmpDir('wt-bind-platform-')
+  const other = mkTmpDir('wt-bind-platform-other-')
+  const { exec } = makePlatformExec()
+  const { runner, calls } = makeRunner(statusRun())
+  const deps = platformBindDeps({
+    dir,
+    runner,
+    noteBody: `worktree: ${other} branch: ${BRANCH} run: ${RUN_ID}`,
+    effects: makeFakeEffects(),
+  })
+  const execute = makeWorktreeTool({ exec, deps })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-b3',
+    { action: 'bind', path: dir, branch: BRANCH },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /refus/i)
+  assert.ok(text.includes(other), 'the refusal names the note workspace')
+  assert.ok(text.includes(dir), 'the refusal names the requested path')
+  assert.equal(getFlowWorktree(), null, 'no binding on path mismatch')
+  assert.deepEqual(calls, [['status', RUN_ID]])
+})
+
+test('platform bind: status CLI failure refuses with the platform error', async () => {
+  const dir = mkTmpDir('wt-bind-platform-')
+  const { exec, herdrCalls } = makePlatformExec()
+  const runner: ShAgenticRunner = async () => {
+    return {
+      code: 1,
+      stderr: '{"ok":false,"error":"status exploded"}',
+      stdout: '',
+    }
+  }
+  const deps = platformBindDeps({
+    dir,
+    runner,
+    noteBody: `worktree: ${dir} branch: ${BRANCH} run: ${RUN_ID}`,
+    effects: makeFakeEffects(),
+  })
+  const execute = makeWorktreeTool({ exec, deps })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-b4',
+    { action: 'bind', path: dir, branch: BRANCH },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /status exploded/)
+  assert.doesNotMatch(text, /Bound worktree/)
+  assert.equal(getFlowWorktree(), null)
+  assert.deepEqual(herdrCalls, [])
+})
+
+test('platform bind: note without a run line falls through to the herdr path', async () => {
+  const dir = mkTmpDir('wt-bind-platform-')
+  const herdrCalls: string[] = []
+  const exec: ExecFn = async (command, args) => {
+    if (command === 'herdr') {
+      herdrCalls.push(`herdr ${args.join(' ')}`)
+      return {
+        code: 0,
+        stderr: '',
+        stdout: JSON.stringify({
+          result: {
+            worktrees: [
+              {
+                path: dir,
+                branch: 'fix/fallback',
+                label: 'fallback',
+                workspace_id: 'ws-fallback',
+                is_linked_worktree: true,
+              },
+            ],
+          },
+        }),
+      }
+    }
+    return { code: 0, stderr: '', stdout: '' }
+  }
+  const { runner, calls } = makeRunner(statusRun())
+  const deps = platformBindDeps({
+    dir,
+    runner,
+    noteBody: `worktree: ${dir} branch: fix/fallback`,
+    effects: makeFakeEffects(),
+  })
+  const execute = makeWorktreeTool({ exec, deps })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-b5',
+    { action: 'bind', path: dir, branch: 'fix/fallback' },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /Bound worktree/)
+  assert.deepEqual(getFlowWorktree(), {
+    ref: 'PMR-FLOWREF',
+    path: dir,
+    branch: 'fix/fallback',
+  })
+  assert.ok(
+    herdrCalls.some((c) => c.startsWith('herdr worktree list')),
+    'the herdr list must run when the note has no run line',
+  )
+  assert.deepEqual(
+    calls,
+    [],
+    'sh-agentic status must not run without a run line',
+  )
+})
+
+test('removeWorktreeCore: sh-agentic branch refuses with the platform-managed reason', async () => {
+  const dir = mkTmpDir('wt-bind-platform-')
+  const execCalls: string[] = []
+  const exec: ExecFn = async (command, args) => {
+    execCalls.push(`${command} ${args.join(' ')}`)
+    if (command === 'git' && args[0] === 'rev-parse') {
+      return { code: 0, stderr: '', stdout: `${BRANCH}\n` }
+    }
+    return { code: 0, stderr: '', stdout: '' }
+  }
+  const effects = makeFakeEffects()
+  const result = await removeWorktreeCore(
+    { exec } as unknown as ExtensionAPI,
+    effects,
+    MAIN,
+    { path: dir, force: false, deleteBranch: false, ref: 'PMR-FLOWREF' },
+  )
+  assert.ok('error' in result, 'the platform worktree removal must be refused')
+  if ('error' in result) {
+    assert.ok(
+      result.error.includes('platform-managed'),
+      'the refusal names the platform-managed reason',
+    )
+    assert.ok(
+      result.error.includes('idle sweep'),
+      'the refusal names the owning sweep',
+    )
+  }
+  assert.ok(
+    execCalls.every((c) => !c.startsWith('herdr')),
+    'no herdr removal may run for a platform worktree',
+  )
+  assert.equal(effects.declarations.length, 0)
 })
 
 // AIDEV-NOTE: real-git round-trip — git config accepts a slashed branch
