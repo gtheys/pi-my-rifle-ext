@@ -159,6 +159,44 @@ test('publishReviewVerdict: a throwing writer never escapes (ISC-A-5)', async ()
   })
 })
 
+// --- PMR-PEJH fix round 3 (blocker 1): the reviewed-diff pin ---
+
+const PINNED_HEAD = 'a'.repeat(40)
+
+test('publishReviewVerdict: the reviewed HEAD sha rides the verdict event (round 3 blocker 1)', async () => {
+  const h = sink()
+  await publishReviewVerdict({
+    artifact: artifact(['blockers_count: 0']),
+    ref: REF,
+    unverified: false,
+    pinned: true,
+    headSha: PINNED_HEAD,
+    record: h.record,
+  })
+  assert.equal(h.events.length, 1)
+  const first = h.events[0]
+  assert.equal(first?.kind, 'review-verdict')
+  if (first?.kind === 'review-verdict') {
+    assert.equal(first.headSha, PINNED_HEAD)
+  }
+})
+
+test('publishReviewVerdict: no pin → the event carries NO headSha key (legacy-compatible journal line)', async () => {
+  const h = sink()
+  await publishReviewVerdict({
+    artifact: artifact(['blockers_count: 0']),
+    ref: REF,
+    unverified: false,
+    pinned: true,
+    record: h.record,
+  })
+  const first = h.events[0]
+  assert.equal(first?.kind, 'review-verdict')
+  if (first?.kind === 'review-verdict') {
+    assert.equal('headSha' in first, false)
+  }
+})
+
 test('publishReviewVerdict output flows straight into the settle read', async () => {
   // The writer and the reader agree on the event shape end-to-end: publish two
   // verdicts (blockers, then clean) and the fold reports the LATEST count.

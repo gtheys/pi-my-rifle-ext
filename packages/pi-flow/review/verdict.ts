@@ -53,19 +53,32 @@ export async function publishReviewVerdict(input: {
   ref: string | null
   unverified: boolean
   pinned: boolean
+  /**
+   * AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the reviewed-diff
+   * identity, lifted from the GateTarget the /review spawn pinned (the
+   * pinned range's HEAD sha in the review worktree). It rides the verdict
+   * event so flow_land can refuse a landing whose HEAD moved after the
+   * review. Absent = no pin (the event omits the key entirely so legacy
+   * journal lines stay shape-compatible).
+   */
+  headSha?: string
   record: (event: FlowRunEvent) => Promise<unknown>
 }): Promise<void> {
   if (input.ref === null) return
   if (input.unverified || !input.pinned) return
   const parsed = parseReviewArtifact(input.artifact)
   if (!parsed.ok) return
+  const event: Extract<FlowRunEvent, { kind: 'review-verdict' }> = {
+    kind: 'review-verdict',
+    at: new Date().toISOString(),
+    ref: input.ref,
+    blockersCount: parsed.blockersCount,
+  }
+  if (input.headSha !== undefined) {
+    event.headSha = input.headSha
+  }
   try {
-    await input.record({
-      kind: 'review-verdict',
-      at: new Date().toISOString(),
-      ref: input.ref,
-      blockersCount: parsed.blockersCount,
-    })
+    await input.record(event)
   } catch {
     // best-effort — the review result the human already got stands on its own
   }

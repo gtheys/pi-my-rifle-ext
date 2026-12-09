@@ -1975,6 +1975,11 @@ export default function reviewExtension(
         // fallback inside a validate window and let a blocked gate advance
         // (fail-open), so only a pinned review is gate evidence.
         pinned: pin !== null && pin !== undefined,
+        // AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the pinned range's
+        // HEAD rides the verdict event so flow_land can refuse a landing
+        // whose worktree HEAD moved after this review. Only reaches the
+        // journal when the verdict is published (pinned + verified above).
+        headSha: pin?.headSha,
         record: (event) => writer.record(event),
       })
     })()

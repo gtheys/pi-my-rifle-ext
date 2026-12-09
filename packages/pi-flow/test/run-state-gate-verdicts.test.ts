@@ -234,3 +234,30 @@ test('readGateVerdicts: reads back the journaled verdict lines', async () => {
     deviation: { count: 2, accepted: false },
   })
 })
+
+// --- PMR-PEJH fix round 3 (blocker 1): the review verdict's diff pin ---
+
+test('fold: the review verdict lifts its headSha pin into reviewHeadSha', () => {
+  const PIN = 'c'.repeat(40)
+  const got = verdicts([
+    runStart('2026-12-05T09:00:00.000Z'),
+    {
+      kind: 'review-verdict',
+      at: SINCE,
+      ref: REF,
+      blockersCount: 0,
+      headSha: PIN,
+    },
+    deviationVerdict(SINCE, 0),
+  ])
+  assert.equal(got.reviewHeadSha, PIN)
+})
+
+test('fold: a LEGACY verdict without a headSha yields NO reviewHeadSha key (cannot verify)', () => {
+  const got = verdicts([
+    runStart('2026-12-05T09:00:00.000Z'),
+    reviewVerdict(SINCE, 0),
+  ])
+  assert.deepEqual(got, { reviewBlockers: 0, deviation: null })
+  assert.equal('reviewHeadSha' in got, false)
+})
