@@ -734,7 +734,7 @@ export function registerLandTool(
     name: 'flow_land',
     label: 'flow land',
     description:
-      'Gate a flow landing: verifies the review-passed label (and an optional review artifact verdict) for the ref, then authorizes git push / gh pr create for it. Direct git push / gh pr create are blocked while the flow is active until this returns ok. It runs the land test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. A red suite refuses the landing with the failing output.',
+      'Gate a flow landing: verifies the review-passed label (and an optional review artifact verdict) for the ref, then authorizes git push / gh pr create for it. Direct git push / gh pr create are blocked while the flow is active until this returns ok. It runs the land test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. A red suite refuses the landing with the failing output. In sh-agentic-backed runs flow_land delivers the landing itself via a synchronous sh-agentic finish and returns the PR URL — there is NO manual push/PR step on that route.',
     promptSnippet:
       'Gated landing for PIV flow runs — call before pushing the branch or creating the PR.',
     promptGuidelines: [
@@ -745,7 +745,7 @@ export function registerLandTool(
       // predict which command the gate runs.
       'Call flow_land AFTER flow_phase_complete(phase="validate") and BEFORE git push / gh pr create — direct landing commands are blocked until it returns ok.',
       'flow_land runs the test suite itself before authorizing: landTestCommand config wins if set; otherwise repo-signal detection in fixed order (bun.lock/bunfig.toml → Cargo.toml → package-lock.json → pnpm-lock.yaml); otherwise bun run test as the last fallback. The run summary names the command and its source (config, detected signal, or bun default), so refusals are explainable. A red suite refuses the landing with the failing output. Never claim tests are green to skip it; the gate does not read claims.',
-      "A refusal carries the gate reason (missing review-passed label, blockers in the artifact, red test suite); fix the cause, do not retry the call. After ok, run the git push and gh pr create step — that PR is the flow's delivery; direct merges are blocked while the flow is active.",
+      "A refusal carries the gate reason (missing review-passed label, blockers in the artifact, red test suite); fix the cause, do not retry the call. After ok, run the git push and gh pr create step — that PR is the flow's delivery; direct merges are blocked while the flow is active. In sh-agentic-backed runs this differs: flow_land delivers the landing itself via a synchronous sh-agentic finish and its result names the PR URL — there is NO manual git push / gh pr create step on that route (direct push/PR commands stay blocked).",
     ],
     parameters: Type.Object({
       ref: Type.String({ description: 'Aven ticket ref, e.g. PMR-ABC1' }),

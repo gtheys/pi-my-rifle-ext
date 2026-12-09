@@ -217,11 +217,20 @@ function buildBasePinStep(
 // 3.1-era dangling reference: the deviation gate's D5 routing commentary
 // composes off the SAME landingRoute flag (see buildDeviationGateSection),
 // so landingRoute=false never names review-gate step 9 or flow_land.
+// AIDEV-NOTE: PMR-PEJH 3.3 — the section also threads the shAgenticBackend
+// flag (trailing optional, default-absent = off): landingRoute=true AND the
+// flag on composes the PLATFORM variant of step 9 — flow_land is the
+// publisher (it runs the suite and delivers via a synchronous sh-agentic
+// finish), there is no manual push/PR step, and direct push/PR commands
+// stay blocked while the flow is active. The flag only varies the
+// landingRoute=true branch; the no-landing early return never names
+// flow_land, so flag-on + landingRoute=false composes nothing.
 function buildReviewGateSection(
   basePin: BasePin,
   ref: string,
   landingRoute: boolean,
   autonomous?: boolean,
+  shAgenticBackend?: boolean,
 ): string {
   // AIDEV-NOTE: PMR-V31Z 1.1/1.2 — prompts are route-free: the landing step
   // below calls flow_land without a route (the tool param is optional,
@@ -255,6 +264,10 @@ ${buildDeltaReviewStep(ref)}
    step="validate.review-tool" and output.phase="validate" (registered
    evidence-only name for the review tool's blockers_count; advisory only,
    it never replaces the gates or the phase-completion label).`
+  }
+  let platform = false
+  if (shAgenticBackend === true) {
+    platform = true
   }
   let landing: string
   if (landingRoute) {
@@ -290,14 +303,7 @@ ${buildDeltaReviewStep(ref)}
    step="validate.review-tool" and output.phase="validate" (registered
    evidence-only name for the review tool's blockers_count; advisory only,
    it never replaces the gates or the phase-completion label).
-9. If blockers_count is 0: call the flow_phase_complete tool with ref=${ref}
-   and phase="validate" — it applies the "review-passed" label after
-   re-checking the gates, and its result confirms the label landed; without
-   it the flow halts at validate. Then call the flow_land tool with
-   ref=${ref} — it authorizes the landing;
-   while the flow is active, direct git push / gh pr create are BLOCKED
-   until flow_land returns ok. On ok, run the landing step:
-   ${landing}
+${buildLandingStep(ref, landingRoute, platform, landing)}
    Journal the landing with the flow_submit tool using step="validate.land"
    and output.phase="validate" (registered evidence-only name for the
    flow_land authorization plus the landing command; advisory only).
@@ -305,6 +311,38 @@ ${buildDeltaReviewStep(ref)}
    ${BLOCKERS_NOTE_TEMPLATE} and STOP — do
    not land. The flow loop re-runs implement automatically (retry budget
    applies); do not run implement yourself.`
+}
+
+// AIDEV-NOTE: PMR-PEJH 3.3 — review-gate step 9, composed per flag pair:
+// landingRoute=true + shAgenticBackend off keeps the pre-PEJH bytes (the
+// flow_land authorization + the agent-run landing command); the platform
+// variant names flow_land as the publisher (suite + synchronous sh-agentic
+// finish, the result names the PR) and forbids the manual push/PR step.
+function buildLandingStep(
+  ref: string,
+  landingRoute: boolean,
+  platform: boolean,
+  landing: string,
+): string {
+  if (landingRoute && platform) {
+    return `9. If blockers_count is 0: call the flow_phase_complete tool with ref=${ref}
+   and phase="validate" — it applies the "review-passed" label after
+   re-checking the gates, and its result confirms the label landed; without
+   it the flow halts at validate. Then call the flow_land tool with
+   ref=${ref} — it runs the test suite and publishes the landing itself
+   via a synchronous sh-agentic finish; its result names the PR. There is
+   NO manual landing step on this route: do NOT run git push / gh pr create
+   yourself — direct push/PR commands remain BLOCKED while the flow is
+   active.`
+  }
+  return `9. If blockers_count is 0: call the flow_phase_complete tool with ref=${ref}
+   and phase="validate" — it applies the "review-passed" label after
+   re-checking the gates, and its result confirms the label landed; without
+   it the flow halts at validate. Then call the flow_land tool with
+   ref=${ref} — it authorizes the landing;
+   while the flow is active, direct git push / gh pr create are BLOCKED
+   until flow_land returns ok. On ok, run the landing step:
+   ${landing}`
 }
 
 // AIDEV-NOTE: Deviation gate section (PMR-BAGD) — appended to BOTH validate
@@ -522,6 +560,15 @@ export interface ValidatePromptInput {
    *  drive the composition below; ocrScout is consumed at runtime
    *  (review/review.ts). */
   features?: ValidateFeatureSet
+  /**
+   * PMR-PEJH 3.3 — the sh-agentic platform backend (journaled VALIDATE
+   * slice, threaded here from flow/phase-prompts.ts; absent = platform
+   * landing prose off). When true AND landingRoute composes step 9,
+   * buildReviewGateSection renders the platform variant: flow_land is the
+   * publisher (suite + synchronous sh-agentic finish) and the manual
+   * push/PR step is forbidden. Independent of the landingRoute selection.
+   */
+  shAgenticBackend?: boolean
 }
 
 // AIDEV-NOTE: PMR-E3HC 3.1 — the evidenceComment boolean selects the Jira
@@ -758,6 +805,13 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
   } else {
     autonomous = false
   }
+  // AIDEV-NOTE: PMR-PEJH 3.3 — the platform bit is optional: absent keeps
+  // the pre-PEJH step-9 prose byte-identical (the WORK_VALIDATE_EXPECTED /
+  // PERSONAL_VALIDATE_EXPECTED baselines pin it).
+  let shAgenticBackend = false
+  if (input.shAgenticBackend === true) {
+    shAgenticBackend = true
+  }
   const header = `Validate phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}.`
   // AIDEV-NOTE: the yolo variant stays yolo-bit-driven (never-flag list) and
   // keeps the personal-default shape: only a personal run with the yolo bit
@@ -838,7 +892,7 @@ environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no twg)
 5. On "fail": ask the human for a short failure description, record it as an
    aven note on ${input.ref} ${BLOCKERS_NOTE_TEMPLATE} and
    STOP — the flow loop re-runs implement automatically.
-${evidenceBlock}${evalBlock}${buildReviewGateSection(features.basePin, input.ref, features.landingRoute)}
+${evidenceBlock}${evalBlock}${buildReviewGateSection(features.basePin, input.ref, features.landingRoute, undefined, shAgenticBackend)}
 ${buildDeviationGateSection(
   input.mode,
   input.ref,
@@ -918,7 +972,7 @@ ${evalBlock}${buildCompletionRule(features.evidenceComment)}
 On ANY step failure: STOP. Write the failing step's name and its full failing
 output as an aven note on ${input.ref}, and report the failure to the human.
 Never continue past a failed step, never mark the phase validated.
-${buildReviewGateSection(features.basePin, input.ref, features.landingRoute, autonomous)}
+${buildReviewGateSection(features.basePin, input.ref, features.landingRoute, autonomous, shAgenticBackend)}
 ${buildDeviationGateSection(
   input.mode,
   input.ref,
