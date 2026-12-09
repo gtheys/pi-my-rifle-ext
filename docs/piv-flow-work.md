@@ -483,6 +483,89 @@ new task; the agent reports final counts, then status `done` AND
 **Exit:** the loop sees all four labels → AUTO: "all phases complete", run
 ends.
 
+### 5.6 Work-mode delivery via the sh-agentic platform (PMR-PEJH)
+
+Opt-in per site: `modes.work.features.validate.shAgenticBackend: true`. The
+key lives on the validate slice of the frozen run-start feature snapshot and
+every reader resolves it via `shAgenticBackendForRef` — journaled,
+fail-closed (`sh-agentic/backend.ts:10-40`): a null ref, an unreadable
+journal, or an absent key reads OFF, and an OFF read leaves the
+create / bind / land / feedback paths byte-identical to the herdr + push/PR
+route. The built-in default is `false` in both modes
+(`mode-registry.ts:337,368`) and personal mode has no platform reader.
+
+**Ownership split.** pi-flow keeps orchestration and rigor; the platform owns
+provisioning and publishing:
+
+| pi-flow (unchanged) | sh-agentic platform (owns) |
+| --- | --- |
+| plan, approval, spec gates | workspace provisioning — `sh-agentic start <KEY> <repo>` |
+| per-subtask commit discipline + Subtask trailers | branch creation — the run branch is `sh-agentic/<KEY>` |
+| review / deviation / flow_eval gates | publishing — synchronous `sh-agentic finish` pushes and opens/updates the PR |
+| `flow_land`'s self-run suite — THE authoritative landing gate | provenance — `SH-Agentic-Run` / `SH-Agentic-Tree` trailers on the PR head (the org's `sh-agentic-provenance` check) |
+| feedback triage discipline (mechanical-fix vs new-task) | PR threads — `sh-agentic pr-comments <run>` |
+
+**Lifecycle (flag on):**
+
+1. **Start (implement).** The agent calls the `worktree` tool with
+   `jira_id=<KEY>`. `createFlow` reads the journaled flag and delegates to
+   `createFlowPlatform` (`worktree/index.ts:171-211,431`), which runs
+   `sh-agentic start <KEY> <repo> --skip-spec "pi-flow plan approved: <link>"`
+   (`worktree/index.ts:481`), verifies the returned run — branch
+   `sh-agentic/<KEY>`, exactly one repository, workspace on the run branch;
+   mismatches refuse loudly (`worktree/index.ts:516-528`) — records the flow
+   base against the platform's target branch (`worktree/index.ts:551`), binds
+   the run id to the flow, and writes the
+   `worktree: <path> branch: <branch> run: <id>` aven note
+   (`worktree/index.ts:583`) that bind/heal replay on a session restart
+   (`worktree/index.ts:728`). `jira_create_branch` is forbidden on this path
+   (`implement/prompt.ts:80-113`).
+2. **Per-subtask plain commits.** Work/test/commit cycles run INSIDE the
+   platform workspace; each commit is a SINGLE PLAIN `git commit` bash step —
+   stage with a separate `git add`, no `&&` chains, no `cd … &&`, no
+   `git -C`, no `$()`/backticks (the platform hook blocks compound commands;
+   the exemption exists because finish's head adoption preserves commit
+   messages verbatim). The Subtask trailer rule is unchanged.
+3. **Validate gates unchanged.** The review artifact, deviation gate, and
+   flow_eval compose exactly as today; the flag only re-composes the
+   review-gate landing step (`validate/prompt.ts:220,316-340`). The green
+   verdicts export to a finish review-file pinned to the live
+   `review-context` diffHash, fetched at `flow_land` time — a stale diff
+   makes finish itself refuse ("covers a different diff") and the normal
+   validate→implement route-back is the fix loop.
+4. **`flow_land` = suite gate + finish.** Label + artifact gates first, then
+   the self-run suite in the platform workspace — a red suite refuses BEFORE
+   any finish call. On green, the delivery block (`deliverViaShAgentic`,
+   `tools/land.ts:225`) builds the review file, calls
+   `sh-agentic finish <run> <message> --review-file <file>` synchronously
+   (the message is the PR title: one line, ≤ 256 chars), reads the PR URL
+   from `sh-agentic status <run>`, declares the `git-push` +
+   `gh-pr-create` effects only AFTER ok (they are close-out evidence for the
+   feedback gate), records the landing receipt, and returns ok naming the
+   PR. `state.authorized` stays **null** — the bash interceptor keeps
+   blocking manual `git push` / `gh pr create` while the flow is active: the
+   platform is the only publisher (its own run-worktree hook blocks them
+   there too).
+5. **Feedback = `pr-comments` loop.** The platform feedback section
+   (`feedback/prompt.ts:149-185`) replaces the sonarqube / pr_quality gate
+   steps: run `sh-agentic pr-comments <run>` in bash (the run id comes from
+   the `worktree:` note's `run:` line or the `flow_land` result), triage
+   every human comment with the SAME discipline as the gate section
+   (mechanical → fix now as a single plain commit; behavioral / major+ /
+   unknown severity → new task through the full flow gates), then call
+   `flow_land` again — it re-runs the suite and its finish adopts the new
+   head with fresh trailers, updating the PR. Then `flow_submit` journals
+   the PR delivery evidence and the usual `flow_phase_complete(feedback)`
+   close-out verifies the journaled `gh-pr-create` effect.
+
+**Platform branch dependency.** The single-plain-commit exemption and
+finish's head adoption come from the platform branch
+`feat/SAP-VHSS-allow-agent-commits-in-run` (companion ticket SAP-VHSS —
+unmerged into the platform's `init` branch). Until it merges, a live run
+tracks that branch's build; any change to the exemption surface or the
+Run/Outcome JSON shape is a wrapper diff by design — every `sh-agentic`
+argv pi-flow constructs lives in `sh-agentic/cli.ts`.
+
 ---
 
 ## 6. Auto-advance vs wait-for-you — the complete matrix
