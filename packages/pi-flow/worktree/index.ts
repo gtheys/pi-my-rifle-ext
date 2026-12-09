@@ -36,6 +36,7 @@ import {
 import {
   clearFlowBase,
   currentBranch,
+  readFlowBase,
   recordFlowBase,
   resolveBaseSha,
 } from '../shared/flow-base.ts'
@@ -562,20 +563,37 @@ async function createFlowPlatform(
   // This happens BEFORE setFlowWorktree, so a recording failure refuses
   // with the recovery recipe and leaves no half-bound state.
   const targetBranch = runRepoEntry.config.targetBranch
-  const recorded = await recordFlowBase(
-    execFn,
-    workspace,
-    branch,
-    targetBranch,
-    workspaceHeadSha,
-  )
-  if (!recorded.ok) {
-    const recipe = DEFAULT_RECIPES['worktree-create']
-      .map((step) => `  ${step}`)
-      .join('\n')
-    return errorResult(
-      `Cannot record flow base for ${branch}: ${recorded.reason}\nThe platform run ${outcome.run.id} EXISTS at ${workspace} — recover manually:\n${recipe}`,
+  // AIDEV-NOTE: PMR-PEJH fix round 2 (blocker 2) — sh-agentic start RESUMES
+  // an existing issue run and preserves its commits: on a repeated create
+  // for the same KEY the workspace HEAD is the latest FEATURE commit, not
+  // the creation base. Recording it as flowbasesha would collapse the
+  // review/deviation range to HEAD..HEAD and the next validate refuses with
+  // an empty-range error. So an EXISTING recorded base always wins; a fresh
+  // base is recorded only when none exists (first create for the branch).
+  const existingBase = await readFlowBase(execFn, workspace)
+  let flowBaseBranch = targetBranch
+  let flowBaseSha = workspaceHeadSha
+  if (existingBase.ok) {
+    flowBaseBranch = existingBase.value.branch
+    if (existingBase.value.sha !== null) {
+      flowBaseSha = existingBase.value.sha
+    }
+  } else {
+    const recorded = await recordFlowBase(
+      execFn,
+      workspace,
+      branch,
+      targetBranch,
+      workspaceHeadSha,
     )
+    if (!recorded.ok) {
+      const recipe = DEFAULT_RECIPES['worktree-create']
+        .map((step) => `  ${step}`)
+        .join('\n')
+      return errorResult(
+        `Cannot record flow base for ${branch}: ${recorded.reason}\nThe platform run ${outcome.run.id} EXISTS at ${workspace} — recover manually:\n${recipe}`,
+      )
+    }
   }
 
   const flowBound = setFlowWorktree(workspace, branch, outcome.run.id)
@@ -603,7 +621,7 @@ async function createFlowPlatform(
     `Worktree ready: ${branch} (sh-agentic platform)`,
     `Path: ${workspace}`,
     `Run: ${outcome.run.id}`,
-    `Flow base: ${targetBranch} @ ${workspaceHeadSha}`,
+    `Flow base: ${flowBaseBranch} @ ${flowBaseSha}`,
     `Next: cd ${workspace} && pi -c`,
   ]
   if (outcome.warnings && outcome.warnings.length > 0) {

@@ -3,9 +3,12 @@
 // else; callers inject a ShAgenticRunner (tests inject a PATH stub; the
 // production default below shells out via execFile with the same
 // 10-minute budget as the land suite, LAND_SUITE_TIMEOUT_MS in
-// tools/land.ts). The platform prints result JSON to stdout; failures are
-// {"ok":false,"error":"…"} on stderr with exit 1, or an ok:false result
-// body — both shapes map to ShAgenticError carrying the platform message.
+// tools/land.ts). The platform prints result JSON to stdout; failure shapes
+// map to ShAgenticError carrying the platform message: stderr JSON with a
+// non-zero exit (stderr has priority when non-empty), the stdout failure
+// body ({"ok":false,error/errors}) on a non-zero exit with empty stderr —
+// the real CLI's ordinary finish-gate failures — and an exit-0 ok:false
+// result body.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
@@ -32,6 +35,7 @@ export const DEFAULT_SH_AGENTIC_TIMEOUT_MS = 10 * 60 * 1000
 /** Narrow structural view of an execFile failure — never `any`. */
 interface ExecFileFailure {
   code?: number | string
+  stdout?: unknown
   stderr?: unknown
   message?: string
 }
@@ -49,20 +53,34 @@ export const defaultShAgenticRunner: ShAgenticRunner = async (args) => {
     if (typeof failure.code === 'number') {
       code = failure.code
     }
+    let stdout = ''
+    if (typeof failure.stdout === 'string') {
+      stdout = failure.stdout
+    }
     let stderr = ''
     if (typeof failure.stderr === 'string') {
       stderr = failure.stderr
     }
-    // A timeout/signal kill (no exit code, no stderr) still surfaces its
-    // message as stderr so the wrapper's error mapping has text to carry.
-    if (stderr === '') {
+    // A timeout/signal kill (no exit code, no stdout, no stderr) still
+    // surfaces its message as stderr so the wrapper's error mapping has
+    // text to carry.
+    if (stderr === '' && stdout === '') {
       if (typeof failure.message === 'string') {
         stderr = failure.message
       }
     }
-    return { stdout: '', stderr, code }
+    return { stdout, stderr, code }
   }
 }
+
+// AIDEV-NOTE: PMR-PEJH fix round 2 (blocker 1) — the REAL sh-agentic CLI
+// prints {"ok":false,...} to STDOUT (not stderr) and exits 1 for ordinary
+// finish-gate failures (stale review, pre-commit, review gate). The runner
+// therefore carries failure.stdout through, and only falls back to the
+// execFile error message when BOTH streams are empty (a timeout/signal
+// kill) — otherwise Node's generic "Command failed" text would mask an
+// empty real stderr and defeat the stdout-body parsing in
+// runShAgenticJson below.
 
 // AIDEV-NOTE: the structural types below are deliberately narrow — only the
 // fields pi-flow consumes, verified against the platform's real JSON shapes
@@ -134,6 +152,40 @@ function platformErrorText(stderr: string): string {
   return 'sh-agentic exited non-zero without an error message'
 }
 
+// AIDEV-NOTE: PMR-PEJH fix round 2 (blocker 1) — the stdout failure body.
+// The real CLI prints {"ok":false,...} to stdout and exits 1 for ordinary
+// finish-gate failures; when stderr is empty (whitespace-only), the stdout
+// body carries the actionable error: a string `error`, an `errors` map
+// rendered as "repo: message" lines, or the raw text when it is not JSON.
+function platformStdoutFailureText(stdout: string): string {
+  const trimmed = stdout.trim()
+  if (trimmed === '') {
+    return 'sh-agentic exited non-zero without an error message'
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (isRecord(parsed)) {
+      if (typeof parsed.error === 'string' && parsed.error !== '') {
+        return parsed.error
+      }
+      if (isRecord(parsed.errors)) {
+        const lines: string[] = []
+        for (const [repo, message] of Object.entries(parsed.errors)) {
+          if (typeof message === 'string') {
+            lines.push(`${repo}: ${message}`)
+          }
+        }
+        if (lines.length > 0) {
+          return lines.join('\n')
+        }
+      }
+    }
+  } catch {
+    // not the JSON error shape — the raw text below is the message
+  }
+  return trimmed
+}
+
 /**
  * Run one platform command and parse the stdout JSON. Both platform failure
  * shapes map to ShAgenticError with the platform message: a non-zero exit
@@ -145,7 +197,18 @@ async function runShAgenticJson(
 ): Promise<unknown> {
   const result = await runner(args)
   if (result.code !== 0) {
-    throw new ShAgenticError(platformErrorText(result.stderr), {
+    // AIDEV-NOTE: PMR-PEJH fix round 2 (blocker 1) — stderr keeps priority
+    // when non-empty; an empty (whitespace-only) stderr on a non-zero exit
+    // means the platform printed its failure body on stdout instead (the
+    // real CLI's ordinary finish-gate failures: stale review, pre-commit,
+    // review gate).
+    let message: string
+    if (result.stderr.trim() !== '') {
+      message = platformErrorText(result.stderr)
+    } else {
+      message = platformStdoutFailureText(result.stdout)
+    }
+    throw new ShAgenticError(message, {
       code: result.code,
       stderr: result.stderr,
     })

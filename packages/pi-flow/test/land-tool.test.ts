@@ -744,6 +744,10 @@ test('backend on: green suite delivers via finish + status and declares effects 
       // ok names the PR; the temp review file is gone; authorized stays null.
       assert.match(result.content[0].text, /delivered via sh-agentic finish/)
       assert.ok(result.content[0].text.includes(BACKEND_PR_URL))
+      // AIDEV-NOTE: PMR-PEJH fix round 2 (blocker 3) — the run id must be in
+      // the result text: feedback/prompt.ts reads it from here when the
+      // best-effort worktree note write failed.
+      assert.ok(result.content[0].text.includes(BACKEND_RUN_ID))
       assert.equal(existsSync(reviewPath), false, 'temp review file removed')
       assert.equal(landing.authorized, null, 'authorized stays null')
       // Receipt recorded best-effort with the pinned HEAD.

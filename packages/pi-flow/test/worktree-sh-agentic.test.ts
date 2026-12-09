@@ -96,10 +96,15 @@ function makeFakeEffects(): EffectJournal & {
 // skips herdrAvailable). failFlowBase simulates a flow-base write failure.
 // gitConfigCwds records the cwd of every config write — the PMR-PEJH fix
 // round (blocker 1) pins the flow base to the PLATFORM WORKSPACE git dir,
-// never the session checkout's.
+// never the session checkout's. configStore gives config reads the same
+// round-trip semantics as real git (PMR-PEJH fix round 2, blocker 2: the
+// repeated-start path READS the recorded base before deciding to write).
+// Mutate opts.workspaceHead between creates to simulate the platform run
+// advancing the workspace HEAD.
 function makePlatformExec(opts?: {
   failFlowBase?: boolean
   workspaceBranch?: string
+  workspaceHead?: string
 }): {
   exec: ExecFn
   gitConfigCalls: string[]
@@ -109,6 +114,7 @@ function makePlatformExec(opts?: {
   const gitConfigCalls: string[] = []
   const gitConfigCwds: string[] = []
   const herdrCalls: string[] = []
+  const configStore = new Map<string, string>()
   const exec: ExecFn = async (command, args, options) => {
     if (command === 'herdr') {
       herdrCalls.push(`herdr ${args.join(' ')}`)
@@ -133,12 +139,22 @@ function makePlatformExec(opts?: {
       }
     }
     if (command === 'git' && args[0] === 'config') {
-      gitConfigCalls.push(args.join(' '))
-      gitConfigCwds.push(options?.cwd ?? '')
-      if (opts?.failFlowBase === true) {
-        return { code: 1, stderr: 'config.lock present', stdout: '' }
+      const cwd = options?.cwd ?? ''
+      const storeKey = `${cwd}${args[1] ?? ''}`
+      if (args.length >= 3) {
+        gitConfigCalls.push(args.join(' '))
+        gitConfigCwds.push(cwd)
+        if (opts?.failFlowBase === true) {
+          return { code: 1, stderr: 'config.lock present', stdout: '' }
+        }
+        configStore.set(storeKey, args[2] ?? '')
+        return { code: 0, stderr: '', stdout: '' }
       }
-      return { code: 0, stderr: '', stdout: '' }
+      const value = configStore.get(storeKey)
+      if (value === undefined) {
+        return { code: 1, stderr: '', stdout: '' }
+      }
+      return { code: 0, stderr: '', stdout: `${value}\n` }
     }
     if (command === 'git' && args[0] === 'symbolic-ref') {
       if (options?.cwd === WORKSPACE) {
@@ -152,7 +168,18 @@ function makePlatformExec(opts?: {
     }
     if (command === 'git' && args[0] === 'rev-parse') {
       if (options?.cwd === WORKSPACE) {
-        return { code: 0, stderr: '', stdout: `${WS_HEAD}\n` }
+        if (args[1] === '--abbrev-ref') {
+          return {
+            code: 0,
+            stderr: '',
+            stdout: `${opts?.workspaceBranch ?? BRANCH}\n`,
+          }
+        }
+        return {
+          code: 0,
+          stderr: '',
+          stdout: `${opts?.workspaceHead ?? WS_HEAD}\n`,
+        }
       }
       return { code: 0, stderr: '', stdout: `${BASE_SHA}\n` }
     }
@@ -369,6 +396,70 @@ test('platform create: jira_id delegates to sh-agentic start, binds workspace + 
   assert.ok(text.includes(`Next: cd ${WORKSPACE} && pi -c`))
   assert.doesNotMatch(text, /Bootstrap:/)
   assert.doesNotMatch(text, /Env files copied:/)
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round 2 (blocker 2) — sh-agentic start RESUMES an
+// existing issue run: on a repeated create for the same KEY the workspace
+// HEAD has advanced past the creation base. Recording the resumed HEAD as
+// flowbasesha would collapse the review/deviation range to HEAD..HEAD, so
+// the second create must keep the base recorded by the first.
+test('platform create: repeated start preserves the originally recorded flow base', async () => {
+  const advancedHead = 'c'.repeat(40)
+  const execOpts: { workspaceHead?: string } = {}
+  const { exec, gitConfigCalls } = makePlatformExec(execOpts)
+  const { runner, calls } = makeRunner(startOutcome())
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const first = await execute(
+    'call-rs1',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  assert.match(first.content[0]?.text ?? '', /Worktree ready/)
+  assert.ok(
+    gitConfigCalls.some(
+      (c) => c === `config branch.${BRANCH}.flowbasesha ${WS_HEAD}`,
+    ),
+    `first create must record the creation-base SHA, got: ${gitConfigCalls.join(' | ')}`,
+  )
+
+  // The platform run advanced: the resumed workspace HEAD is now newer.
+  execOpts.workspaceHead = advancedHead
+  gitConfigCalls.length = 0
+  const second = await execute(
+    'call-rs2',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = second.content[0]?.text ?? ''
+  assert.match(text, /Worktree ready/)
+  assert.equal(calls.length, 2, 'sh-agentic start ran for both creates')
+  assert.deepEqual(
+    gitConfigCalls,
+    [],
+    'the repeated create must NOT rewrite the flow base (git config writes)',
+  )
+  // The preserved base — not the resumed HEAD — is what the result names
+  // and what a workspace-side read returns.
+  assert.ok(
+    text.includes(`Flow base: develop @ ${WS_HEAD}`),
+    `result must name the preserved base, got: ${text}`,
+  )
+  const preserved = await exec(
+    'git',
+    ['config', `branch.${BRANCH}.flowbasesha`],
+    { cwd: WORKSPACE },
+  )
+  assert.equal(preserved.code, 0)
+  assert.equal(preserved.stdout.trim(), WS_HEAD)
 })
 
 test('platform create: start outcome warnings surface in the result text', async () => {
