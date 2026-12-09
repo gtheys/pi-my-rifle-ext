@@ -264,6 +264,21 @@ All `worktree`-tool requirements apply (inside Herdr, `herdr` on PATH):
    EOF
    ```
 
+   <!-- AIDEV-NOTE: PMR-PEJH 5.2 — platform-backed skip rule: when the
+        create result names a platform run (a `Run:` line / run id in the
+        result, branch `sh-agentic/<KEY>`), the note is ALREADY written by
+        the worktree tool itself (createFlowPlatform, worktree/index.ts —
+        tool-written, not skill-written, so bind + binding-heal can resolve
+        the run id on resume). Skip this note-write step; writing it again
+        is a duplicate note (harmless but noisy). The herdr create path
+        never writes the note, so the step stays for it unchanged. -->
+   **Skip this step when the create result names a platform run** (a `Run:`
+   line / run id in the result, branch `sh-agentic/<KEY>`): the worktree
+   tool already wrote the note itself (`worktree: <path> branch: <branch>
+   run: <run-id>`, seam `createFlowPlatform`, `packages/pi-flow/worktree/index.ts`).
+   Writing it again duplicates the note — harmless but noisy. The herdr
+   create path never writes the note, so this step stays unchanged there.
+
 4. Set `WORKTREE_PATH` for the rest of this skill: every git command,
    `run_tests`, and worker spawn targets the worktree. **The main checkout
    is read-only** — the orchestrator never edits code there.
@@ -410,6 +425,25 @@ inline; same steps otherwise. When in doubt, spawn the worker.
    Worktree mode: every git command carries `-C <WORKTREE_PATH>` (or runs
    with the worktree as cwd). (No-worktree fallback only: plain git in the
    repo root — see Step 3's stop-and-ask gate.)
+   <!-- AIDEV-NOTE: PMR-PEJH 5.2 — platform-backed commit exemption: the
+        platform's finish adoption preserves commit messages, so each commit
+        must be a single plain `git commit` bash step the platform can adopt
+        verbatim (mirrors the implement prompt's platform branchRules prose,
+        packages/pi-flow/implement/prompt.ts). The platform R2 exemption
+        denies everything else — no &&-chains, no cd-prefix, no -C, no
+        $()/backticks — which is why the worktree-mode -C convention above
+        is suspended for platform-backed runs. -->
+   **Platform-backed runs (the create result named a run id / `sh-agentic/<KEY>`
+   branch) — commit-exemption rules:** the platform's finish adoption
+   preserves commit messages, so every commit must be a **single plain
+   `git commit` as its own bash step** the platform can adopt verbatim:
+   stage with a separate `git add` command first — no `git add && git
+   commit` chains, no `cd <dir> && git commit`, no `git -C <dir> commit`,
+   no `$()`/backticks (the worktree-mode `-C` convention above is suspended
+   on this path; the platform workspace is already the cwd). The branch
+   comes from the platform (`sh-agentic/<KEY>`), so `jira_create_branch` is
+   never called on this path either — it is forbidden (the platform owns
+   branch creation).
 4. Commit, then close the phase in aven:
 
    ```bash
@@ -431,6 +465,21 @@ Worktree mode — finish the feature (the workmux `merge` moment):
    git -C <WORKTREE_PATH> push -u origin <branch>
    gh pr create --head <branch> ...
    ```
+
+   <!-- AIDEV-NOTE: PMR-PEJH 5.2 — platform-backed exception: when the run
+        is platform-backed (run id in the worktree create result, branch
+        sh-agentic/<KEY>), push + gh pr create are NOT part of this skill —
+        the platform is the only publisher (flow_land delivers via
+        sh-agentic finish, packages/pi-flow/tools/land.ts). The flow's
+        feedback phase owns PR delivery on that path. -->
+   **Platform-backed runs (run id in the worktree create result / `sh-agentic/<KEY>`
+   branch): skip this step** — the flow's feedback phase owns PR delivery:
+   `flow_land` delivers via `sh-agentic finish` and returns the PR URL, and
+   manual `git push` / `gh pr create` stay blocked on this path (the
+   platform is the only publisher). Continue at step 2 (ticket record) —
+   record the run id + PR URL from the feedback phase's `flow_land` result
+   instead of a self-created PR. The push + PR instructions above remain
+   for the herdr path only.
 
 2. Leave the durable record on the feature ticket:
 
