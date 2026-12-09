@@ -372,6 +372,15 @@ function feedbackPrompt(input: PhasePromptInput): PhasePrompt {
       // guarded to work mode); absent/false keeps the pre-CPZK bytes.
       autonomous: input.autonomous,
       features: featuresOf(input).feedback,
+      // AIDEV-NOTE: PMR-PEJH 4.1 — deliberate CROSS-PHASE read (same
+      // atomic-journal rationale as the implement 2.4 thread above): the
+      // shAgenticBackend flag lives on the VALIDATE slice, but the
+      // platform pr-comments work-gate section belongs to the feedback
+      // prompt, so the feedback builder receives
+      // featuresOf(input).validate.shAgenticBackend. Absent/false keeps
+      // the work-gate bytes identical; the prDelivery composition never
+      // reads the bit.
+      shAgenticBackend: featuresOf(input).validate.shAgenticBackend,
     }),
   }
 }

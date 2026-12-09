@@ -43,6 +43,16 @@ export interface FeedbackPromptInput {
    *  same absent-key fallback featuresOf/readRunPhaseFeatures apply), so
    *  direct builder calls keep the pre-migration behavior. */
   features?: FeedbackFeatureSet
+  /** PMR-PEJH 4.1 — the sh-agentic platform backend bit, riding the
+   *  VALIDATE slice into the feedback builder (threaded by
+   *  flow/phase-prompts.ts — the same deliberate cross-phase read as the
+   *  implement 2.4 thread: all four phase slices are journaled atomically
+   *  at run start, so the value is run-consistent). prGate=true AND the
+   *  flag on composes the PLATFORM variant of the work section (the
+   *  pr-comments loop; the platform owns the PR, so the sonarqube /
+   *  pr_quality gate steps do not compose). Absent/false keeps the
+   *  pre-PEJH bytes; the prDelivery composition never reads it. */
+  shAgenticBackend?: boolean
 }
 
 // AIDEV-NOTE: PMR-V31Z 1.3 — the PR body contract for personal delivery,
@@ -122,7 +132,61 @@ ${jiraSpecLog} in the jira-spec layout) — continuing that same log and its
 format; never start a new file.`
 }
 
-function workSection(ref: string, autonomous: boolean): string {
+// AIDEV-NOTE: PMR-PEJH 4.1 — the platform variant of the prGate work
+// section, composed when the shAgenticBackend flag is on (the flag rides
+// the VALIDATE slice into this builder — see FeedbackPromptInput). The
+// platform owns the PR (flow_land delivered it via a synchronous
+// sh-agentic finish), so the gate-tool steps (sonarqube report, pr_quality
+// threads, manual GitHub-comment sweep) do not compose: the loop is
+// pr-comments → triage (the SAME discipline as the gate section —
+// mechanical-fix vs new-task, non-blocking observations → review-feedback
+// backlog tickets, via the shared reviewFeedbackTriage rendering) → fix →
+// test → SINGLE PLAIN git commit (the platform commit exemption, same
+// wording contract as implement/prompt.ts 2.4) → flow_land AGAIN (suite
+// re-run + finish adopting the new head with fresh trailers updates the
+// PR) → flow_submit delivery evidence → the usual flow_phase_complete
+// close-out. Manual push/PR stays blocked; there is no gh prose.
+function platformWorkSection(prefix: string, ref: string): string {
+  return `${prefix} Execute IN ORDER:
+
+1. Fetch the PR review threads: run \`sh-agentic pr-comments <run>\` in bash.
+   The run id is the \`run:\` value — read it from the flow_land result of
+   the landing, or from the \`worktree: <path> run: <id>\` note recorded on
+   ${ref} when the platform workspace was created.
+2. Triage EVERY human comment with these rules:
+   - Mechanical findings (severity ${MECHANICAL}) that do NOT touch
+     behavior, architecture, data, migrations, schema, or API contracts are
+     fixed immediately.
+   - Anything touching behavior/architecture/data — regardless of severity —
+     and every major/critical/blocker, and every comment whose severity you
+     cannot determine, becomes a NEW Jira/aven task (plan it via the
+     normal flow phases). NEVER fix such a
+     finding silently inside feedback. NEVER ignore a comment: every comment
+     ends as either a fix commit or a new task. Nothing is left unresolved.
+${reviewFeedbackTriage('gate', ref)}
+3. Fix-now findings: fix, run the tests, and COMMIT each fix as a SINGLE
+   PLAIN \`git commit\` bash step — stage with a separate \`git add\` command
+   first; no && chains, no cd/git -C, no $()/backticks (compound commands
+   are blocked in the platform workspace).
+4. Land the fixes: call the flow_land tool with ref=${ref} again — it
+   re-runs the land test suite and its sh-agentic finish adopts the new
+   head (fresh trailers) and updates the PR. There is NO manual landing
+   step: do NOT run git push / gh pr create yourself — direct push/PR
+   commands remain BLOCKED while the flow is active.
+5. Journal the delivery evidence with the flow_submit tool: call it with
+   ref=${ref}, step="deliver-pr", ok=true, and output phase="feedback"
+   carrying prUrl=<the PR URL from the flow_land result> and prMerged=false.
+6. Close out: report the final counts in your reply, then transition ${ref}
+   to status done AND call the flow_phase_complete tool with ref=${ref} and
+   phase="feedback" — it applies the "done" label after re-checking the
+   gates, and its result confirms the label landed.`
+}
+
+function workSection(
+  ref: string,
+  autonomous: boolean,
+  shAgenticBackend: boolean,
+): string {
   // AIDEV-NOTE: PMR-CPZK 4.3 — the autonomy prefix mirrors
   // personalPrDeliverySection's yolo prefix shape below: one let/if-else
   // picking the first lines, the body shared. Absent/False reproduces the
@@ -138,6 +202,13 @@ as aven notes and backlog tickets, never silently fix.
 ${decisionsLogContinuation()}`
   } else {
     prefix = `Run the feedback work gate on ${ref}'s PR.`
+  }
+  // AIDEV-NOTE: PMR-PEJH 4.1 — the flag picks the section BODY, not the
+  // prefix: an autonomous platform run keeps the same AUTONOMOUS prefix
+  // (the composition is guarded to work mode upstream exactly like the
+  // gate section).
+  if (shAgenticBackend) {
+    return platformWorkSection(prefix, ref)
   }
   return `${prefix} Execute IN ORDER:
 
@@ -291,9 +362,17 @@ export function buildFeedbackPrompt(input: FeedbackPromptInput): string {
   // AIDEV-NOTE: PMR-E3HC 4.1 — the flags compose the sections, never the
   // mode: prGate → workSection, prDelivery → personalPrDeliverySection
   // (either alone, both joined, or neither → the degenerate framing).
+  // AIDEV-NOTE: PMR-PEJH 4.1 — the platform bit only reaches the prGate
+  // work section; the prDelivery composition never reads it (a personal
+  // delivery stays byte-identical with the flag on — pinned in
+  // test/phase-prompts.test.ts).
+  let shAgenticBackend = false
+  if (input.shAgenticBackend === true) {
+    shAgenticBackend = true
+  }
   const sections: string[] = []
   if (features.prGate) {
-    sections.push(workSection(input.ref, autonomous))
+    sections.push(workSection(input.ref, autonomous, shAgenticBackend))
   }
   if (features.prDelivery) {
     sections.push(personalPrDeliverySection(input.ref, input.yolo === true))
