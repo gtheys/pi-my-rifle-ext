@@ -46,7 +46,13 @@ export function parseWorktreeNotes(stdout: string): WorktreeNote[] {
     // `worktree: <path> branch: <b>` and the two-line form.
     const pathLine = /^worktree: (\S+)/m.exec(body)
     if (pathLine === null) continue
-    const branchLine = /^(?:worktree: \S+ )?branch: (\S+)\s*$/m.exec(body)
+    // AIDEV-NOTE: PMR-PEJH fix round (blocker 3) — the single-line branch
+    // form must tolerate the trailing `run: <id>` segment createFlowPlatform
+    // appends (`worktree: <path> branch: <b> run: <id>`); requiring
+    // end-of-line after the branch silently nulled the branch for every
+    // platform note.
+    const branchLine =
+      /^(?:worktree: \S+ )?branch: (\S+)(?: run: \S+)?\s*$/m.exec(body)
     // AIDEV-NOTE: PMR-PEJH 2.1 — same forms as the branch line: standalone
     // `run: <id>` on its own line, or trailing the single-line
     // `worktree: <path> [branch: <b>] run: <id>` form the skill writes.
@@ -215,6 +221,14 @@ export interface ResolvedWorktree {
   path: string
   branch: string
   source: 'binding' | 'note' | 'herdr'
+  /**
+   * AIDEV-NOTE: PMR-PEJH fix round (blocker 4) — the sh-agentic run id when
+   * the resolution came from a platform source (binding or note). Carried so
+   * healFlowBinding's rebind keeps the run id — a healed binding without it
+   * refuses at flow_land ("not bound to a sh-agentic run"). Absent = herdr
+   * (platform-less) resolution.
+   */
+  shAgenticRun?: string
 }
 
 export interface ExecResult {
@@ -344,7 +358,15 @@ export async function resolveReviewWorktree(
       deps,
     )
     if (verified.ok) {
-      return { path: binding.path, branch: verified.branch, source: 'binding' }
+      const resolved: ResolvedWorktree = {
+        path: binding.path,
+        branch: verified.branch,
+        source: 'binding',
+      }
+      if (binding.shAgenticRun !== undefined && binding.shAgenticRun !== '') {
+        resolved.shAgenticRun = binding.shAgenticRun
+      }
+      return resolved
     }
     failures.push(`binding: ${verified.reason}`)
   }
@@ -361,11 +383,15 @@ export async function resolveReviewWorktree(
   if (note !== null) {
     const verified = await verifyCandidate(note, deps)
     if (verified.ok) {
-      return {
+      const resolved: ResolvedWorktree = {
         path: note.path,
         branch: verified.branch || note.branch || '',
         source: 'note',
       }
+      if (note.run !== null) {
+        resolved.shAgenticRun = note.run
+      }
+      return resolved
     }
     failures.push(`note: ${verified.reason}`)
   }

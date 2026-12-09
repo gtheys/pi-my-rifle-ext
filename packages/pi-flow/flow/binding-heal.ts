@@ -53,13 +53,24 @@ export async function healFlowBinding(
     binding.path === resolved.path &&
     binding.branch === resolved.branch
   ) {
-    needsRebind = false
+    // AIDEV-NOTE: PMR-PEJH fix round (blocker 4) — the run id is part of
+    // binding identity: a binding missing its sh-agentic run id (or carrying
+    // a different one) must rebind even when path+branch match, or the
+    // healed binding refuses at flow_land ("not bound to a sh-agentic
+    // run"). A herdr resolution (no run id) never disturbs a platform run
+    // id the binding already carries.
+    if (
+      resolved.shAgenticRun === undefined ||
+      binding.shAgenticRun === resolved.shAgenticRun
+    ) {
+      needsRebind = false
+    }
   }
 
   if (mayMutate) {
     if (needsRebind) {
       setActiveFlowRef(ref)
-      setFlowWorktree(resolved.path, resolved.branch)
+      setFlowWorktree(resolved.path, resolved.branch, resolved.shAgenticRun)
       return { ok: true, worktree: resolved, healed: true }
     }
     return { ok: true, worktree: resolved, healed: false }

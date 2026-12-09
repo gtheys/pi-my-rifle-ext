@@ -20,7 +20,10 @@ test('buildShAgenticReviewFile: green verdict has empty findings and repo-keyed 
   })
 })
 
-test('buildShAgenticReviewFile: unresolved blockers map to pi-flow-review blocking findings', () => {
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 2b) — the platform's
+// reviewFindingSchema accepts ONLY axis 'standards' | 'spec'; the emitted
+// axes must be platform-valid, with the pi-flow origin kept in the summary.
+test('buildShAgenticReviewFile: unresolved blockers map to standards-axis blocking findings', () => {
   const file = buildShAgenticReviewFile({
     repo: 'my-repo',
     diffHash: DIFF_64HEX,
@@ -32,32 +35,53 @@ test('buildShAgenticReviewFile: unresolved blockers map to pi-flow-review blocki
   assert.equal(entry.diff, DIFF_64HEX)
   assert.deepEqual(entry.findings, [
     {
-      axis: 'pi-flow-review',
+      axis: 'standards',
       severity: 'blocking',
       summary: 'race in cache invalidation',
     },
     {
-      axis: 'pi-flow-review',
+      axis: 'standards',
       severity: 'blocking',
       summary: 'missing null check',
     },
   ])
 })
 
-test('buildShAgenticReviewFile: positive deviation count maps to a pi-flow-deviation blocking finding', () => {
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — a positive count that was NOT
+// accepted stays one blocking pi-flow deviation finding on the spec axis.
+test('buildShAgenticReviewFile: a positive NOT-accepted deviation count maps to one spec-axis pi-flow finding', () => {
   const file = buildShAgenticReviewFile({
     repo: 'my-repo',
     diffHash: DIFF_64HEX,
     blockers: [],
     deviationCount: 2,
+    deviationAccepted: false,
   })
   const entry = file['my-repo']
   assert.ok(entry)
   assert.equal(entry.findings.length, 1)
   const finding = entry.findings[0]
-  assert.equal(finding?.axis, 'pi-flow-deviation')
+  assert.equal(finding?.axis, 'spec')
   assert.equal(finding?.severity, 'blocking')
+  assert.match(finding?.summary ?? '', /pi-flow/)
   assert.match(finding?.summary ?? '', /2/)
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the regression: a human-
+// accepted deviation (count > 0, accepted === true) must export ZERO
+// deviation findings; the old count-only check made every accepted validate
+// a landing blocker.
+test('buildShAgenticReviewFile: an ACCEPTED deviation verdict exports no deviation finding', () => {
+  const file = buildShAgenticReviewFile({
+    repo: 'my-repo',
+    diffHash: DIFF_64HEX,
+    blockers: [],
+    deviationCount: 2,
+    deviationAccepted: true,
+  })
+  assert.deepEqual(file, {
+    'my-repo': { diff: DIFF_64HEX, findings: [] },
+  })
 })
 
 test('buildShAgenticReviewFile: deviationCount 0 or null produces no deviation finding', () => {
@@ -70,7 +94,7 @@ test('buildShAgenticReviewFile: deviationCount 0 or null produces no deviation f
     })
     const findings = file['my-repo']?.findings ?? []
     assert.equal(
-      findings.some((f) => f.axis === 'pi-flow-deviation'),
+      findings.some((f) => f.axis === 'spec'),
       false,
       `deviationCount=${String(deviationCount)} must not emit a finding`,
     )
@@ -83,9 +107,10 @@ test('buildShAgenticReviewFile: blockers precede the deviation finding', () => {
     diffHash: DIFF_64HEX,
     blockers: ['one blocker'],
     deviationCount: 1,
+    deviationAccepted: false,
   })
   const axes = (file['my-repo']?.findings ?? []).map((f) => f.axis)
-  assert.deepEqual(axes, ['pi-flow-review', 'pi-flow-deviation'])
+  assert.deepEqual(axes, ['standards', 'spec'])
 })
 
 test('buildShAgenticReviewFile: strict field set — no extra keys anywhere', () => {
@@ -94,6 +119,7 @@ test('buildShAgenticReviewFile: strict field set — no extra keys anywhere', ()
     diffHash: DIFF_64HEX,
     blockers: ['x'],
     deviationCount: 1,
+    deviationAccepted: false,
   })
   // Top level: exactly the run's repo keys (no reviewers key in v1).
   assert.deepEqual(Object.keys(file), ['my-repo'])
@@ -117,11 +143,12 @@ test('buildShAgenticReviewFile: findings capped at the platform max of 500', () 
     diffHash: DIFF_64HEX,
     blockers,
     deviationCount: 1,
+    deviationAccepted: false,
   })
   const findings = file['my-repo']?.findings ?? []
   assert.ok(findings.length <= 500)
   // The cap must not drop the deviation finding: it sorts last.
-  assert.equal(findings[findings.length - 1]?.axis, 'pi-flow-deviation')
+  assert.equal(findings[findings.length - 1]?.axis, 'spec')
 })
 
 test('buildShAgenticReviewFile: severity is always a platform enum value', () => {
@@ -130,10 +157,30 @@ test('buildShAgenticReviewFile: severity is always a platform enum value', () =>
     diffHash: DIFF_64HEX,
     blockers: ['x'],
     deviationCount: 1,
+    deviationAccepted: false,
   })
   for (const finding of file['my-repo']?.findings ?? []) {
     assert.ok(
       finding.severity === 'blocking' || finding.severity === 'suggestion',
+    )
+  }
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 2b) — the platform's
+// reviewFindingSchema accepts ONLY 'standards' | 'spec'; every emitted axis
+// must be one of those two.
+test('buildShAgenticReviewFile: every axis is a platform finding-axis enum value', () => {
+  const file = buildShAgenticReviewFile({
+    repo: 'my-repo',
+    diffHash: DIFF_64HEX,
+    blockers: ['x', 'y'],
+    deviationCount: 1,
+    deviationAccepted: false,
+  })
+  for (const finding of file['my-repo']?.findings ?? []) {
+    assert.ok(
+      finding.axis === 'standards' || finding.axis === 'spec',
+      `axis '${finding.axis}' is not in the platform reviewFindingSchema enum`,
     )
   }
 })
@@ -144,6 +191,7 @@ test('serializeShAgenticReviewFile: output parses and satisfies the platform sch
     diffHash: DIFF_64HEX,
     blockers: ['unresolved blocker'],
     deviationCount: 3,
+    deviationAccepted: false,
   })
   const serialized = serializeShAgenticReviewFile(file)
   const parsed = JSON.parse(serialized) as Record<

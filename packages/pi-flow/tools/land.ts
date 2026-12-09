@@ -35,6 +35,7 @@ import {
   createEffectJournal,
   createReceiptJournal,
   type EffectJournal,
+  type GateVerdicts,
   type ReceiptJournal,
   readGateVerdicts,
 } from '../run-state.ts'
@@ -147,6 +148,11 @@ interface DeliverPrLandingInput {
   effects: EffectJournal
   effectiveReceipts: ReceiptJournal
   state: LandingState
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the gate-verdict reader,
+  // injected so tests control the journaled deviation verdict (count +
+  // accepted) without a real run journal. Production default reads the
+  // current run epoch via readGateVerdicts.
+  gateVerdicts: (ref: string) => Promise<GateVerdicts | null>
 }
 
 // AIDEV-NOTE: PMR-PEJH 3.2 — both flow_land success paths (stored-receipt
@@ -269,13 +275,20 @@ async function deliverViaShAgentic(
 
   // 3. Verdicts for the review file: the artifact param wins (parsed
   // verbatim — landDecision already cross-checked it above); the journaled
-  // review-verdict is the fallback, the deviation count rides along. Both
-  // reads are best-effort: at landing they are zero BY CONSTRUCTION
-  // (flow_land refuses on artifact blockers; the deviation gate routes back
-  // on >0), so an unreadable/missing journal degrades to NO findings, never
-  // to a refusal — the load-bearing output is the diff pin.
+  // review-verdict is the fallback, the deviation verdict rides along.
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the deviation verdict's
+  // `accepted` flag is read WITH the count (gateVerdictsFromEvents journals
+  // it: accepted === a flow_phase_complete receipt for validate landed after
+  // the verdict, the D5 human-accept route). Only UNRESOLVED deviations
+  // (count > 0 && NOT accepted) export a finding — a human-accepted validate
+  // legitimately completed and must be landable. Both reads are
+  // best-effort: at landing they are zero BY CONSTRUCTION (flow_land refuses
+  // on artifact blockers; the deviation gate routes back on >0), so an
+  // unreadable/missing journal degrades to NO findings, never to a refusal —
+  // the load-bearing output is the diff pin.
   let blockers: readonly string[] = []
   let deviationCount: number | null = null
+  let deviationAccepted = false
   if (input.artifact !== undefined) {
     const parsed = parseReviewArtifact(input.artifact)
     if (parsed.ok) {
@@ -283,11 +296,7 @@ async function deliverViaShAgentic(
     }
   } else {
     try {
-      const verdicts = await readGateVerdicts(
-        getAgentDir(),
-        input.ref,
-        VERDICT_SINCE_EPOCH_ISO,
-      )
+      const verdicts = await input.gateVerdicts(input.ref)
       if (verdicts !== null) {
         if (verdicts.reviewBlockers !== null && verdicts.reviewBlockers > 0) {
           blockers = [
@@ -296,6 +305,7 @@ async function deliverViaShAgentic(
         }
         if (verdicts.deviation !== null) {
           deviationCount = verdicts.deviation.count
+          deviationAccepted = verdicts.deviation.accepted
         }
       }
     } catch {
@@ -307,6 +317,7 @@ async function deliverViaShAgentic(
     diffHash: repoContext.diffHash,
     blockers,
     deviationCount,
+    deviationAccepted,
   })
 
   // 4-7. Temp review file → finish → status → declare → receipt, with the
@@ -708,6 +719,10 @@ export interface RegisterLandToolOptions {
   // byte-identical). Present: BOTH success paths deliver via sh-agentic
   // finish instead and state.authorized stays null.
   shAgentic?: ShAgenticLandBackend
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — injectable gate-verdict
+  // reader for the review file's journaled-verdict fallback. Absent = the
+  // production read against the current run epoch (below).
+  gateVerdicts?: (ref: string) => Promise<GateVerdicts | null>
 }
 
 export function registerLandTool(
@@ -722,6 +737,15 @@ export function registerLandTool(
   const healBinding = options.healBinding
   const receipts = options.receipts ?? createReceiptJournal(getAgentDir())
   const effects = options.effects ?? createEffectJournal(getAgentDir())
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the production verdict
+  // reader: the journaled-verdict fallback reads the current run epoch (a
+  // run-start event re-bounds the fold's window), so the since bound is the
+  // epoch itself: verdicts from a superseded run are invisible by
+  // construction.
+  const gateVerdicts =
+    options.gateVerdicts ??
+    ((ref: string): Promise<GateVerdicts | null> =>
+      readGateVerdicts(getAgentDir(), ref, VERDICT_SINCE_EPOCH_ISO))
   let effectiveReceipts = receipts
   if (writer !== undefined) {
     effectiveReceipts = createReceiptJournal(
@@ -909,6 +933,7 @@ export function registerLandTool(
             effects,
             effectiveReceipts,
             state,
+            gateVerdicts,
           })
         }
       }
@@ -943,6 +968,7 @@ export function registerLandTool(
         effects,
         effectiveReceipts,
         state,
+        gateVerdicts,
       })
     },
   })

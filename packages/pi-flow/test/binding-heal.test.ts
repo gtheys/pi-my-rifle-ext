@@ -110,6 +110,78 @@ test('heal: resolver failure — ok:false, reason + recovery, nothing mutated', 
   assert.equal(getFlowWorktree(), null)
 })
 
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 4) — a healed binding must carry
+// the sh-agentic run id or a healed backend flow refuses at flow_land ("not
+// bound to a sh-agentic run"). The note carries `run:`; the rebind propagates
+// it into setFlowWorktree.
+const RUN_NOTE_FIXTURE = `notes for PMR-ABC1
+
+note id=n1 author=pi at=2026-01-01
+body<<EOF
+worktree: /repo/.worktrees/feat-a branch: feat/alpha run: 550e8400-e29b-41d4-a716-446655440000
+EOF
+`
+
+test('heal: note carrying a run id restores the binding WITH the run id', async () => {
+  setActiveFlowRef('PMR-ABC1')
+  const deps = baseDeps()
+  deps.avenShowFull = async () => RUN_NOTE_FIXTURE
+  let notified = 0
+  setBindingChangeListener(() => {
+    notified += 1
+  })
+  const result = await healFlowBinding('PMR-ABC1', deps)
+  assert.ok(result.ok)
+  assert.equal(result.healed, true)
+  assert.equal(
+    notified,
+    2,
+    'one notification per state mutation (ref + binding)',
+  )
+  assert.deepEqual(result.worktree, {
+    path: '/repo/.worktrees/feat-a',
+    branch: 'feat/alpha',
+    source: 'note',
+    shAgenticRun: '550e8400-e29b-41d4-a716-446655440000',
+  })
+  assert.deepEqual(getFlowWorktree(), {
+    ref: 'PMR-ABC1',
+    path: '/repo/.worktrees/feat-a',
+    branch: 'feat/alpha',
+    shAgenticRun: '550e8400-e29b-41d4-a716-446655440000',
+  })
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 4) — idempotency includes the run
+// id: a binding already carrying the SAME run id must not rebind.
+test('heal: binding already carrying the same run id is idempotent — no rebind', async () => {
+  setActiveFlowRef('PMR-ABC1')
+  assert.equal(
+    setFlowWorktree(
+      '/repo/.worktrees/feat-a',
+      'feat/alpha',
+      '550e8400-e29b-41d4-a716-446655440000',
+    ),
+    true,
+  )
+  const deps = baseDeps()
+  deps.avenShowFull = async () => RUN_NOTE_FIXTURE
+  let notified = 0
+  setBindingChangeListener(() => {
+    notified += 1
+  })
+  const result = await healFlowBinding('PMR-ABC1', deps)
+  assert.ok(result.ok)
+  assert.equal(result.healed, false)
+  assert.equal(notified, 0, 'no rebind when path+branch+run id all match')
+  assert.deepEqual(getFlowWorktree(), {
+    ref: 'PMR-ABC1',
+    path: '/repo/.worktrees/feat-a',
+    branch: 'feat/alpha',
+    shAgenticRun: '550e8400-e29b-41d4-a716-446655440000',
+  })
+})
+
 test('recoveryCommand: returns the /flow command text', () => {
   assert.equal(recoveryCommand('PMR-ABC1'), '/flow PMR-ABC1')
 })

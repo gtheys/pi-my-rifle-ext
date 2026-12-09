@@ -278,6 +278,7 @@ import { DEFAULT_RECIPES } from '../flow/effect-gate.ts'
 import type {
   EffectDeclareInput,
   EffectJournal,
+  GateVerdicts,
   ReceiptJournal,
   ReceiptQuery,
 } from '../run-state.ts'
@@ -347,6 +348,10 @@ function landHarness(options?: {
     enabled: (ref: string) => Promise<boolean>
     runner: ShAgenticRunner
   }
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — injectable gate-verdict
+  // reader so the accepted-deviation regression tests control the journaled
+  // verdict without a real run journal. Absent = the production reader.
+  gateVerdicts?: (ref: string) => Promise<GateVerdicts | null>
 }): LandHarness {
   let suiteRunCount = 0
   const countingSuite: SuiteRunner =
@@ -373,6 +378,7 @@ function landHarness(options?: {
       resolveHead: options?.resolveHead ?? (async () => 'aaa111'),
       effects: options?.effects ?? memEffects(),
       shAgentic: options?.shAgentic,
+      gateVerdicts: options?.gateVerdicts,
     },
   )
   if (!execute) throw new Error('flow_land tool not registered')
@@ -953,6 +959,57 @@ test('backend on: ok finish without a PR in status refuses naming the finish out
         0,
         'NO effects without the PR evidence',
       )
+    })
+  })
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — an ACCEPTED deviation verdict
+// (count > 0, accepted === true: the human-accepted D5 route, validate
+// legitimately complete) must NOT export a deviation finding — the old code
+// read the count alone, so a human-accepted validate could never land.
+test('backend on: a human-ACCEPTED deviation verdict exports zero deviation findings', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: { count: 2, accepted: true },
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b12', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.deepEqual(cli.reviewFiles[0], {
+        [BACKEND_REPO]: { diff: BACKEND_DIFF, findings: [] },
+      })
+    })
+  })
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the mirror: a positive count
+// that was NOT accepted stays a blocking pi-flow deviation finding.
+test('backend on: an UNRESOLVED deviation verdict exports one pi-flow deviation finding', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: { count: 2, accepted: false },
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('b13', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      const entry = cli.reviewFiles[0]?.[BACKEND_REPO] as
+        | { diff: string; findings: { axis: string; summary: string }[] }
+        | undefined
+      assert.ok(entry)
+      assert.equal(entry.diff, BACKEND_DIFF)
+      assert.equal(entry.findings.length, 1)
+      assert.equal(entry.findings[0]?.axis, 'spec')
+      assert.match(entry.findings[0]?.summary ?? '', /2 deviation verdict/)
     })
   })
 })

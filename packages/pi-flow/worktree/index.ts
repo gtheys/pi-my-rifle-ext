@@ -552,12 +552,19 @@ async function createFlowPlatform(
   // start (unlike the herdr path's pre-record): the base SHA only exists
   // once the platform has provisioned. Base branch is the platform's
   // targetBranch, base SHA is the workspace HEAD the platform created.
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 1) — the record targets the
+  // PLATFORM WORKSPACE, never mainPath: a platform workspace shares the
+  // platform base clone's common git dir (~/.sh-agentic/repos/<repo>/.git),
+  // so git config written to the session checkout's config is invisible to
+  // every read inside the bound workspace (resolveDeviationRange refuses
+  // with "no recorded flow base"). The herdr path's mainPath record is
+  // unchanged — a herdr worktree shares the session checkout's common dir.
   // This happens BEFORE setFlowWorktree, so a recording failure refuses
   // with the recovery recipe and leaves no half-bound state.
   const targetBranch = runRepoEntry.config.targetBranch
   const recorded = await recordFlowBase(
     execFn,
-    mainPath,
+    workspace,
     branch,
     targetBranch,
     workspaceHeadSha,

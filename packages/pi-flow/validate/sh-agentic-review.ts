@@ -43,20 +43,38 @@ export function buildShAgenticReviewFile(input: {
   diffHash: string
   blockers: readonly string[]
   deviationCount: number | null
+  /**
+   * AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the journaled deviation
+   * verdict's `accepted` flag (gateVerdictsFromEvents, run-state.ts: true
+   * when a flow_phase_complete receipt for validate landed after the
+   * verdict — the D5 human-accept route). Only UNRESOLVED deviations
+   * (count > 0 AND not accepted) export a finding; a human-accepted
+   * validate must be landable. Absent/false = unresolved.
+   */
+  deviationAccepted?: boolean
 }): ShAgenticReviewFile {
   const findings: ShAgenticReviewFinding[] = []
+  // AIDEV-NOTE: PMR-PEJH fix round (blocker 2b) — the platform's
+  // reviewFindingSchema accepts ONLY axis 'standards' | 'spec'; 'pi-flow-*'
+  // axes are schema-invalid. Review blockers are standards-axis findings
+  // (their summary text is the verbatim review finding); the pi-flow origin
+  // of the deviation finding lives in its summary.
   for (const blocker of input.blockers) {
     findings.push({
-      axis: 'pi-flow-review',
+      axis: 'standards',
       severity: 'blocking',
       summary: blocker,
     })
   }
-  if (input.deviationCount !== null && input.deviationCount > 0) {
+  const deviationUnresolved =
+    input.deviationCount !== null &&
+    input.deviationCount > 0 &&
+    input.deviationAccepted !== true
+  if (deviationUnresolved) {
     findings.push({
-      axis: 'pi-flow-deviation',
+      axis: 'spec',
       severity: 'blocking',
-      summary: `${input.deviationCount} deviation verdict(s) recorded against the landing spec`,
+      summary: `pi-flow: ${input.deviationCount} deviation verdict(s) recorded against the landing spec`,
     })
   }
   // AIDEV-NOTE: Enforce the platform's 500-finding cap here so the emitted
@@ -65,8 +83,7 @@ export function buildShAgenticReviewFile(input: {
   // never triggers at landing (blockers and deviations are both zero there).
   let capped = findings
   if (findings.length > MAX_FINDINGS) {
-    const deviationSlot =
-      input.deviationCount !== null && input.deviationCount > 0 ? 1 : 0
+    const deviationSlot = deviationUnresolved ? 1 : 0
     capped = findings.slice(0, MAX_FINDINGS - deviationSlot)
     if (deviationSlot === 1) {
       capped.push(findings[findings.length - 1] as ShAgenticReviewFinding)
