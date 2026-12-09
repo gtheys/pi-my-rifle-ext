@@ -1,0 +1,830 @@
+// AIDEV-NOTE: PMR-PEJH 2.2 — the createFlow sh-agentic platform path. The
+// fake runner records the exact argv createFlow hands to shAgenticStart (the
+// acceptance criterion's "recorded by the fake CLI"), the routed exec fake
+// serves the git introspection the platform path issues (main checkout,
+// origin remote, workspace branch/HEAD, flow-base config writes) and records
+// herdr calls so tests can prove the herdr path was skipped. The backend
+// flag, plan-path reader, and aven note writer are injected seams — the
+// production wiring lives in pi-flow/index.ts. The real-git git-sandbox
+// round-trip at the bottom pins `branch.sh-agentic/<KEY>.flowbase` (a
+// slashed branch name must survive recordFlowBase → readFlowBase).
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, afterEach, test } from 'node:test'
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { DEFAULT_RECIPES } from '../flow/effect-gate.ts'
+import { getFlowWorktree, setActiveFlowRef } from '../flow/worktree-context.ts'
+import type { EffectJournal } from '../run-state.ts'
+import {
+  ShAgenticError,
+  type ShAgenticOutcome,
+  type ShAgenticRunner,
+} from '../sh-agentic/cli.ts'
+import { readFlowBase, recordFlowBase } from '../shared/flow-base.ts'
+import worktreeExtension from '../worktree/index.ts'
+import {
+  cleanupSandboxes,
+  makeSandboxExec,
+  registerSandbox,
+  runInSandbox,
+} from './git-sandbox.ts'
+
+const BASE_SHA = 'a'.repeat(40)
+const WS_HEAD = 'b'.repeat(40)
+const RUN_ID = '550e8400-e29b-41d4-a716-446655440000'
+const MAIN = '/tmp/main-checkout'
+const WORKSPACE = '/home/dev/.sh-agentic/workspaces/salaryhero-api'
+const REPO = 'salaryhero-api'
+const KEY = 'DP-121'
+const BRANCH = `sh-agentic/${KEY}`
+
+type ExecResult = { code: number; stdout: string; stderr: string }
+type ExecFn = (
+  command: string,
+  args: string[],
+  options?: { cwd?: string },
+) => Promise<ExecResult>
+
+type CapturedDeclaration = {
+  ref: string
+  effect: string
+  command: string
+  recipe: string[]
+  headSha?: string
+}
+
+function makeFakeEffects(): EffectJournal & {
+  declarations: CapturedDeclaration[]
+} {
+  const declarations: CapturedDeclaration[] = []
+  const journal = {
+    declarations,
+    declare: async (input: {
+      ref: string
+      effect: string
+      command: string
+      recipe: string[]
+      headSha?: string
+    }) => {
+      declarations.push({
+        ref: input.ref,
+        effect: input.effect,
+        command: input.command,
+        recipe: input.recipe,
+        headSha: input.headSha,
+      })
+      return { ok: true as const, effectId: 'deadbeef1234' }
+    },
+    find: async (_query: {
+      ref: string
+      effect: string
+      headSha?: string
+    }): Promise<unknown> => null,
+  }
+  return journal as unknown as EffectJournal & {
+    declarations: CapturedDeclaration[]
+  }
+}
+
+// AIDEV-NOTE: routed exec fake for the platform create path — serves the
+// exact git commands createFlowPlatform issues and records git config
+// writes (flow base) and herdr calls (must stay empty: the platform path
+// skips herdrAvailable). failFlowBase simulates a flow-base write failure.
+function makePlatformExec(opts?: {
+  failFlowBase?: boolean
+  workspaceBranch?: string
+}): {
+  exec: ExecFn
+  gitConfigCalls: string[]
+  herdrCalls: string[]
+} {
+  const gitConfigCalls: string[] = []
+  const herdrCalls: string[] = []
+  const exec: ExecFn = async (command, args, options) => {
+    if (command === 'herdr') {
+      herdrCalls.push(`herdr ${args.join(' ')}`)
+      return {
+        code: 0,
+        stderr: '',
+        stdout: JSON.stringify({ result: { worktrees: [] } }),
+      }
+    }
+    if (command === 'git' && args[0] === 'worktree') {
+      return {
+        code: 0,
+        stderr: '',
+        stdout: `worktree ${MAIN}\nHEAD ${BASE_SHA}\nbranch refs/heads/main\n`,
+      }
+    }
+    if (command === 'git' && args[0] === 'remote') {
+      return {
+        code: 0,
+        stderr: '',
+        stdout: `git@github.com:salaryhero/${REPO}.git\n`,
+      }
+    }
+    if (command === 'git' && args[0] === 'config') {
+      gitConfigCalls.push(args.join(' '))
+      if (opts?.failFlowBase === true) {
+        return { code: 1, stderr: 'config.lock present', stdout: '' }
+      }
+      return { code: 0, stderr: '', stdout: '' }
+    }
+    if (command === 'git' && args[0] === 'symbolic-ref') {
+      if (options?.cwd === WORKSPACE) {
+        return {
+          code: 0,
+          stderr: '',
+          stdout: `${opts?.workspaceBranch ?? BRANCH}\n`,
+        }
+      }
+      return { code: 1, stderr: 'ref not found', stdout: '' }
+    }
+    if (command === 'git' && args[0] === 'rev-parse') {
+      if (options?.cwd === WORKSPACE) {
+        return { code: 0, stderr: '', stdout: `${WS_HEAD}\n` }
+      }
+      return { code: 0, stderr: '', stdout: `${BASE_SHA}\n` }
+    }
+    return { code: 0, stderr: '', stdout: '' }
+  }
+  return { exec, gitConfigCalls, herdrCalls }
+}
+
+function makeRunner(outcome: unknown): {
+  runner: ShAgenticRunner
+  calls: string[][]
+} {
+  const calls: string[][] = []
+  const runner: ShAgenticRunner = async (args) => {
+    calls.push([...args])
+    return { code: 0, stderr: '', stdout: JSON.stringify(outcome) }
+  }
+  return { runner, calls }
+}
+
+function startOutcome(overrides?: {
+  branch?: string
+  repositories?: ShAgenticOutcome['run']['repositories']
+  warnings?: string[]
+}): ShAgenticOutcome {
+  return {
+    ok: true,
+    run: {
+      id: RUN_ID,
+      issue: KEY,
+      branch: overrides?.branch ?? BRANCH,
+      repositories: overrides?.repositories ?? {
+        [REPO]: {
+          workspace: WORKSPACE,
+          config: { targetBranch: 'develop' },
+        },
+      },
+    },
+    errors: {},
+    warnings: overrides?.warnings,
+  }
+}
+
+type NoteCall = { ref: string; body: string }
+
+function makePlatformDeps(opts: {
+  runner: ShAgenticRunner
+  readPlanPath?: (ref: string) => Promise<string | null>
+  writeAvenNote?: (ref: string, body: string) => Promise<boolean>
+  backendThrows?: boolean
+}): Record<string, unknown> {
+  return {
+    shAgenticBackend: async () => {
+      if (opts.backendThrows === true) {
+        throw new Error('journal unreadable')
+      }
+      return true
+    },
+    shAgenticRunner: opts.runner,
+    readPlanPath: opts.readPlanPath,
+    writeAvenNote: opts.writeAvenNote,
+  }
+}
+
+// AIDEV-NOTE: same construction as test/worktree.test.ts makeWorktreeTool —
+// the deps pass through as unknown so platform seams need no test-only type.
+function makeWorktreeTool(opts?: {
+  exec?: ExecFn
+  deps?: unknown
+}): (
+  toolCallId: string,
+  params: Record<string, unknown>,
+  signal: AbortSignal,
+  onUpdate: undefined,
+  ctx: { cwd: string; hasUI: boolean; mode: string },
+) => Promise<{ content: Array<{ type: string; text: string }> }> {
+  const tools: Array<{
+    name: string
+    execute: (
+      toolCallId: string,
+      params: Record<string, unknown>,
+      signal: AbortSignal,
+      onUpdate: undefined,
+      ctx: { cwd: string; hasUI: boolean; mode: string },
+    ) => Promise<{ content: Array<{ type: string; text: string }> }>
+  }> = []
+  const mockPi = {
+    exec: opts?.exec ?? (async () => ({ code: 0, stderr: '', stdout: '' })),
+    registerTool: (options: unknown) => {
+      tools.push(options as (typeof tools)[number])
+    },
+  } as unknown as ExtensionAPI
+  const ext = worktreeExtension as unknown as (
+    pi: ExtensionAPI,
+    deps?: unknown,
+  ) => void
+  ext(mockPi, opts?.deps)
+  const tool = tools.find((t) => t.name === 'worktree')
+  assert.ok(tool, 'worktree tool registered')
+  return tool.execute
+}
+
+const bindCtx = { cwd: MAIN, hasUI: false, mode: 'tui' }
+
+after(() => {
+  // AIDEV-NOTE: real-git fixtures below register sandbox roots — clean them
+  // up here (same pattern as flow-base-real-git.test.ts).
+  cleanupSandboxes()
+})
+
+afterEach(() => {
+  // AIDEV-NOTE: flow state is module-global — reset after every test so a
+  // failing assertion cannot leak a ref/binding into later tests.
+  setActiveFlowRef(null)
+})
+
+test('platform create: jira_id delegates to sh-agentic start, binds workspace + run id, records flow base, writes the note', async () => {
+  const { exec, gitConfigCalls, herdrCalls } = makePlatformExec()
+  const { runner, calls } = makeRunner(startOutcome())
+  const notes: NoteCall[] = []
+  const effects = makeFakeEffects()
+  const deps = makePlatformDeps({
+    runner,
+    readPlanPath: async () => '/notes/plans/2026-12-09-plan.md',
+    writeAvenNote: async (ref, body) => {
+      notes.push({ ref, body })
+      return true
+    },
+  })
+  const execute = makeWorktreeTool({ exec, deps: { ...deps, effects } })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p1',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+
+  // exact argv the fake CLI recorded
+  assert.deepEqual(calls, [
+    [
+      'start',
+      KEY,
+      REPO,
+      '--skip-spec',
+      'pi-flow plan approved: /notes/plans/2026-12-09-plan.md',
+    ],
+  ])
+  // effect declared BEFORE start with the canonical command (fail-closed)
+  assert.equal(effects.declarations.length, 1)
+  const decl = effects.declarations[0]
+  assert.equal(decl.ref, 'PMR-FLOWREF')
+  assert.equal(decl.effect, 'worktree-create')
+  assert.equal(
+    decl.command,
+    `sh-agentic start ${KEY} ${REPO} --skip-spec "pi-flow plan approved: /notes/plans/2026-12-09-plan.md"`,
+  )
+  // flow base recorded AFTER start: platform targetBranch + workspace HEAD
+  assert.ok(
+    gitConfigCalls.some(
+      (c) => c === `config branch.${BRANCH}.flowbase develop`,
+    ),
+    `flowbase config write missing, got: ${gitConfigCalls.join(' | ')}`,
+  )
+  assert.ok(
+    gitConfigCalls.some(
+      (c) => c === `config branch.${BRANCH}.flowbasesha ${WS_HEAD}`,
+    ),
+    `flowbasesha config write missing, got: ${gitConfigCalls.join(' | ')}`,
+  )
+  // binding carries the run id
+  assert.deepEqual(getFlowWorktree(), {
+    ref: 'PMR-FLOWREF',
+    path: WORKSPACE,
+    branch: BRANCH,
+    shAgenticRun: RUN_ID,
+  })
+  // tool-owned aven note
+  assert.deepEqual(notes, [
+    {
+      ref: 'PMR-FLOWREF',
+      body: `worktree: ${WORKSPACE} branch: ${BRANCH} run: ${RUN_ID}`,
+    },
+  ])
+  // herdr never touched on the platform path
+  assert.deepEqual(herdrCalls, [])
+  // result text names workspace + run id and skips bootstrap/env lines
+  assert.match(text, /Worktree ready: sh-agentic\/DP-121/)
+  assert.ok(text.includes(`Path: ${WORKSPACE}`))
+  assert.ok(text.includes(`Run: ${RUN_ID}`))
+  assert.ok(text.includes(`Flow base: develop @ ${WS_HEAD}`))
+  assert.ok(text.includes(`Next: cd ${WORKSPACE} && pi -c`))
+  assert.doesNotMatch(text, /Bootstrap:/)
+  assert.doesNotMatch(text, /Env files copied:/)
+})
+
+test('platform create: start outcome warnings surface in the result text', async () => {
+  const { exec } = makePlatformExec()
+  const { runner } = makeRunner(
+    startOutcome({ warnings: ['deprecation: x', 'queue: slow', 'other'] }),
+  )
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p1w',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /deprecation: x/)
+})
+
+test('platform create: name input refused with a reason naming jira_id', async () => {
+  const { exec, gitConfigCalls, herdrCalls } = makePlatformExec()
+  const { runner, calls } = makeRunner(startOutcome())
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p2',
+    { action: 'create', name: 'Add save button' },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /jira_id/)
+  assert.doesNotMatch(text, /Worktree ready/)
+  assert.deepEqual(calls, [], 'sh-agentic start must not run for name input')
+  assert.deepEqual(
+    gitConfigCalls,
+    [],
+    'no flow base may be recorded on refusal',
+  )
+  assert.deepEqual(herdrCalls, [])
+  assert.equal(getFlowWorktree(), null)
+})
+
+test('platform create: literal branch input refused with a reason naming jira_id', async () => {
+  const { exec } = makePlatformExec()
+  const { runner, calls } = makeRunner(startOutcome())
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  const result = await execute(
+    'call-p3',
+    { action: 'create', branch: 'feat/x' },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /jira_id/)
+  assert.deepEqual(calls, [])
+  assert.equal(getFlowWorktree(), null)
+})
+
+test('platform create: skip-spec reason falls back to the Jira key without plan-path metadata', async () => {
+  const { exec } = makePlatformExec()
+  const { runner, calls } = makeRunner(startOutcome())
+  const deps = makePlatformDeps({
+    runner,
+    readPlanPath: async () => null,
+  })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p4',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  assert.match(result.content[0]?.text ?? '', /Worktree ready/)
+  assert.deepEqual(calls, [
+    ['start', KEY, REPO, '--skip-spec', `pi-flow plan approved: ${KEY}`],
+  ])
+})
+
+test('platform create: CLI failure refuses with the platform error and no half-bound state', async () => {
+  const { exec, gitConfigCalls } = makePlatformExec()
+  const calls: string[][] = []
+  const runner: ShAgenticRunner = async (args) => {
+    calls.push([...args])
+    return {
+      code: 1,
+      stderr: '{"ok":false,"error":"platform exploded"}',
+      stdout: '',
+    }
+  }
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p5',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /platform exploded/)
+  assert.doesNotMatch(text, /Worktree ready/)
+  assert.deepEqual(
+    gitConfigCalls,
+    [],
+    'no flow base may be recorded on refusal',
+  )
+  assert.equal(getFlowWorktree(), null, 'no half-bound state on refusal')
+})
+
+test('platform create: ok:false result body refuses with the platform error', async () => {
+  const { exec } = makePlatformExec()
+  const { runner } = makeRunner({ ok: false, run: {}, errors: {} })
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p5b',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  assert.match(result.content[0]?.text ?? '', /ok:false/)
+  assert.equal(getFlowWorktree(), null)
+})
+
+test('platform create: runner throw (ShAgenticError) refuses with the platform message', async () => {
+  const { exec } = makePlatformExec()
+  const runner: ShAgenticRunner = async () => {
+    throw new ShAgenticError('timeout waiting for workspace', {
+      code: 1,
+      stderr: 'timeout',
+    })
+  }
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  const result = await execute(
+    'call-p5c',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  assert.match(result.content[0]?.text ?? '', /timeout waiting for workspace/)
+  assert.equal(getFlowWorktree(), null)
+})
+
+test('platform create: branch mismatch refuses loudly with no half-bound state', async () => {
+  const { exec, gitConfigCalls } = makePlatformExec()
+  const { runner } = makeRunner(startOutcome({ branch: 'sh-agentic/DP-999' }))
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p6',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /sh-agentic\/DP-999/)
+  assert.match(text, /refus/i)
+  assert.deepEqual(gitConfigCalls, [])
+  assert.equal(getFlowWorktree(), null)
+})
+
+test('platform create: multi-repo outcome refuses loudly', async () => {
+  const { exec } = makePlatformExec()
+  const { runner } = makeRunner(
+    startOutcome({
+      repositories: {
+        [REPO]: { workspace: WORKSPACE, config: { targetBranch: 'develop' } },
+        'other-repo': {
+          workspace: '/tmp/other',
+          config: { targetBranch: 'main' },
+        },
+      },
+    }),
+  )
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p7',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /2 repositories/)
+  assert.match(text, /exactly one/)
+  assert.equal(getFlowWorktree(), null)
+})
+
+test('platform create: workspace not on the run branch refuses loudly', async () => {
+  const { exec } = makePlatformExec()
+  const { runner } = makeRunner(startOutcome())
+  const deps = makePlatformDeps({ runner })
+  const execWrongBranch = makePlatformExec({
+    workspaceBranch: 'feat/something-else',
+  }).exec
+  void exec
+  const execute = makeWorktreeTool({
+    exec: execWrongBranch,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p8',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /feat\/something-else/)
+  assert.match(text, /refus/i)
+  assert.equal(getFlowWorktree(), null)
+})
+
+test('platform create: flow-base recording failure refuses with the effect recovery recipe', async () => {
+  const { exec, gitConfigCalls } = makePlatformExec({ failFlowBase: true })
+  const { runner } = makeRunner(startOutcome())
+  const notes: NoteCall[] = []
+  const deps = makePlatformDeps({
+    runner,
+    writeAvenNote: async (ref, body) => {
+      notes.push({ ref, body })
+      return true
+    },
+  })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p9',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /Cannot record flow base/)
+  assert.match(text, /config\.lock present/)
+  for (const step of DEFAULT_RECIPES['worktree-create']) {
+    assert.ok(
+      text.includes(step),
+      `the refusal must carry the recovery recipe step: ${step}`,
+    )
+  }
+  assert.equal(getFlowWorktree(), null, 'no binding on flow-base failure')
+  assert.deepEqual(notes, [], 'no aven note on flow-base failure')
+  // the flow-base write was ATTEMPTED (and failed) — recording is not skipped
+  assert.ok(
+    gitConfigCalls.some(
+      (c) => c === `config branch.${BRANCH}.flowbase develop`,
+    ),
+    'the failed flow-base write must have been attempted',
+  )
+})
+
+test('platform create: flag off falls back to the existing herdr path', async () => {
+  const herdrCalls: string[] = []
+  const exec: ExecFn = async (command, args) => {
+    if (command === 'herdr') {
+      herdrCalls.push(`herdr ${args.join(' ')}`)
+      if (args[1] === 'create') {
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: {
+              worktree: {
+                open_workspace_id: 'w27',
+                path: '/tmp/herdr-wt/feat-x',
+              },
+            },
+          }),
+        }
+      }
+      return {
+        code: 0,
+        stderr: '',
+        stdout: JSON.stringify({ result: { worktrees: [] } }),
+      }
+    }
+    if (command === 'git' && args[0] === 'worktree') {
+      return {
+        code: 0,
+        stderr: '',
+        stdout: `worktree ${MAIN}\nHEAD ${BASE_SHA}\nbranch refs/heads/main\n`,
+      }
+    }
+    if (command === 'git' && args[0] === 'rev-parse') {
+      if (args[1] === '--abbrev-ref') {
+        return { code: 0, stderr: '', stdout: 'main\n' }
+      }
+      return { code: 0, stderr: '', stdout: `${BASE_SHA}\n` }
+    }
+    return { code: 0, stderr: '', stdout: '' }
+  }
+  const { runner, calls } = makeRunner(startOutcome())
+  const execute = makeWorktreeTool({
+    exec,
+    deps: {
+      effects: makeFakeEffects(),
+      shAgenticBackend: async () => false,
+      shAgenticRunner: runner,
+    },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+  const result = await execute(
+    'call-p10',
+    { action: 'create', branch: 'feat/x' },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  assert.match(result.content[0]?.text ?? '', /Worktree ready: feat\/x/)
+  assert.ok(
+    herdrCalls.some((c) => c.startsWith('herdr worktree create')),
+    'herdr worktree create must run when the flag is off',
+  )
+  assert.deepEqual(
+    calls,
+    [],
+    'sh-agentic start must not run when the flag is off',
+  )
+})
+
+test('platform create: flag seam throwing degrades to the herdr path', async () => {
+  const herdrCalls: string[] = []
+  const exec: ExecFn = async (command, args) => {
+    if (command === 'herdr') {
+      herdrCalls.push(`herdr ${args.join(' ')}`)
+      if (args[1] === 'create') {
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: {
+              worktree: {
+                open_workspace_id: 'w27',
+                path: '/tmp/herdr-wt/feat-x',
+              },
+            },
+          }),
+        }
+      }
+      return {
+        code: 0,
+        stderr: '',
+        stdout: JSON.stringify({ result: { worktrees: [] } }),
+      }
+    }
+    if (command === 'git' && args[0] === 'worktree') {
+      return {
+        code: 0,
+        stderr: '',
+        stdout: `worktree ${MAIN}\nHEAD ${BASE_SHA}\nbranch refs/heads/main\n`,
+      }
+    }
+    if (command === 'git' && args[0] === 'rev-parse') {
+      if (args[1] === '--abbrev-ref') {
+        return { code: 0, stderr: '', stdout: 'main\n' }
+      }
+      return { code: 0, stderr: '', stdout: `${BASE_SHA}\n` }
+    }
+    return { code: 0, stderr: '', stdout: '' }
+  }
+  const { runner } = makeRunner(startOutcome())
+  const deps = makePlatformDeps({ runner, backendThrows: true })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  const result = await execute(
+    'call-p11',
+    { action: 'create', branch: 'feat/x' },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  assert.match(result.content[0]?.text ?? '', /Worktree ready: feat\/x/)
+  assert.ok(
+    herdrCalls.some((c) => c.startsWith('herdr worktree create')),
+    'herdr worktree create must run when the flag read throws',
+  )
+})
+
+test('platform create: without an active flow the run is created but not bound (warning shown)', async () => {
+  const { exec } = makePlatformExec()
+  const { runner } = makeRunner(startOutcome())
+  const notes: NoteCall[] = []
+  const deps = makePlatformDeps({
+    runner,
+    writeAvenNote: async (ref, body) => {
+      notes.push({ ref, body })
+      return true
+    },
+  })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  const result = await execute(
+    'call-p12',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const text = result.content[0]?.text ?? ''
+  assert.match(text, /Worktree ready/)
+  assert.match(text, /no active flow/)
+  assert.equal(getFlowWorktree(), null)
+  assert.deepEqual(notes, [], 'no aven note without an active flow ref')
+})
+
+// AIDEV-NOTE: real-git round-trip — git config accepts a slashed branch
+// subsection (branch.sh-agentic/DP-121.flowbase lands as
+// [branch "sh-agentic/DP-121"]), so recordFlowBase/readFlowBase must round-
+// trip it byte-for-byte. delayMs 0 keeps the retry loop cheap on failure.
+test('real git: branch.sh-agentic/<KEY>.flowbase round-trips through recordFlowBase/readFlowBase', async () => {
+  const root = registerSandbox(mkdtempSync(path.join(tmpdir(), 'fb-')))
+  const repo = path.join(root, 'repo')
+  runInSandbox('git', ['init', '-q', repo], root)
+  runInSandbox('sh', ['-c', 'echo initial >> a.txt'], repo)
+  runInSandbox('git', ['add', '-A'], repo)
+  runInSandbox(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial'],
+    repo,
+  )
+  const sha = runInSandbox('git', ['rev-parse', 'HEAD'], repo)
+  runInSandbox('git', ['checkout', '-q', '-b', BRANCH], repo)
+
+  const exec = makeSandboxExec()
+  const recorded = await recordFlowBase(exec, repo, BRANCH, 'develop', sha, 0)
+  assert.ok(recorded.ok)
+  const base = await readFlowBase(exec, repo)
+  assert.ok(base.ok)
+  if (!base.ok) return
+  assert.equal(base.value.branch, 'develop')
+  assert.equal(base.value.sha, sha)
+})

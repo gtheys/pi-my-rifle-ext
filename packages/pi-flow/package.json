@@ -156,6 +156,8 @@
     "shared/flow-base.ts",
     "shared/sonarqube-utils.ts",
     "shared/stable-range.ts",
+    "sh-agentic/backend.ts",
+    "sh-agentic/cli.ts",
     "sonarqube/sonarqube.ts",
     "spec-review/approve.ts",
     "spec-review/args.ts",

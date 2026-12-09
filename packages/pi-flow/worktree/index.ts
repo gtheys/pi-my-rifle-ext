@@ -26,6 +26,12 @@ import {
 } from '../flow/worktree-context.ts'
 import { createEffectJournal, type EffectJournal } from '../run-state.ts'
 import {
+  defaultShAgenticRunner,
+  type ShAgenticOutcome,
+  type ShAgenticRunner,
+  shAgenticStart,
+} from '../sh-agentic/cli.ts'
+import {
   clearFlowBase,
   currentBranch,
   recordFlowBase,
@@ -141,19 +147,22 @@ export async function mainCheckout(
   throw new Error('git worktree list returned no worktree entries')
 }
 
+type CreateFlowParams = {
+  jira_id?: string
+  name?: string
+  type?: string
+  branch?: string
+  label?: string
+}
+
 async function createFlow(
   pi: ExtensionAPI,
   effects: EffectJournal,
   cwd: string,
-  params: {
-    jira_id?: string
-    name?: string
-    type?: string
-    branch?: string
-    label?: string
-  },
+  params: CreateFlowParams,
   signal: AbortSignal | undefined,
   onUpdate: OnUpdate,
+  deps?: WorktreeDeps,
 ): Promise<ToolResult> {
   const report = (text: string) => {
     if (onUpdate) {
@@ -171,6 +180,22 @@ async function createFlow(
     })
   } catch (error) {
     return errorResult((error as Error).message)
+  }
+
+  // AIDEV-NOTE: PMR-PEJH 2.2 — the sh-agentic platform backend flag is read
+  // through the WorktreeDeps seam (production: the journaled validate slice
+  // via shAgenticBackendForRef). A THROWING/absent seam degrades to the
+  // herdr path (try/catch → false), never refusing the create.
+  let platformBackend = false
+  if (deps?.shAgenticBackend) {
+    try {
+      platformBackend = await deps.shAgenticBackend()
+    } catch {
+      platformBackend = false
+    }
+  }
+  if (platformBackend && deps) {
+    return createFlowPlatform(pi, effects, cwd, params, input, deps, report)
   }
 
   // AIDEV-NOTE: PMR-902B — during an active flow the aven ref is injected
@@ -337,6 +362,246 @@ async function createFlow(
     workspaceId,
     bootstrap,
     envCopied,
+    flowBound,
+  })
+}
+
+// AIDEV-NOTE: PMR-PEJH 2.2 — the repo name the platform keys runs by is the
+// session checkout's origin remote basename (`.git` stripped), the SAME
+// convention as the flow path resolvers (plan-tools/helpers.ts getRepoName —
+// PMR-HHS8: origin basename beats toplevel basename because a herdr worktree
+// toplevel is the worktree name, not the repo). plan-tools' helper reads the
+// process cwd, so this local helper takes the session checkout explicitly;
+// there is deliberately NO toplevel fallback here (unlike getRepoName) —
+// without an origin remote the platform cannot key the run, so it refuses.
+async function repoNameFromRemote(
+  pi: ExtensionAPI,
+  checkout: string,
+): Promise<{ ok: true; repo: string } | { ok: false; reason: string }> {
+  const remote = await pi.exec('git', ['remote', 'get-url', 'origin'], {
+    cwd: checkout,
+  })
+  if (remote.code !== 0) {
+    return {
+      ok: false,
+      reason: `cannot derive the platform repo name: git remote get-url origin failed in ${checkout}: ${remote.stderr || remote.stdout}`,
+    }
+  }
+  const url = remote.stdout.trim()
+  let name = url.split('/').pop() ?? ''
+  if (name.endsWith('.git')) {
+    name = name.slice(0, -'.git'.length)
+  }
+  if (name === '') {
+    return {
+      ok: false,
+      reason: `cannot derive the platform repo name: origin remote url '${url}' has no basename`,
+    }
+  }
+  return { ok: true, repo: name }
+}
+
+// AIDEV-NOTE: PMR-PEJH 2.2 — the sh-agentic platform create path (decision 5
+// + 8 of the PMR-PEJH plan). The platform provisions Jira-keyed runs, so the
+// branch is fixed to sh-agentic/<KEY> (NO deriveBranch/acli call) and only
+// jira_id input is accepted. The platform owns provisioning: herdrAvailable,
+// runBootstrap, and copyEnvFiles are all skipped (platform
+// installDependencies is lockfile-aware; pi-flow's env-copy is
+// main-checkout-local and out of scope for platform clones). Ordering is
+// load-bearing: the worktree-create effect is declared BEFORE start
+// (fail-closed, PMR-VDVJ); the flow base is recorded AFTER start with the
+// platform's targetBranch + the workspace HEAD the platform created — the
+// pre-record-before-create trick of the herdr path cannot work because the
+// base SHA only exists once the platform has provisioned. Every refusal
+// happens BEFORE setFlowWorktree, so a refused create never leaves a
+// half-bound flow state (getFlowWorktree() stays null).
+async function createFlowPlatform(
+  pi: ExtensionAPI,
+  effects: EffectJournal,
+  cwd: string,
+  params: CreateFlowParams,
+  input: ReturnType<typeof parseBranchInput>,
+  deps: WorktreeDeps,
+  report: (text: string) => void,
+): Promise<ToolResult> {
+  void params
+  if (input.kind !== 'jira') {
+    return errorResult(
+      `sh-agentic backend: worktree create only accepts jira_id input (the backend provisions Jira-keyed runs) — re-run with jira_id instead of ${input.kind} input.`,
+    )
+  }
+  const key = input.jiraId
+  const branch = `sh-agentic/${key}`
+  const flowRef = getActiveFlowRef()
+
+  let mainPath: string
+  try {
+    mainPath = await mainCheckout(pi, cwd)
+  } catch (error) {
+    return errorResult((error as Error).message)
+  }
+
+  const repo = await repoNameFromRemote(pi, mainPath)
+  if (!repo.ok) {
+    return errorResult(`sh-agentic backend: ${repo.reason}`)
+  }
+
+  // Skip-spec reason (decision 7): the ticket's plan-path metadata when it
+  // resolves, else the Jira key. Best-effort — a throwing/absent seam keeps
+  // the key reason.
+  let skipSpecReason = `pi-flow plan approved: ${key}`
+  if (flowRef !== null && deps.readPlanPath) {
+    try {
+      const planPath = await deps.readPlanPath(flowRef)
+      if (planPath !== null && planPath !== '') {
+        skipSpecReason = `pi-flow plan approved: ${planPath}`
+      }
+    } catch {
+      // best-effort — the Jira key reason stays
+    }
+  }
+
+  // AIDEV-NOTE: PMR-VDVJ — declare the exact sh-agentic argv BEFORE running
+  // it (fail-closed). Nothing exists yet, so a declare refusal has nothing
+  // to revert. The DEFAULT_RECIPES undo steps remain accurate: `git
+  // worktree remove` works on platform workspaces too.
+  const command = `sh-agentic start ${key} ${repo.repo} --skip-spec "${skipSpecReason}"`
+  const declared = await declareWorktreeEffect(
+    effects,
+    flowRef ?? 'worktree-ops',
+    'worktree-create',
+    command,
+  )
+  if (!declared.ok) {
+    return errorResult(
+      `worktree create refused: effect declaration failed (${declared.reason}) — fail-closed: sh-agentic start was NOT run`,
+    )
+  }
+
+  const runner = deps.shAgenticRunner ?? defaultShAgenticRunner
+  report(`Provisioning ${branch} on the sh-agentic platform...`)
+  let outcome: ShAgenticOutcome
+  try {
+    outcome = await shAgenticStart(runner, {
+      issue: key,
+      repo: repo.repo,
+      skipSpec: skipSpecReason,
+    })
+  } catch (error) {
+    return errorResult(`sh-agentic start failed: ${(error as Error).message}`)
+  }
+  if (!outcome.ok) {
+    return errorResult(
+      'sh-agentic start reported ok:false — the platform did not provision the run; refusing to bind',
+    )
+  }
+
+  // Verification — the platform outcome must match the Jira-keyed contract
+  // before anything is bound or recorded.
+  if (outcome.run.branch !== branch) {
+    return errorResult(
+      `sh-agentic start produced branch ${outcome.run.branch}, not ${branch} — refusing to bind a run for a different issue. Recover: ${command}`,
+    )
+  }
+  const repositoryEntries = Object.entries(outcome.run.repositories)
+  if (repositoryEntries.length !== 1) {
+    return errorResult(
+      `sh-agentic start returned ${repositoryEntries.length} repositories; the flow worktree contract is exactly one — refusing to bind a multi-repo run. Recover: ${command}`,
+    )
+  }
+  const [runRepo, runRepoEntry] = repositoryEntries[0]
+  if (runRepoEntry === undefined || runRepoEntry.workspace === '') {
+    return errorResult(
+      `sh-agentic start returned no workspace for repository ${runRepo} — refusing to bind. Recover: ${command}`,
+    )
+  }
+  const workspace = runRepoEntry.workspace
+
+  const execFn = (c: string, a: string[], o?: { cwd?: string }) =>
+    pi.exec(c, a, o)
+  const wsBranch = await execFn('git', ['symbolic-ref', '--short', 'HEAD'], {
+    cwd: workspace,
+  })
+  if (wsBranch.code !== 0 || wsBranch.stdout.trim() !== branch) {
+    return errorResult(
+      `platform workspace ${workspace} is on branch '${wsBranch.stdout.trim()}', not ${branch} — refusing to bind a mis-branched workspace. Recover: ${command}`,
+    )
+  }
+  const wsHead = await execFn('git', ['rev-parse', 'HEAD'], { cwd: workspace })
+  const workspaceHeadSha = wsHead.stdout.trim()
+  if (wsHead.code !== 0 || workspaceHeadSha === '') {
+    return errorResult(
+      `cannot read the platform workspace HEAD in ${workspace}: ${wsHead.stderr || wsHead.stdout}`,
+    )
+  }
+
+  // AIDEV-NOTE: PMR-PEJH (decision 8) — the flow base is recorded AFTER
+  // start (unlike the herdr path's pre-record): the base SHA only exists
+  // once the platform has provisioned. Base branch is the platform's
+  // targetBranch, base SHA is the workspace HEAD the platform created.
+  // This happens BEFORE setFlowWorktree, so a recording failure refuses
+  // with the recovery recipe and leaves no half-bound state.
+  const targetBranch = runRepoEntry.config.targetBranch
+  const recorded = await recordFlowBase(
+    execFn,
+    mainPath,
+    branch,
+    targetBranch,
+    workspaceHeadSha,
+  )
+  if (!recorded.ok) {
+    const recipe = DEFAULT_RECIPES['worktree-create']
+      .map((step) => `  ${step}`)
+      .join('\n')
+    return errorResult(
+      `Cannot record flow base for ${branch}: ${recorded.reason}\nThe platform run ${outcome.run.id} EXISTS at ${workspace} — recover manually:\n${recipe}`,
+    )
+  }
+
+  const flowBound = setFlowWorktree(workspace, branch, outcome.run.id)
+  let noteWarning = ''
+  if (flowRef !== null && deps.writeAvenNote) {
+    // AIDEV-NOTE: PMR-PEJH (decision 5) — the platform create path owns the
+    // aven note (tool-written, not skill-written): bind + binding-heal
+    // resolve the run id from this note on resume. Best-effort like every
+    // other aven write: a failed note warns, it does NOT refuse — the
+    // binding already happened and refusing now would BE the half-bound
+    // state.
+    const body = `worktree: ${workspace} branch: ${branch} run: ${outcome.run.id}`
+    let delivered = true
+    try {
+      delivered = (await deps.writeAvenNote(flowRef, body)) !== false
+    } catch {
+      delivered = false
+    }
+    if (!delivered) {
+      noteWarning = `Aven note write failed (best-effort) — record manually: aven note ${flowRef} "${body}"`
+    }
+  }
+
+  const lines = [
+    `Worktree ready: ${branch} (sh-agentic platform)`,
+    `Path: ${workspace}`,
+    `Run: ${outcome.run.id}`,
+    `Flow base: ${targetBranch} @ ${workspaceHeadSha}`,
+    `Next: cd ${workspace} && pi -c`,
+  ]
+  if (outcome.warnings && outcome.warnings.length > 0) {
+    lines.push('Platform warnings:')
+    for (const warning of outcome.warnings.slice(0, 3)) {
+      lines.push(`  ${warning}`)
+    }
+  }
+  if (noteWarning !== '') {
+    lines.push(noteWarning)
+  }
+  if (!flowBound) {
+    lines.push(NO_ACTIVE_FLOW_WARNING)
+  }
+  return textResult(lines.join('\n'), {
+    branch,
+    path: workspace,
+    shAgenticRun: outcome.run.id,
     flowBound,
   })
 }
@@ -1319,6 +1584,16 @@ export interface WorktreeDeps {
   effects?: EffectJournal
   deriveFlowRefs?: () => Promise<string[]>
   deriveFlowRefsDetailed?: () => Promise<FlowRefDerivation>
+  // AIDEV-NOTE: PMR-PEJH 2.2 — sh-agentic platform create path seams.
+  // shAgenticBackend: the journaled validate flag (absent/throwing = herdr
+  // path). shAgenticRunner: argv-in/process-out CLI seam (absent =
+  // defaultShAgenticRunner). readPlanPath/writeAvenNote: the aven
+  // plan-path metadata reader and note writer, injected so the tool stays
+  // testable without an aven binary; absent = no plan-path reason / no note.
+  shAgenticBackend?: () => Promise<boolean>
+  shAgenticRunner?: ShAgenticRunner
+  readPlanPath?: (ref: string) => Promise<string | null>
+  writeAvenNote?: (ref: string, body: string) => Promise<unknown>
 }
 
 export default function (pi: ExtensionAPI, deps?: WorktreeDeps) {
@@ -1430,6 +1705,7 @@ export default function (pi: ExtensionAPI, deps?: WorktreeDeps) {
           params,
           signal,
           onUpdate,
+          deps,
         )
       }
       if (params.action === 'list') {
