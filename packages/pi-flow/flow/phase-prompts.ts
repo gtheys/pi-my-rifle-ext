@@ -247,6 +247,15 @@ function implementPrompt(input: PhasePromptInput): PhasePrompt {
       // pre-migration behavior. Drives the branchRule prose selection in
       // implement/prompt.ts.
       features: featuresOf(input).implement,
+      // AIDEV-NOTE: PMR-PEJH 2.4 — deliberate CROSS-PHASE read: the
+      // shAgenticBackend flag lives on the VALIDATE slice, but the platform
+      // workspace/commit-exemption prose belongs to the implement prompt,
+      // so the implement builder receives featuresOf(input).validate
+      // .shAgenticBackend. Safe because featuresSnapshotForJournal writes
+      // all four phase slices atomically in one run-start event — the value
+      // is run-consistent even though the phase slices can otherwise
+      // diverge (frozen-feature rule, AGENTS.md).
+      shAgenticBackend: featuresOf(input).validate.shAgenticBackend,
     }),
   }
 }

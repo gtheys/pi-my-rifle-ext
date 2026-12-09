@@ -21,6 +21,14 @@ export interface ImplementPromptInput {
    *  same absent-key fallback featuresOf/readRunPhaseFeatures apply), so
    *  direct builder calls keep the pre-migration behavior. */
   features?: ImplementFeatureSet
+  /**
+   * PMR-PEJH — the sh-agentic platform backend (journaled VALIDATE slice,
+   * threaded here from flow/phase-prompts.ts; absent = platform prose off).
+   * When true, branchRules composes the platform variant: the worktree
+   * tool with jira_id=<KEY> owns workspace creation and the commit
+   * exemption applies. Independent of the branchRule prose selection.
+   */
+  shAgenticBackend?: boolean
 }
 
 function commonRules(ref: string): string {
@@ -63,10 +71,35 @@ Hard rules for every task in this phase:
 // its own prose (the pre-migration block carried both). The shared
 // `Subtask: <subtask-ref>` tail stays in BOTH variants — subtask attribution
 // is mode-independent (the review gates derive diff ranges from trailers).
+// AIDEV-NOTE: PMR-PEJH 2.4 — a third variant composes when the shAgenticBackend
+// flag is on (regardless of branchRule): the platform backend owns branch
+// creation, so the jira_create_branch prose must never render on that path.
 // Byte baselines: test/phase-prompts.test.ts (WORK_*/PERSONAL_*_EXPECTED).
 const SUBTASK_TRAILER_TAIL = `The Subtask: <subtask-ref> trailer rule is unchanged and still required.`
 
-function branchRules(features: ImplementFeatureSet): string {
+function branchRules(
+  features: ImplementFeatureSet,
+  shAgenticBackend: boolean,
+): string {
+  // AIDEV-NOTE: PMR-PEJH 2.4 — platform variant: the worktree tool with
+  // jira_id=<KEY> delegates to sh-agentic start and returns the platform
+  // workspace + run id; jira_create_branch is forbidden (the platform owns
+  // branch creation). The commit exemption exists because the platform's
+  // finish adoption preserves commit messages — each commit must be a
+  // single plain `git commit` bash step the interceptor can adopt verbatim.
+  if (shAgenticBackend) {
+    return `
+Branch derivation:
+- Create the workspace via the worktree tool with jira_id=<KEY> (the flow's
+  Jira key) — it delegates to sh-agentic start and returns the platform
+  workspace + run id. Do NOT call the jira_create_branch tool; the platform
+  owns branch creation.
+- Platform commit exemption: each commit is a SINGLE PLAIN \`git commit\` as
+  its own bash step — no \`git add -A && git commit\` chains, no \`cd <dir> &&
+  git commit\`, no \`git -C <dir> commit\`, no \`$()\`/backticks. Stage with a
+  separate \`git add\` command first.
+${SUBTASK_TRAILER_TAIL}`
+  }
   if (features.branchRule) {
     return `
 Branch derivation:
@@ -93,7 +126,13 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
   if (features === undefined) {
     features = BUILTIN_MODES[input.mode].features.implement
   }
-  const rules = branchRules(features)
+  // AIDEV-NOTE: PMR-PEJH 2.4 — the flag is optional: absent keeps the
+  // pre-PEJH prose byte-identical (the WORK_*/PERSONAL_* baselines pin it).
+  let shAgenticBackend = input.shAgenticBackend
+  if (shAgenticBackend === undefined) {
+    shAgenticBackend = false
+  }
+  const rules = branchRules(features, shAgenticBackend)
   const header = `Implement phase (PIV flow). Mode: ${input.mode}. Ref: ${input.ref}. Route: ${input.route}.`
 
   // AIDEV-NOTE: PMR-JVJN — the plan route used to forbid starting a
