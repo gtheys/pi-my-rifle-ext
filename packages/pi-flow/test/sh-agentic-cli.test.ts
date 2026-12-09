@@ -41,9 +41,11 @@ writeFileSync(
     '#!/bin/sh',
     '# PATH stub for the sh-agentic platform CLI (PMR-PEJH 1.2): records argv',
     '# one per line; MODE_FILE existence switches to the failure shape',
-    '# (canned stderr JSON + exit 1).',
+    '# (canned stdout body + canned stderr + exit 1) — the real CLI prints',
+    '# {"ok":false,...} to stdout for ordinary finish-gate failures.',
     'printf \'%s\\n\' "$@" > "$SH_AGENTIC_ARGS_FILE"',
     'if [ -e "$SH_AGENTIC_MODE_FILE" ]; then',
+    '  printf \'%s\' "$SH_AGENTIC_STDOUT"',
     '  printf \'%s\' "$SH_AGENTIC_STDERR" >&2',
     '  exit 1',
     'fi',
@@ -259,6 +261,80 @@ test('exit 1 with stderr JSON throws ShAgenticError with the platform message', 
       },
     )
     assert.deepEqual(readRecordedArgs(), ['status', RUN_ID])
+  })
+})
+
+test('exit 1 with a JSON stdout body and empty stderr throws with the platform error', async () => {
+  const stdoutJson =
+    '{"ok":false,"error":"review gate failed: covers a different diff"}'
+  await withStubShAgentic({ stdout: stdoutJson }, async () => {
+    stubShAgenticFailure('')
+    await assert.rejects(
+      shAgenticFinish(defaultShAgenticRunner, {
+        run: RUN_ID,
+        message: 'done',
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof ShAgenticError)
+        assert.equal(
+          error.message,
+          'review gate failed: covers a different diff',
+        )
+        assert.equal(error.code, 1)
+        assert.equal(error.stderr, '')
+        return true
+      },
+    )
+  })
+})
+
+test('exit 1 with an errors-map stdout body renders repo: message lines', async () => {
+  const stdoutJson =
+    '{"ok":false,"errors":{"salaryhero-api":"pre-commit gate failed"}}'
+  await withStubShAgentic({ stdout: stdoutJson }, async () => {
+    stubShAgenticFailure('')
+    await assert.rejects(
+      shAgenticFinish(defaultShAgenticRunner, {
+        run: RUN_ID,
+        message: 'done',
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof ShAgenticError)
+        assert.equal(error.message, 'salaryhero-api: pre-commit gate failed')
+        return true
+      },
+    )
+  })
+})
+
+test('exit 1 with a non-JSON stdout body and empty stderr carries the raw text', async () => {
+  await withStubShAgentic({ stdout: 'boom: something broke' }, async () => {
+    stubShAgenticFailure('')
+    await assert.rejects(
+      shAgenticStatus(defaultShAgenticRunner, RUN_ID),
+      (error: unknown) => {
+        assert.ok(error instanceof ShAgenticError)
+        assert.equal(error.message, 'boom: something broke')
+        return true
+      },
+    )
+  })
+})
+
+test('exit 1 with non-empty stderr keeps stderr priority over the stdout body', async () => {
+  const stderrJson = '{"ok":false,"error":"Unknown repository: bogus"}'
+  const stdoutJson = '{"ok":false,"error":"stdout body error"}'
+  await withStubShAgentic({ stdout: stdoutJson }, async () => {
+    stubShAgenticFailure(stderrJson)
+    await assert.rejects(
+      shAgenticStatus(defaultShAgenticRunner, RUN_ID),
+      (error: unknown) => {
+        assert.ok(error instanceof ShAgenticError)
+        assert.equal(error.message, 'Unknown repository: bogus')
+        assert.equal(error.stderr, stderrJson)
+        return true
+      },
+    )
   })
 })
 

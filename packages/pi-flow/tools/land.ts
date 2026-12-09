@@ -400,8 +400,13 @@ async function deliverViaShAgentic(
       input.adoptedAt !== null
         ? ` — adopted the stored receipt from ${input.adoptedAt} (HEAD unchanged) — the suite was NOT re-run`
         : ''
+    // AIDEV-NOTE: PMR-PEJH fix round 2 (blocker 3) — the run id rides in
+    // the ok result text alongside the PR URL: feedback/prompt.ts tells the
+    // agent to read the run id from the flow_land result for
+    // `sh-agentic pr-comments`, which is the only durable source when the
+    // best-effort worktree note write failed.
     return toolResult(
-      `flow_land: landing for ${input.ref} delivered via sh-agentic finish — PR: ${pr}${adoptionNote}${input.healNote}`,
+      `flow_land: landing for ${input.ref} delivered via sh-agentic finish — PR: ${pr}\nRun: ${runId}${adoptionNote}${input.healNote}`,
       { ok: true, reason: '' },
     )
   } finally {
