@@ -591,6 +591,22 @@ export type FlowRunEvent =
       at: string
       ref: string
       blockersCount: number
+      /**
+       * AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the reviewed-diff
+       * identity: the pinned range's HEAD sha at REVIEW time (the
+       * GateTarget.headSha the /review spawn pinned, lifted at the write site
+       * in review/verdict.ts). flow_land's backend delivery compares it
+       * against the flow worktree's CURRENT HEAD and refuses on a mismatch —
+       * the platform's own stale-review protection only checks the
+       * review-file diffHash against the live diff, so without this pin a
+       * commit made after the review would land over a stale green verdict.
+       * OPTIONAL by design: verdicts journaled before this field existed
+       * carry no pin, and landing must ALLOW those (the pin cannot be
+       * retro-applied to journals already written — refusing every legacy
+       * landing would hard-break all pre-round-3 flows; "cannot verify"
+       * degrades to the platform's live-diff check alone).
+       */
+      headSha?: string
     }
   | {
       /**
@@ -2418,6 +2434,16 @@ export interface DeviationVerdict {
 export interface GateVerdicts {
   reviewBlockers: number | null
   deviation: DeviationVerdict | null
+  /**
+   * AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the reviewed-diff
+   * identity lifted from the latest `review-verdict` event's `headSha`.
+   * ABSENT = no pin (a legacy pre-round-3 verdict, or no verdict at all):
+   * consumers must treat that as "cannot verify" and allow, never refuse.
+   * Optional — and set on the fold result ONLY when the verdict carries one
+   * — so pinless reads stay byte-identical for every pre-pin consumer and
+   * deepEqual assertion.
+   */
+  reviewHeadSha?: string
 }
 
 /** One gate's structured verdict event (both kinds share the same read). */
@@ -2489,9 +2515,11 @@ export function gateVerdictsFromEvents(
   sinceIso: string,
 ): GateVerdicts {
   let reviewBlockers: number | null = null
+  let reviewHeadSha: string | undefined
   const review = latestVerdict(events, ref, sinceIso, 'review-verdict')
   if (review !== null) {
     reviewBlockers = review.blockersCount
+    reviewHeadSha = review.headSha
   }
   let deviation: DeviationVerdict | null = null
   const latest = latestVerdict(events, ref, sinceIso, 'deviation-verdict')
@@ -2501,7 +2529,15 @@ export function gateVerdictsFromEvents(
       accepted: validateCompletedAfter(events, ref, latest.at),
     }
   }
-  return { reviewBlockers, deviation }
+  const verdicts: GateVerdicts = { reviewBlockers, deviation }
+  // AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the pin key exists on the
+  // result ONLY when the verdict journaled one: an always-present key would
+  // change every pinless read's shape (old consumers deepEqual exactly
+  // `{ reviewBlockers, deviation }`).
+  if (reviewHeadSha !== undefined) {
+    verdicts.reviewHeadSha = reviewHeadSha
+  }
+  return verdicts
 }
 
 /** Async wrapper for the settle dep (index.ts wires exactly this).

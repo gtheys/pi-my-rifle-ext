@@ -1107,3 +1107,231 @@ test('schema accepts the optional message parameter (PMR-PEJH 3.2)', async () =>
     false,
   )
 })
+
+// ---------------------------------------------------------------------------
+// PMR-PEJH fix round 3 — blocker 2 first: the artifact param must not
+// suppress an unresolved journaled deviation. The journaled verdicts are
+// read UNCONDITIONALLY in the delivery block; the artifact param contributes
+// ONLY the review blockers.
+// ---------------------------------------------------------------------------
+
+const GREEN_ARTIFACT = [
+  'Review findings prose.',
+  '## Verdict',
+  'blockers_count: 0',
+].join('\n')
+
+test('backend on: green artifact + UNRESOLVED journaled deviation exports the spec finding (round 3 blocker 2)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: { count: 1, accepted: false },
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b2a', {
+        ref: 'PMR-ABC1',
+        artifact: GREEN_ARTIFACT,
+      })
+      assert.equal(result.isError, undefined)
+      const entry = cli.reviewFiles[0]?.[BACKEND_REPO] as
+        | { diff: string; findings: { axis: string; summary: string }[] }
+        | undefined
+      assert.ok(entry)
+      assert.equal(entry.diff, BACKEND_DIFF)
+      assert.equal(entry.findings.length, 1, 'exactly the deviation finding')
+      assert.equal(entry.findings[0]?.axis, 'spec')
+      assert.match(entry.findings[0]?.summary ?? '', /1 deviation verdict/)
+    })
+  })
+})
+
+test('backend on: green artifact + ACCEPTED journaled deviation exports zero findings (round 3 blocker 2)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: { count: 3, accepted: true },
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b2b', {
+        ref: 'PMR-ABC1',
+        artifact: GREEN_ARTIFACT,
+      })
+      assert.equal(result.isError, undefined)
+      assert.deepEqual(cli.reviewFiles[0], {
+        [BACKEND_REPO]: { diff: BACKEND_DIFF, findings: [] },
+      })
+    })
+  })
+})
+
+// (The no-artifact leg of blocker 2 — an unresolved deviation with no
+// artifact param still exports the finding — is the pre-existing b13 test
+// above; the journal read is now shared by both paths.)
+
+// ---------------------------------------------------------------------------
+// PMR-PEJH fix round 3 — blocker 1: the review verdict's diff pin. The
+// journaled review-verdict carries the HEAD sha the reviewer pinned; landing
+// compares it against the flow worktree's CURRENT HEAD. Mismatch refuses
+// before any platform effect; no pin (legacy journal) allows.
+// ---------------------------------------------------------------------------
+
+test('backend on: review pin matches current HEAD → lands (round 3 blocker 1)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewHeadSha: 'aaa111',
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b1a', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.equal(cli.finishCalls.length, 1)
+      assert.deepEqual(cli.reviewFiles[0], {
+        [BACKEND_REPO]: { diff: BACKEND_DIFF, findings: [] },
+      })
+    })
+  })
+})
+
+test('backend on: HEAD moved after review → refuses before any finish argv (round 3 blocker 1)', async () => {
+  const cli = fakeShAgenticCli()
+  const effects = memEffects()
+  const receipts = memReceipts()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    effects,
+    receipts,
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewHeadSha: 'bbb222',
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b1b', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(
+        result.content[0].text,
+        /review verdict covers a different diff \(HEAD moved after review: reviewed bbb222, current aaa111\) — re-run the review/,
+      )
+      assert.deepEqual(
+        cli.calls.map((argv) => argv[0]),
+        ['review-context'],
+        'review-context fetched, then the refusal',
+      )
+      assert.equal(cli.finishCalls.length, 0, 'NO finish call')
+      assert.equal(effects.declared.length, 0, 'no effects declared')
+      assert.equal(receipts.entries.length, 0, 'no receipt recorded')
+      assert.equal(harness.suiteRuns(), 1, 'gate order unchanged: suite first')
+    })
+  })
+})
+
+test('backend on: LEGACY journal without a pin → lands on the cannot-verify allow (round 3 blocker 1)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    gateVerdicts: async () => ({ reviewBlockers: 0, deviation: null }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b1c', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.equal(cli.finishCalls.length, 1)
+      assert.deepEqual(cli.reviewFiles[0], {
+        [BACKEND_REPO]: { diff: BACKEND_DIFF, findings: [] },
+      })
+    })
+  })
+})
+
+test('backend on: unresolvable current HEAD → lands on the cannot-verify allow (round 3 blocker 1)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    resolveHead: async () => null,
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewHeadSha: 'bbb222',
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b1d', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.equal(cli.finishCalls.length, 1)
+    })
+  })
+})
+
+test('backend on: ADOPTION with a stale pin refuses too — adoption skips the suite, not the review-freshness gate (round 3 blocker 1 decision)', async () => {
+  const cli = fakeShAgenticCli()
+  const receipts = memReceipts()
+  receipts.entries.push({
+    ref: 'PMR-ABC1',
+    command: 'flow_land',
+    target: 'pr',
+    headSha: 'aaa111',
+  })
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    receipts,
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewHeadSha: 'bbb222',
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b1e', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(result.content[0].text, /HEAD moved after review/)
+      assert.equal(cli.finishCalls.length, 0)
+      assert.equal(harness.suiteRuns(), 0, 'adoption still skips the suite')
+    })
+  })
+})
+
+test('backend on: ADOPTION with a matching pin lands without re-running the suite (round 3 blocker 1)', async () => {
+  const cli = fakeShAgenticCli()
+  const receipts = memReceipts()
+  receipts.entries.push({
+    ref: 'PMR-ABC1',
+    command: 'flow_land',
+    target: 'pr',
+    headSha: 'aaa111',
+  })
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    receipts,
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewHeadSha: 'aaa111',
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r3b1f', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.equal(harness.suiteRuns(), 0, 'adoption skips the suite')
+      assert.equal(cli.finishCalls.length, 1)
+      assert.match(result.content[0].text, /adopted the stored receipt/)
+    })
+  })
+})

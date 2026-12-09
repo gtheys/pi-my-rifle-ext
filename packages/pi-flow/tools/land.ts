@@ -148,6 +148,12 @@ interface DeliverPrLandingInput {
   effects: EffectJournal
   effectiveReceipts: ReceiptJournal
   state: LandingState
+  // AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — re-resolves the flow
+  // worktree HEAD at the review-pin check so the comparison reads the
+  // CURRENT landing-time HEAD, not the pre-suite snapshot taken at tool
+  // entry (a commit made while the suite runs must not pass a stale
+  // comparison).
+  resolveHead: (cwd?: string) => Promise<string | null>
   // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the gate-verdict reader,
   // injected so tests control the journaled deviation verdict (count +
   // accepted) without a real run journal. Production default reads the
@@ -273,44 +279,88 @@ async function deliverViaShAgentic(
   }
   const [repo, repoContext] = repoEntry
 
-  // 3. Verdicts for the review file: the artifact param wins (parsed
-  // verbatim — landDecision already cross-checked it above); the journaled
-  // review-verdict is the fallback, the deviation verdict rides along.
-  // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the deviation verdict's
-  // `accepted` flag is read WITH the count (gateVerdictsFromEvents journals
-  // it: accepted === a flow_phase_complete receipt for validate landed after
-  // the verdict, the D5 human-accept route). Only UNRESOLVED deviations
-  // (count > 0 && NOT accepted) export a finding — a human-accepted validate
-  // legitimately completed and must be landable. Both reads are
-  // best-effort: at landing they are zero BY CONSTRUCTION (flow_land refuses
-  // on artifact blockers; the deviation gate routes back on >0), so an
-  // unreadable/missing journal degrades to NO findings, never to a refusal —
-  // the load-bearing output is the diff pin.
+  // 3. Verdicts for the review file. AIDEV-NOTE: PMR-PEJH fix round 3
+  // (blocker 2) — the journaled verdicts are read UNCONDITIONALLY, artifact
+  // param or not: before this fix a supplied green artifact skipped the
+  // journal read entirely, so an unresolved deviation escaped the platform
+  // review file. The artifact param contributes ONLY the review blockers
+  // (below, it replaces the journaled blockers); the deviation verdict and
+  // the review pin ALWAYS come from the journal.
+  // The deviation verdict's `accepted` flag is read WITH the count
+  // (gateVerdictsFromEvents journals it: accepted === a flow_phase_complete
+  // receipt for validate landed after the verdict, the D5 human-accept
+  // route). Only UNRESOLVED deviations (count > 0 && NOT accepted) export a
+  // finding — a human-accepted validate legitimately completed and must be
+  // landable. All reads are best-effort: at landing they are zero BY
+  // CONSTRUCTION (flow_land refuses on artifact blockers; the deviation gate
+  // routes back on >0), so an unreadable/missing journal degrades to NO
+  // findings — and the pin (blocker 1) degrades to "cannot verify" — never
+  // to a refusal. The load-bearing output is the diff pin.
   let blockers: readonly string[] = []
   let deviationCount: number | null = null
   let deviationAccepted = false
+  let reviewHeadPin: string | null = null
+  try {
+    const verdicts = await input.gateVerdicts(input.ref)
+    if (verdicts !== null) {
+      reviewHeadPin = verdicts.reviewHeadSha ?? null
+      if (verdicts.deviation !== null) {
+        deviationCount = verdicts.deviation.count
+        deviationAccepted = verdicts.deviation.accepted
+      }
+      if (
+        input.artifact === undefined &&
+        verdicts.reviewBlockers !== null &&
+        verdicts.reviewBlockers > 0
+      ) {
+        blockers = [
+          `${verdicts.reviewBlockers} review blocker(s) recorded in the journaled review verdict`,
+        ]
+      }
+    }
+  } catch {
+    // best-effort — absent verdicts land as zero findings (see above)
+  }
   if (input.artifact !== undefined) {
     const parsed = parseReviewArtifact(input.artifact)
     if (parsed.ok) {
       blockers = parsed.blockers
     }
-  } else {
-    try {
-      const verdicts = await input.gateVerdicts(input.ref)
-      if (verdicts !== null) {
-        if (verdicts.reviewBlockers !== null && verdicts.reviewBlockers > 0) {
-          blockers = [
-            `${verdicts.reviewBlockers} review blocker(s) recorded in the journaled review verdict`,
-          ]
-        }
-        if (verdicts.deviation !== null) {
-          deviationCount = verdicts.deviation.count
-          deviationAccepted = verdicts.deviation.accepted
-        }
-      }
-    } catch {
-      // best-effort — absent verdicts land as zero findings (see above)
-    }
+  }
+
+  // 3.5 Review-pin freshness (PMR-PEJH fix round 3, blocker 1). AIDEV-NOTE:
+  // the green verdict this landing consumes was produced over an EARLIER
+  // diff; the platform's own stale-review protection only compares the
+  // review-file diffHash (fetched NOW) against its live diff and cannot know
+  // the VERDICT is stale. So the journaled review-verdict's pinned HEAD
+  // (review time) is compared against the flow worktree's CURRENT HEAD
+  // (re-resolved HERE via the resolveHead seam, not the pre-suite snapshot):
+  // a mismatch refuses BEFORE any temp file, finish call, effect
+  // declaration, or receipt. Two deliberate cannot-verify allows:
+  //   * no pin (a legacy pre-round-3 journal, or no journaled verdict): the
+  //     pin cannot be retro-applied to journals already written — refusing
+  //     would hard-break every existing flow's landing.
+  //   * the current HEAD is unresolvable (resolveHead null): same "cannot
+  //     verify" allow — the platform's live-diff check still runs.
+  // The RECEIPT-ADOPTION path runs this check too (adoptedAt does NOT skip
+  // it): adoption exists to skip re-running the SUITE — a different gate —
+  // and a receipt matching the current HEAD can predate the backend flag
+  // entirely (a herdr-path receipt was recorded with no review-pin check at
+  // all), so skipping here would re-open exactly the stale-verdict hole this
+  // check closes. Feedback re-land is unaffected: fix → re-review (the new
+  // verdict journals the new pin) → flow_land passes.
+  const currentHead = await input.resolveHead()
+  if (
+    reviewHeadPin !== null &&
+    reviewHeadPin !== '' &&
+    currentHead !== null &&
+    currentHead !== reviewHeadPin
+  ) {
+    return toolResult(
+      `flow_land refused landing ${input.ref}: the review verdict covers a different diff (HEAD moved after review: reviewed ${reviewHeadPin}, current ${currentHead}) — re-run the review`,
+      { ok: false, reason: 'review verdict covers a different diff' },
+      { isError: true },
+    )
   }
   const reviewFile = buildShAgenticReviewFile({
     repo,
@@ -938,6 +988,7 @@ export function registerLandTool(
             effects,
             effectiveReceipts,
             state,
+            resolveHead,
             gateVerdicts,
           })
         }
@@ -973,6 +1024,7 @@ export function registerLandTool(
         effects,
         effectiveReceipts,
         state,
+        resolveHead,
         gateVerdicts,
       })
     },
