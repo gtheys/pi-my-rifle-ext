@@ -40,6 +40,7 @@ import {
   readAvenSnapshot,
   readFreshBlockers,
   readJiraRef,
+  readPlanPath,
   readPlanRevision,
   readPlanState,
   readSelfApprovedRevision,
@@ -249,6 +250,11 @@ import {
   createEventWriter,
   type EventWriter,
 } from './server/writer.ts'
+// AIDEV-NOTE: PMR-PEJH 1.2/2.2 — the sh-agentic platform seams: the
+// fail-closed backend flag reader (journaled validate slice) and the
+// default execFile-based CLI runner.
+import { shAgenticBackendForRef } from './sh-agentic/backend.ts'
+import { defaultShAgenticRunner } from './sh-agentic/cli.ts'
 import sonarqubeExtension from './sonarqube/sonarqube.ts'
 import { registerSpecCommands } from './spec-review/commands.ts'
 import { registerOpenInPane } from './spec-review/open-in-pane.ts'
@@ -1936,6 +1942,23 @@ export default function (
     effects: worktreeEffects,
     deriveFlowRefs: makeDeriveRefs(),
     deriveFlowRefsDetailed: makeDeriveRefsDetailed(),
+    // AIDEV-NOTE: PMR-PEJH 2.2 — the platform backend flag rides the same
+    // journaled validate slice the prompts read (decision 1: one
+    // run-consistent value); the wrapper's own try/catch → false mirrors
+    // the fail-closed reader so a journal read error degrades to the herdr
+    // path instead of refusing the create. The plan-path reader and note
+    // writer are the aven/client.ts singletons — same call the flow loop
+    // and spec-review use.
+    shAgenticBackend: async () => {
+      try {
+        return await shAgenticBackendForRef(getActiveFlowRef())
+      } catch {
+        return false
+      }
+    },
+    shAgenticRunner: defaultShAgenticRunner,
+    readPlanPath,
+    writeAvenNote,
   })
 
   // AIDEV-NOTE: PMR-YG2N 4.1 — background worktree sweep, latched fire-and-
