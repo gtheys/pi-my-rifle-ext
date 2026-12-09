@@ -512,6 +512,60 @@ test('implement: branchRule=false composes the conventional branch prose regardl
   assert.doesNotMatch(result.prompt, /jira_create_branch/)
 })
 
+// AIDEV-NOTE: PMR-PEJH 2.4 — the shAgenticBackend flag composes a third
+// branchRules variant in implement/prompt.ts: the worktree tool with
+// jira_id=<KEY> creates the platform workspace (delegating to sh-agentic
+// start), jira_create_branch is forbidden, and each commit must be a
+// SINGLE PLAIN `git commit` bash step (no && chains, no cd/git -C, no
+// $()/backticks) staged by a separate `git add`. The flag rides the
+// VALIDATE slice into the implement prompt (featuresOf(input).validate in
+// flow/phase-prompts.ts — a deliberate cross-phase read: all four slices
+// are journaled atomically at run start, so the value is run-consistent).
+// Flag-off byte baselines stay pinned by the WORK_*/PERSONAL_* tests above.
+test('implement: shAgenticBackend composes the platform variant (PMR-PEJH 2.4)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned'],
+    features: {
+      ...BUILTIN_MODES.personal.features,
+      validate: {
+        ...BUILTIN_MODES.personal.features.validate,
+        shAgenticBackend: true,
+      },
+    },
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  // (a) platform workspace creation via the worktree tool, not jira_create_branch.
+  assert.match(result.prompt, /worktree tool with jira_id=<KEY>/)
+  assert.match(result.prompt, /sh-agentic start/)
+  assert.match(result.prompt, /platform\s+workspace \+ run id/)
+  assert.doesNotMatch(result.prompt, /- Work mode: create the branch/)
+  // (b) the platform commit exemption — single plain git commit per bash step.
+  assert.match(result.prompt, /SINGLE PLAIN `git commit`/)
+  assert.match(result.prompt, /separate `git add` command first/)
+  // (c) the Subtask trailer mandate survives unchanged.
+  assert.match(
+    result.prompt,
+    /Subtask: <subtask-ref> trailer rule is unchanged/,
+  )
+})
+
+// AIDEV-NOTE: PMR-PEJH 2.4 no-leak — without the flag the platform prose
+// never composes, even with an explicit feature record present.
+test('implement: shAgenticBackend absent keeps the platform variant out (PMR-PEJH 2.4)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned'],
+    features: BUILTIN_MODES.personal.features,
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.doesNotMatch(result.prompt, /jira_id=<KEY>/)
+  assert.doesNotMatch(result.prompt, /sh-agentic start/)
+  assert.doesNotMatch(result.prompt, /SINGLE PLAIN/)
+})
+
 // --- resolvePhaseRef: the Jira-epic entry read keyed on plan.jiraRefs ---
 
 // AIDEV-NOTE: PMR-E3HC 2.2 — resolvePhaseRef keys the Jira-epic pull-in on
