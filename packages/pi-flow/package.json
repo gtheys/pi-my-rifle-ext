@@ -194,6 +194,7 @@
     "validate/review-gate.ts",
     "validate/rubric-path.ts",
     "validate/rubric.ts",
+    "validate/sh-agentic-review.ts",
     "validate/subtask-range.ts",
     "work-mode.ts",
     "worktree/bootstrap.ts",
