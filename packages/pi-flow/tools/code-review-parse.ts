@@ -25,6 +25,7 @@ import { extractResult, parseJson, pickString } from '../worktree/herdr.ts'
 export interface WorktreeNote {
   path: string
   branch: string | null
+  run: string | null
 }
 
 /**
@@ -45,9 +46,16 @@ export function parseWorktreeNotes(stdout: string): WorktreeNote[] {
     const pathLine = /^worktree: (\S+)/m.exec(body)
     if (pathLine === null) continue
     const branchLine = /^(?:worktree: \S+ )?branch: (\S+)\s*$/m.exec(body)
+    // AIDEV-NOTE: PMR-PEJH 2.1 — same forms as the branch line: standalone
+    // `run: <id>` on its own line, or trailing the single-line
+    // `worktree: <path> [branch: <b>] run: <id>` form the skill writes.
+    const runLine = /^(?:worktree: \S+ )?(?:branch: \S+ )?run: (\S+)\s*$/m.exec(
+      body,
+    )
     notes.push({
       path: pathLine[1] ?? '',
       branch: branchLine === null ? null : (branchLine[1] ?? null),
+      run: runLine === null ? null : (runLine[1] ?? null),
     })
   }
   return notes

@@ -17,6 +17,35 @@ test('accepts null ref and missing worktree', () => {
   })
 })
 
+test('round-trips shAgenticRun through parse', () => {
+  const s = {
+    ref: 'PMR-1',
+    worktree: {
+      ref: 'PMR-1',
+      path: '/tmp/w',
+      branch: 'fix/x',
+      shAgenticRun: 'run-abc123',
+    },
+  }
+  assert.deepEqual(parseFlowBindingSnapshot(s), s)
+})
+
+test('malformed shAgenticRun degrades to absent, never throws', () => {
+  const parsed = parseFlowBindingSnapshot({
+    ref: 'PMR-1',
+    worktree: {
+      ref: 'PMR-1',
+      path: '/tmp/w',
+      branch: 'fix/x',
+      shAgenticRun: 42,
+    },
+  })
+  assert.deepEqual(parsed, {
+    ref: 'PMR-1',
+    worktree: { ref: 'PMR-1', path: '/tmp/w', branch: 'fix/x' },
+  })
+})
+
 test('rejects malformed shapes', () => {
   assert.equal(parseFlowBindingSnapshot(null), null)
   assert.equal(parseFlowBindingSnapshot('x'), null)

@@ -3,6 +3,7 @@ import { afterEach, test } from 'node:test'
 import {
   getActiveFlowRef,
   getFlowWorktree,
+  parseFlowBindingSnapshot,
   restoreFlowBinding,
   setActiveFlowRef,
   setBindingChangeListener,
@@ -35,6 +36,17 @@ test('restoreFlowBinding rebuilds ref + worktree without notifying', () => {
   assert.equal(getActiveFlowRef(), 'PMR-2')
   assert.equal(getFlowWorktree()?.path, '/tmp/wt')
   assert.equal(calls, 0)
+})
+
+test('shAgenticRun survives set -> snapshot -> parse -> restore', () => {
+  setActiveFlowRef('PMR-4')
+  const seen: unknown[] = []
+  setBindingChangeListener((s) => seen.push(s))
+  setFlowWorktree('/tmp/wt', 'fix/x', 'run-abc123')
+  const snapshot = parseFlowBindingSnapshot(seen.at(-1))
+  assert.notEqual(snapshot, null)
+  restoreFlowBinding(snapshot)
+  assert.equal(getFlowWorktree()?.shAgenticRun, 'run-abc123')
 })
 
 test('restoreFlowBinding drops a worktree belonging to another ref', () => {
