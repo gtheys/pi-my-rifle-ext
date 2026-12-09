@@ -1773,6 +1773,53 @@ test('validate: landingRoute=true composes the landing route regardless of mode 
   assert.match(gate, /flowbasesha/)
 })
 
+// AIDEV-NOTE: PMR-PEJH 3.3 — the shAgenticBackend flag composes the
+// platform variant of review-gate step 9 (validate/prompt.ts): flow_land
+// is the publisher (it runs the suite and delivers via a synchronous
+// sh-agentic finish), manual git push / gh pr create stay blocked, and the
+// result names the PR. Flag off: the WORK_VALIDATE_EXPECTED /
+// PERSONAL_VALIDATE_EXPECTED byte baselines above pin the unchanged bytes
+// (the built-in default false composes nothing).
+test('validate: shAgenticBackend composes the platform landing variant (PMR-PEJH 3.3)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    workValidateWith({ shAgenticBackend: true }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const gate = reviewGateSlice(result.prompt)
+  // step 9 still orders flow_phase_complete BEFORE the landing call.
+  assert.match(gate, /9\. If blockers_count is 0/)
+  assert.match(gate, /flow_phase_complete tool with ref=TP-1/)
+  // flow_land is the publisher: suite + synchronous finish, result names the PR.
+  assert.match(gate, /flow_land/)
+  assert.match(gate, /synchronous sh-agentic finish/)
+  assert.match(gate, /names the PR/)
+  // manual push/PR steps are forbidden on this route (they stay blocked).
+  assert.match(gate, /do NOT run git push \/ gh pr create/)
+  assert.doesNotMatch(gate, /push the branch and create a PR via/)
+  // the step-10 blockers fail route is unchanged.
+  assert.match(gate, /10\. If blockers_count > 0/)
+})
+
+// AIDEV-NOTE: PMR-PEJH 3.3 no-compose — without the landing route there is
+// no step 9 to vary: the flag composes nothing into the no-landing shape,
+// so the personal default bytes stay identical even with the flag on
+// (PERSONAL_VALIDATE_EXPECTED above pins flag-off; here we pin no-leak).
+test('validate: shAgenticBackend without landingRoute composes no landing prose (PMR-PEJH 3.3)', async () => {
+  const flagged = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({
+      landingRoute: false,
+      shAgenticBackend: true,
+    }),
+  )
+  assert.equal(flagged.kind, 'send')
+  if (flagged.kind !== 'send') return
+  assert.doesNotMatch(flagged.prompt, /synchronous sh-agentic finish/)
+  assert.doesNotMatch(flagged.prompt, /flow_land/)
+})
+
 // AIDEV-NOTE: PMR-E3HC 3.2 — humanGate/deviationGate data-row composition
 // baselines. These are DATA ROWS (enum values), not booleans: the enum picks
 // WHICH ladder / spec-source content composes, regardless of the mode. Under

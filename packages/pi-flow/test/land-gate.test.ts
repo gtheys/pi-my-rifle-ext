@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
+import { mergeBashBlock } from '../flow/effect-gate.ts'
 import {
   landDecision,
   landingBashBlock,
@@ -125,6 +126,48 @@ describe('landingBashBlock', () => {
 
   it('does not match git pushd-like words', () => {
     assert.equal(landingBashBlock('echo git push', 'PMR-ABC1'), null)
+  })
+})
+
+// AIDEV-NOTE: PMR-PEJH 3.3 — the finish-not-matched-by-LANDING_RE
+// invariant: on a sh-agentic-backed run the PLATFORM is the only publisher
+// (flow_land itself spawns `sh-agentic finish` as a child process, while the
+// push interceptor keeps blocking the AGENT's manual git push / gh pr
+// create), so the finish argv must NEVER match LANDING_RE or MERGE_RE — a
+// match would either block the tool's own delivery or burn the one-shot
+// authorization on a platform command. These regressions pin that.
+describe('sh-agentic finish never matches the landing matchers (PMR-PEJH 3.3)', () => {
+  const ref = 'PMR-ABC1'
+  const finishArgv =
+    'sh-agentic finish abc123 "pi-flow landing PMR-ABC1" --review-file /tmp/pi-flow-land-review-x/review.json'
+
+  it('landingBashBlock allows the finish argv at command position and chained', () => {
+    assert.equal(landingBashBlock(finishArgv, ref), null)
+    assert.equal(
+      landingBashBlock(
+        'bun run test && sh-agentic finish abc123 "msg" --review-file /tmp/r.json',
+        ref,
+      ),
+      null,
+    )
+  })
+
+  it('git push origin HEAD still blocks while a flow is active', () => {
+    const reason = landingBashBlock('git push origin HEAD', ref)
+    assert.ok(reason !== null)
+    assert.match(reason, /flow_land/)
+    assert.match(reason, /PMR-ABC1/)
+  })
+
+  it('MERGE_RE behavior is unchanged (finish does not match; git merge still blocks)', () => {
+    assert.equal(mergeBashBlock(finishArgv, ref), null)
+    assert.equal(
+      mergeBashBlock('bun run test && sh-agentic finish abc123 "msg"', ref),
+      null,
+    )
+    const reason = mergeBashBlock('git merge main', ref)
+    assert.ok(reason !== null)
+    assert.match(reason, /flow_land/)
   })
 })
 

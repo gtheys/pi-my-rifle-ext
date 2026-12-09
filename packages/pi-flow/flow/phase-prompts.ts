@@ -306,6 +306,12 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
         // internally). Yolo has no work site (yolo is personal-only), so
         // this is the functional threading site for validate.
         autonomous: input.autonomous,
+        // AIDEV-NOTE: PMR-PEJH 3.3 — same-phase read (unlike implement's
+        // 2.4 cross-phase thread): the flag lives on the VALIDATE slice
+        // already resolved into `features` above, so the builder receives
+        // it explicitly beside the slice. Absent/false keeps the step-9
+        // prose byte-identical.
+        shAgenticBackend: features.shAgenticBackend,
         features,
       }),
     }
@@ -329,6 +335,11 @@ function validatePrompt(input: PhasePromptInput): PhasePrompt {
       // mode, so a personal+autonomous call renders the unchanged prompt
       // (the loop refuses personal autonomous runs at start anyway).
       autonomous: input.autonomous,
+      // AIDEV-NOTE: PMR-PEJH 3.3 — the platform flag threads beside yolo
+      // here too: with landingRoute=true on a personal config the platform
+      // step-9 variant composes for any mode; the default (false) renders
+      // the unchanged prompt.
+      shAgenticBackend: features.shAgenticBackend,
       features,
     }),
   }
