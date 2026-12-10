@@ -101,7 +101,11 @@ import {
   buildSemReviewGuidance,
   getSemToolAvailability,
 } from './sem-guidance.mjs'
-import { publishReviewVerdict, REVIEW_VERDICT_INSTRUCTIONS } from './verdict.ts'
+import {
+  publishReviewVerdict,
+  REVIEW_VERDICT_INSTRUCTIONS,
+  resolveReviewDiffPin,
+} from './verdict.ts'
 
 // State to track fresh session review (where we branched from).
 // Module-level state means only one review can be active at a time.
@@ -1965,6 +1969,22 @@ export default function reviewExtension(
       // the contract has one tested home; here the tool just hands over what
       // it knows: the artifact, the active flow ref, and whether the verdict
       // was verified against the pinned range.
+      // AIDEV-NOTE: PMR-PEJH fix round 4 — the review-time DIFF pin. When a
+      // publishable verdict exists AND the flow is a bound sh-agentic run,
+      // fetch the run's live diff hash NOW (review-context, the same CLI the
+      // landing re-fetches) and journal it as reviewDiffHash. The fetch is
+      // skipped entirely when the verdict would not publish (failed /
+      // unverified / unpinned) — a CLI call is never spent on evidence that
+      // would be discarded. BEST-EFFORT by design: flag off / run unbound /
+      // CLI failure → no pin, and the landing treats the verdict as pinless
+      // (pin creation fails open; pin MISMATCH fails closed).
+      let diffHash: string | undefined
+      if (!failed && !verificationFailed && pin !== null && pin !== undefined) {
+        diffHash = await resolveReviewDiffPin({
+          ref: getActiveFlowRef(),
+          worktree: getFlowWorktree(),
+        })
+      }
       await publishReviewVerdict({
         artifact: result.summary,
         ref: getActiveFlowRef(),
@@ -1976,10 +1996,10 @@ export default function reviewExtension(
         // (fail-open), so only a pinned review is gate evidence.
         pinned: pin !== null && pin !== undefined,
         // AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the pinned range's
-        // HEAD rides the verdict event so flow_land can refuse a landing
-        // whose worktree HEAD moved after this review. Only reaches the
-        // journal when the verdict is published (pinned + verified above).
+        // HEAD rides the verdict event for backward compatibility; the
+        // landing gate's pin became the DIFF hash above in round 4.
         headSha: pin?.headSha,
+        diffHash,
         record: (event) => writer.record(event),
       })
     })()

@@ -593,13 +593,13 @@ export type FlowRunEvent =
       blockersCount: number
       /**
        * AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the reviewed-diff
-       * identity: the pinned range's HEAD sha at REVIEW time (the
-       * GateTarget.headSha the /review spawn pinned, lifted at the write site
-       * in review/verdict.ts). flow_land's backend delivery compares it
-       * against the flow worktree's CURRENT HEAD and refuses on a mismatch —
-       * the platform's own stale-review protection only checks the
-       * review-file diffHash against the live diff, so without this pin a
-       * commit made after the review would land over a stale green verdict.
+       * identity as ORIGINALLY shipped: the pinned range's HEAD sha at
+       * REVIEW time. Round 4 REPLACED it as the landing gate's pin — a HEAD
+       * identity refuses the legitimate no-fix re-land whose finish
+       * adoption rewrites the head commit while the merge-base diff stays
+       * identical — but the field STAYS journaled for backward compatibility
+       * (round-3-era verdicts carry it; landing treats a verdict with no
+       * diff pin as pinless regardless of this field).
        * OPTIONAL by design: verdicts journaled before this field existed
        * carry no pin, and landing must ALLOW those (the pin cannot be
        * retro-applied to journals already written — refusing every legacy
@@ -607,6 +607,25 @@ export type FlowRunEvent =
        * degrades to the platform's live-diff check alone).
        */
       headSha?: string
+      /**
+       * AIDEV-NOTE: PMR-PEJH fix round 4 — the reviewed-diff identity as the
+       * review-time DIFF hash: the platform's live-diff hash for the bound
+       * run, fetched via shAgenticReviewContext at REVIEW time (the same
+       * review-context the landing re-fetches) and journaled here. The
+       * landing gate compares it against the LIVE diffHash — the diff is
+       * what the review actually judged, so a fix commit invalidates the
+       * pin (re-run the review) while a head REWRITE with an identical
+       * diff (finish adoption on a no-fix re-land) stays valid — exactly
+       * the asymmetry a HEAD pin gets backwards.
+       * ASYMMETRY RULE: PIN CREATION fails open — the writer omits the
+       * field when the flag is off / the run is unbound / the CLI fails, and
+       * a pinless verdict is ALLOWED at landing (cannot verify). PIN
+       * MISMATCH fails closed — a verified-different diff refuses the
+       * landing before any finish argv.
+       * OPTIONAL like headSha so pinless reads stay byte-identical for
+       * legacy consumers and deepEqual assertions.
+       */
+      reviewDiffHash?: string
     }
   | {
       /**
@@ -2444,6 +2463,13 @@ export interface GateVerdicts {
    * deepEqual assertion.
    */
   reviewHeadSha?: string
+  /**
+   * AIDEV-NOTE: PMR-PEJH fix round 4 — the landing gate's pin: the latest
+   * `review-verdict`'s review-time DIFF hash. Same present-only pattern as
+   * reviewHeadSha; the asymmetry rule lives on the event field above (pin
+   * creation fails open, mismatch fails closed).
+   */
+  reviewDiffHash?: string
 }
 
 /** One gate's structured verdict event (both kinds share the same read). */
@@ -2516,10 +2542,12 @@ export function gateVerdictsFromEvents(
 ): GateVerdicts {
   let reviewBlockers: number | null = null
   let reviewHeadSha: string | undefined
+  let reviewDiffHash: string | undefined
   const review = latestVerdict(events, ref, sinceIso, 'review-verdict')
   if (review !== null) {
     reviewBlockers = review.blockersCount
     reviewHeadSha = review.headSha
+    reviewDiffHash = review.reviewDiffHash
   }
   let deviation: DeviationVerdict | null = null
   const latest = latestVerdict(events, ref, sinceIso, 'deviation-verdict')
@@ -2533,9 +2561,13 @@ export function gateVerdictsFromEvents(
   // AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — the pin key exists on the
   // result ONLY when the verdict journaled one: an always-present key would
   // change every pinless read's shape (old consumers deepEqual exactly
-  // `{ reviewBlockers, deviation }`).
+  // `{ reviewBlockers, deviation }`). Round 4 adds reviewDiffHash with the
+  // same present-only pattern.
   if (reviewHeadSha !== undefined) {
     verdicts.reviewHeadSha = reviewHeadSha
+  }
+  if (reviewDiffHash !== undefined) {
+    verdicts.reviewDiffHash = reviewDiffHash
   }
   return verdicts
 }

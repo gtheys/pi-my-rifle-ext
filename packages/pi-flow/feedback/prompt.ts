@@ -142,10 +142,16 @@ format; never start a new file.`
 // mechanical-fix vs new-task, non-blocking observations → review-feedback
 // backlog tickets, via the shared reviewFeedbackTriage rendering) → fix →
 // test → SINGLE PLAIN git commit (the platform commit exemption, same
-// wording contract as implement/prompt.ts 2.4) → flow_land AGAIN (suite
-// re-run + finish adopting the new head with fresh trailers updates the
-// PR) → flow_submit delivery evidence → the usual flow_phase_complete
-// close-out. Manual push/PR stays blocked; there is no gh prose.
+// wording contract as implement/prompt.ts 2.4) → [AIDEV-NOTE: PMR-PEJH fix
+// round 4] the CONDITIONAL re-review step — code fixes move the platform
+// diff hash out from under the journaled review pin, so when fixes were
+// committed the validate-phase review must re-run BEFORE flow_land
+// (flow_land refuses a verdict that does not cover the current diff),
+// while a comment-triage-only pass flows directly to flow_land (finish's
+// adoption preserves the reviewed diff) → flow_land AGAIN (suite re-run +
+// finish adopting the new head with fresh trailers updates the PR) →
+// flow_submit delivery evidence → the usual flow_phase_complete close-out.
+// Manual push/PR stays blocked; there is no gh prose.
 function platformWorkSection(prefix: string, ref: string): string {
   return `${prefix} Execute IN ORDER:
 
@@ -168,15 +174,22 @@ ${reviewFeedbackTriage('gate', ref)}
    PLAIN \`git commit\` bash step — stage with a separate \`git add\` command
    first; no && chains, no cd/git -C, no $()/backticks (compound commands
    are blocked in the platform workspace).
-4. Land the fixes: call the flow_land tool with ref=${ref} again — it
+4. Re-review requirement (only when step 3 committed code fixes):
+   RE-RUN THE REVIEW (the validate-phase review) BEFORE flow_land — flow_land
+   refuses a verdict that does not cover the current diff, so the green
+   review from before your fixes no longer covers them. When
+   NO code fixes were made (comment triage and escalations only): skip this
+   step and call flow_land directly — finish's adoption preserves the
+   reviewed diff, so the existing verdict still covers it.
+5. Land the fixes: call the flow_land tool with ref=${ref} again — it
    re-runs the land test suite and its sh-agentic finish adopts the new
    head (fresh trailers) and updates the PR. There is NO manual landing
    step: do NOT run git push / gh pr create yourself — direct push/PR
    commands remain BLOCKED while the flow is active.
-5. Journal the delivery evidence with the flow_submit tool: call it with
+6. Journal the delivery evidence with the flow_submit tool: call it with
    ref=${ref}, step="deliver-pr", ok=true, and output phase="feedback"
    carrying prUrl=<the PR URL from the flow_land result> and prMerged=false.
-6. Close out: report the final counts in your reply, then transition ${ref}
+7. Close out: report the final counts in your reply, then transition ${ref}
    to status done AND call the flow_phase_complete tool with ref=${ref} and
    phase="feedback" — it applies the "done" label after re-checking the
    gates, and its result confirms the label landed.`

@@ -2514,6 +2514,17 @@ test('feedback: shAgenticBackend composes the platform work-gate variant (PMR-PE
   assert.match(p, /review-feedback/)
   // (3) fix → test → single-plain commit (the platform commit exemption).
   assert.match(p, /SINGLE\s+PLAIN `git commit`/)
+  // (3.5) round 4: the re-review requirement composes after the fix step —
+  // code fixes invalidate the diff pin, so the review must re-run before
+  // flow_land; a comment-triage-only pass lands directly (finish's
+  // adoption preserves the reviewed diff).
+  assert.match(p, /RE-RUN THE REVIEW \(the validate-phase review\)/)
+  assert.match(
+    p,
+    /flow_land\s+refuses a verdict that does not cover the current diff/,
+  )
+  assert.match(p, /NO code fixes were made/)
+  assert.match(p, /finish's adoption preserves the\s+reviewed diff/)
   // (4) the finish-again landing: flow_land re-runs the suite and finish
   // adopts the new head; manual push/PR stay blocked.
   assert.match(p, /call the flow_land tool with ref=TP-1 again/)

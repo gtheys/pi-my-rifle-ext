@@ -148,17 +148,16 @@ interface DeliverPrLandingInput {
   effects: EffectJournal
   effectiveReceipts: ReceiptJournal
   state: LandingState
-  // AIDEV-NOTE: PMR-PEJH fix round 3 (blocker 1) — re-resolves the flow
-  // worktree HEAD at the review-pin check so the comparison reads the
-  // CURRENT landing-time HEAD, not the pre-suite snapshot taken at tool
-  // entry (a commit made while the suite runs must not pass a stale
-  // comparison).
-  resolveHead: (cwd?: string) => Promise<string | null>
   // AIDEV-NOTE: PMR-PEJH fix round (blocker 2) — the gate-verdict reader,
   // injected so tests control the journaled deviation verdict (count +
   // accepted) without a real run journal. Production default reads the
   // current run epoch via readGateVerdicts.
   gateVerdicts: (ref: string) => Promise<GateVerdicts | null>
+  // AIDEV-NOTE: PMR-PEJH fix round 4 — the flow worktree's porcelain-status
+  // probe for the dirty-tree refusal. Production default is
+  // defaultWorktreeStatus (fail-open: null on any git failure); tests
+  // inject a canned output (or null) — the harness never execs real git.
+  worktreeStatus: (cwd: string) => Promise<string | null>
 }
 
 // AIDEV-NOTE: PMR-PEJH 3.2 — both flow_land success paths (stored-receipt
@@ -254,6 +253,29 @@ async function deliverViaShAgentic(
     )
   }
 
+  // 1.5 DIRTY-WORKTREE refusal (PMR-PEJH fix round 4), BEFORE the
+  // review-context fetch. AIDEV-NOTE: the review pin hashes the WORKTREE,
+  // not just commits — the platform's diff hash covers uncommitted changes
+  // too, and sh-agentic finish would commit a dirty tree, silently moving
+  // the diff out from under the reviewed verdict. Non-empty porcelain
+  // output refuses before ANY platform argv (review-context included); a
+  // failed probe (null) fails OPEN — cannot verify → allow, the same
+  // asymmetry as pin creation. Runs regardless of pin state: even a
+  // pinless legacy verdict must not land a dirty tree. The runId guard
+  // above already refused the unbound case, so `worktree` is non-null
+  // here; the null branch is unreachable and keeps TypeScript honest.
+  let statusOutput: string | null = null
+  if (worktree !== null) {
+    statusOutput = await input.worktreeStatus(worktree.path)
+  }
+  if (statusOutput !== null && statusOutput.trim() !== '') {
+    return toolResult(
+      `flow_land refused landing ${input.ref}: the flow worktree has uncommitted changes — commit them and re-run the review; the platform hashes uncommitted changes too`,
+      { ok: false, reason: 'uncommitted changes in the flow worktree' },
+      { isError: true },
+    )
+  }
+
   // 2. review-context: single repo + the diffHash the review file must pin.
   let context: ShAgenticReviewContext
   try {
@@ -294,16 +316,18 @@ async function deliverViaShAgentic(
   // landable. All reads are best-effort: at landing they are zero BY
   // CONSTRUCTION (flow_land refuses on artifact blockers; the deviation gate
   // routes back on >0), so an unreadable/missing journal degrades to NO
-  // findings — and the pin (blocker 1) degrades to "cannot verify" — never
-  // to a refusal. The load-bearing output is the diff pin.
+  // findings — and the pin (round 4) degrades to "cannot verify" — never
+  // to a refusal. The load-bearing output is the diff pin: round 4 reads
+  // ONLY reviewDiffHash — a round-3-era verdict carrying just reviewHeadSha
+  // is pinless for this gate (legacy allow).
   let blockers: readonly string[] = []
   let deviationCount: number | null = null
   let deviationAccepted = false
-  let reviewHeadPin: string | null = null
+  let reviewDiffPin: string | null = null
   try {
     const verdicts = await input.gateVerdicts(input.ref)
     if (verdicts !== null) {
-      reviewHeadPin = verdicts.reviewHeadSha ?? null
+      reviewDiffPin = verdicts.reviewDiffHash ?? null
       if (verdicts.deviation !== null) {
         deviationCount = verdicts.deviation.count
         deviationAccepted = verdicts.deviation.accepted
@@ -328,36 +352,31 @@ async function deliverViaShAgentic(
     }
   }
 
-  // 3.5 Review-pin freshness (PMR-PEJH fix round 3, blocker 1). AIDEV-NOTE:
-  // the green verdict this landing consumes was produced over an EARLIER
-  // diff; the platform's own stale-review protection only compares the
-  // review-file diffHash (fetched NOW) against its live diff and cannot know
-  // the VERDICT is stale. So the journaled review-verdict's pinned HEAD
-  // (review time) is compared against the flow worktree's CURRENT HEAD
-  // (re-resolved HERE via the resolveHead seam, not the pre-suite snapshot):
-  // a mismatch refuses BEFORE any temp file, finish call, effect
-  // declaration, or receipt. Two deliberate cannot-verify allows:
-  //   * no pin (a legacy pre-round-3 journal, or no journaled verdict): the
-  //     pin cannot be retro-applied to journals already written — refusing
-  //     would hard-break every existing flow's landing.
-  //   * the current HEAD is unresolvable (resolveHead null): same "cannot
-  //     verify" allow — the platform's live-diff check still runs.
+  // 3.5 Review-diff-pin freshness (PMR-PEJH fix round 4). AIDEV-NOTE: the
+  // green verdict this landing consumes was produced over an EARLIER diff;
+  // the journaled reviewDiffHash (the review-time diff hash fetched from
+  // review-context at REVIEW time) is compared against the LIVE diffHash
+  // (the review-context fetched above, NOW). The diff — not the HEAD — is
+  // what the review judged: a fix commit moves the hash and refuses
+  // (re-run the review), while finish's no-fix adoption rewriting the head
+  // commit with an identical merge-base diff stays VALID — exactly the
+  // asymmetry the round-3 HEAD pin got backwards. Mismatch refuses BEFORE
+  // any temp file, finish call, effect declaration, or receipt. The
+  // cannot-verify allow: no pin (a legacy round-3 journal, an unbound run,
+  // a CLI failure at review time, or no journaled verdict) — the pin
+  // cannot be retro-applied, so refusing would hard-break every legacy
+  // landing; the dirty-tree check above still guards the worktree.
   // The RECEIPT-ADOPTION path runs this check too (adoptedAt does NOT skip
   // it): adoption exists to skip re-running the SUITE — a different gate —
-  // and a receipt matching the current HEAD can predate the backend flag
-  // entirely (a herdr-path receipt was recorded with no review-pin check at
-  // all), so skipping here would re-open exactly the stale-verdict hole this
-  // check closes. Feedback re-land is unaffected: fix → re-review (the new
-  // verdict journals the new pin) → flow_land passes.
-  const currentHead = await input.resolveHead()
+  // and a receipt can predate the backend flag entirely, so skipping here
+  // would re-open exactly the stale-verdict hole this check closes.
   if (
-    reviewHeadPin !== null &&
-    reviewHeadPin !== '' &&
-    currentHead !== null &&
-    currentHead !== reviewHeadPin
+    reviewDiffPin !== null &&
+    reviewDiffPin !== '' &&
+    repoContext.diffHash !== reviewDiffPin
   ) {
     return toolResult(
-      `flow_land refused landing ${input.ref}: the review verdict covers a different diff (HEAD moved after review: reviewed ${reviewHeadPin}, current ${currentHead}) — re-run the review`,
+      `flow_land refused landing ${input.ref}: the review verdict covers a different diff (reviewed ${reviewDiffPin.slice(0, 8)}, current ${repoContext.diffHash.slice(0, 8)}) — re-run the review`,
       { ok: false, reason: 'review verdict covers a different diff' },
       { isError: true },
     )
@@ -723,6 +742,25 @@ export async function defaultResolveHead(cwd?: string): Promise<string | null> {
   }
 }
 
+// AIDEV-NOTE: PMR-PEJH fix round 4 — the flow worktree's `git status
+// --porcelain` for the backend delivery's dirty-tree refusal. NULL on any
+// git failure (missing worktree, not a repo, spawn error) = cannot verify =
+// fail OPEN, the same asymmetry as pin creation; the refusal fires ONLY on
+// non-empty output (a verified dirty tree). Injectable so tests never exec
+// real git against the fake binding path.
+export async function defaultWorktreeStatus(
+  cwd: string,
+): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
+      cwd,
+    })
+    return stdout
+  } catch {
+    return null
+  }
+}
+
 // AIDEV-NOTE: PMR-5NZB 3.2 — the structured MainAdvancement refusal types
 // (kind 'stale' = merge-base-behind-tip vs kind 'refuse') lived here until
 // PMR-V31Z deleted them with the merge-main consumer and the
@@ -778,6 +816,11 @@ export interface RegisterLandToolOptions {
   // reader for the review file's journaled-verdict fallback. Absent = the
   // production read against the current run epoch (below).
   gateVerdicts?: (ref: string) => Promise<GateVerdicts | null>
+  // AIDEV-NOTE: PMR-PEJH fix round 4 — injectable dirty-worktree probe for
+  // the backend delivery's uncommitted-changes refusal. Absent = the
+  // production default (defaultWorktreeStatus), which fails open (null =
+  // cannot verify) on any git error.
+  worktreeStatus?: (cwd: string) => Promise<string | null>
 }
 
 export function registerLandTool(
@@ -801,6 +844,9 @@ export function registerLandTool(
     options.gateVerdicts ??
     ((ref: string): Promise<GateVerdicts | null> =>
       readGateVerdicts(getAgentDir(), ref, VERDICT_SINCE_EPOCH_ISO))
+  // AIDEV-NOTE: PMR-PEJH fix round 4 — the dirty-worktree probe for the
+  // backend delivery (production default fails open via null).
+  const worktreeStatus = options.worktreeStatus ?? defaultWorktreeStatus
   let effectiveReceipts = receipts
   if (writer !== undefined) {
     effectiveReceipts = createReceiptJournal(
@@ -988,8 +1034,8 @@ export function registerLandTool(
             effects,
             effectiveReceipts,
             state,
-            resolveHead,
             gateVerdicts,
+            worktreeStatus,
           })
         }
       }
@@ -1024,8 +1070,8 @@ export function registerLandTool(
         effects,
         effectiveReceipts,
         state,
-        resolveHead,
         gateVerdicts,
+        worktreeStatus,
       })
     },
   })
