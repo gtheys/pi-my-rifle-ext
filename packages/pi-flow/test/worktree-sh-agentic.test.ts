@@ -103,6 +103,10 @@ function makeFakeEffects(): EffectJournal & {
 // advancing the workspace HEAD.
 function makePlatformExec(opts?: {
   failFlowBase?: boolean
+  // PMR-PEJH fix round 4 — fail ONLY the flowbasesha key write, simulating
+  // the PARTIAL record (flowbase persisted, sha lost) a crashed first
+  // create leaves behind.
+  failFlowBaseShaOnly?: boolean
   workspaceBranch?: string
   workspaceHead?: string
 }): {
@@ -145,6 +149,12 @@ function makePlatformExec(opts?: {
         gitConfigCalls.push(args.join(' '))
         gitConfigCwds.push(cwd)
         if (opts?.failFlowBase === true) {
+          return { code: 1, stderr: 'config.lock present', stdout: '' }
+        }
+        if (
+          opts?.failFlowBaseShaOnly === true &&
+          (args[1] ?? '').endsWith('.flowbasesha')
+        ) {
           return { code: 1, stderr: 'config.lock present', stdout: '' }
         }
         configStore.set(storeKey, args[2] ?? '')
@@ -460,6 +470,103 @@ test('platform create: repeated start preserves the originally recorded flow bas
   )
   assert.equal(preserved.code, 0)
   assert.equal(preserved.stdout.trim(), WS_HEAD)
+})
+
+// AIDEV-NOTE: PMR-PEJH fix round 4 — the PARTIAL-record recovery. A first
+// create whose flowbasesha write failed (config.lock contention) leaves
+// `flowbase` persisted with the sha lost; the retry used to see
+// existingBase.ok with sha null, skip recording, and bind with only a
+// DISPLAYED head — an unpersisted pin. The platform path now treats a
+// one-key record as incomplete and BACKFILLS (recomputes both values via
+// recordFlowBase) before binding; a backfill failure still refuses with
+// the recovery recipe, so a bind never carries an unpersisted pin
+// silently.
+test('platform create: a partial flow-base record (sha write failed) backfills on the next create', async () => {
+  const execOpts: { failFlowBaseShaOnly?: boolean } = {}
+  const { exec, gitConfigCalls } = makePlatformExec(execOpts)
+  const { runner, calls } = makeRunner(startOutcome())
+  const deps = makePlatformDeps({ runner })
+  const execute = makeWorktreeTool({
+    exec,
+    deps: { ...deps, effects: makeFakeEffects() },
+  })
+  setActiveFlowRef('PMR-FLOWREF')
+
+  // Create 1: flowbase persists, the flowbasesha write fails → refuse with
+  // the recovery recipe, bind NOTHING.
+  execOpts.failFlowBaseShaOnly = true
+  const first = await execute(
+    'call-pp1',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const firstText = first.content[0]?.text ?? ''
+  assert.match(firstText, /Cannot record flow base for sh-agentic\/DP-121/)
+  assert.match(firstText, /recover manually/)
+  assert.equal(
+    getFlowWorktree(),
+    null,
+    'a failed create must not bind the flow worktree',
+  )
+  // Only the flowbase key made it to the store — the PARTIAL record.
+  const flowbaseOnly = await exec(
+    'git',
+    ['config', `branch.${BRANCH}.flowbase`],
+    { cwd: WORKSPACE },
+  )
+  assert.equal(flowbaseOnly.stdout.trim(), 'develop')
+  const shaMissing = await exec(
+    'git',
+    ['config', `branch.${BRANCH}.flowbasesha`],
+    { cwd: WORKSPACE },
+  )
+  assert.notEqual(shaMissing.code, 0)
+
+  // Create 2: the transient failure cleared — the retry must BACKFILL the
+  // missing sha (recomputing both values) and bind with a complete pair.
+  execOpts.failFlowBaseShaOnly = false
+  gitConfigCalls.length = 0
+  const second = await execute(
+    'call-pp2',
+    { action: 'create', jira_id: KEY },
+    new AbortController().signal,
+    undefined,
+    bindCtx,
+  )
+  const secondText = second.content[0]?.text ?? ''
+  assert.match(secondText, /Worktree ready/)
+  assert.equal(calls.length, 2, 'both creates ran sh-agentic start')
+  assert.ok(
+    gitConfigCalls.some(
+      (c) => c === `config branch.${BRANCH}.flowbase develop`,
+    ),
+    `backfill must rewrite the flowbase key, got: ${gitConfigCalls.join(' | ')}`,
+  )
+  assert.ok(
+    gitConfigCalls.some(
+      (c) => c === `config branch.${BRANCH}.flowbasesha ${WS_HEAD}`,
+    ),
+    `backfill must write the missing flowbasesha key, got: ${gitConfigCalls.join(' | ')}`,
+  )
+  // The pair reads back COMPLETE and the result/flow base is honest.
+  const backfilled = await readFlowBase(exec, WORKSPACE)
+  assert.ok(backfilled.ok)
+  if (backfilled.ok) {
+    assert.equal(backfilled.value.branch, 'develop')
+    assert.equal(backfilled.value.sha, WS_HEAD)
+  }
+  assert.ok(
+    secondText.includes(`Flow base: develop @ ${WS_HEAD}`),
+    `result must name the backfilled base, got: ${secondText}`,
+  )
+  assert.deepEqual(getFlowWorktree(), {
+    ref: 'PMR-FLOWREF',
+    path: WORKSPACE,
+    branch: BRANCH,
+    shAgenticRun: RUN_ID,
+  })
 })
 
 test('platform create: start outcome warnings surface in the result text', async () => {

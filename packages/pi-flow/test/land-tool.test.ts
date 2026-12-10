@@ -352,6 +352,11 @@ function landHarness(options?: {
   // reader so the accepted-deviation regression tests control the journaled
   // verdict without a real run journal. Absent = the production reader.
   gateVerdicts?: (ref: string) => Promise<GateVerdicts | null>
+  // AIDEV-NOTE: PMR-PEJH fix round 4 — injectable dirty-worktree probe for
+  // the backend delivery's uncommitted-changes refusal. Absent = the
+  // production default, which fails open (null = cannot verify) on any git
+  // error — like the nonexistent fake binding path below.
+  worktreeStatus?: (cwd: string) => Promise<string | null>
 }): LandHarness {
   let suiteRunCount = 0
   const countingSuite: SuiteRunner =
@@ -379,6 +384,7 @@ function landHarness(options?: {
       effects: options?.effects ?? memEffects(),
       shAgentic: options?.shAgentic,
       gateVerdicts: options?.gateVerdicts,
+      worktreeStatus: options?.worktreeStatus,
     },
   )
   if (!execute) throw new Error('flow_land tool not registered')
@@ -1177,25 +1183,29 @@ test('backend on: green artifact + ACCEPTED journaled deviation exports zero fin
 // above; the journal read is now shared by both paths.)
 
 // ---------------------------------------------------------------------------
-// PMR-PEJH fix round 3 — blocker 1: the review verdict's diff pin. The
-// journaled review-verdict carries the HEAD sha the reviewer pinned; landing
-// compares it against the flow worktree's CURRENT HEAD. Mismatch refuses
-// before any platform effect; no pin (legacy journal) allows.
+// PMR-PEJH fix round 4 — the review verdict's pin becomes the review-time
+// DIFF hash. The journaled review-verdict carries the platform diffHash the
+// reviewer fetched from review-context at REVIEW time; landing compares it
+// against the LIVE diffHash (fetched fresh from review-context NOW).
+// Mismatch refuses before any platform effect; no pin (a legacy round-3
+// journal, or no verdict at all) allows — pin creation fails open, mismatch
+// fails closed. A round-3-era verdict carrying only reviewHeadSha is
+// pinless for the gate (the HEAD identity no longer refuses anything).
 // ---------------------------------------------------------------------------
 
-test('backend on: review pin matches current HEAD → lands (round 3 blocker 1)', async () => {
+test('backend on: review diff pin matches the live diffHash → lands (round 4)', async () => {
   const cli = fakeShAgenticCli()
   const harness = landHarness({
     shAgentic: backendOn(cli),
     gateVerdicts: async () => ({
       reviewBlockers: 0,
       deviation: null,
-      reviewHeadSha: 'aaa111',
+      reviewDiffHash: BACKEND_DIFF,
     }),
   })
   await withFakeAven(async () => {
     await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
-      const result = await harness.execute('r3b1a', { ref: 'PMR-ABC1' })
+      const result = await harness.execute('r4a', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, undefined)
       assert.equal(cli.finishCalls.length, 1)
       assert.deepEqual(cli.reviewFiles[0], {
@@ -1205,10 +1215,11 @@ test('backend on: review pin matches current HEAD → lands (round 3 blocker 1)'
   })
 })
 
-test('backend on: HEAD moved after review → refuses before any finish argv (round 3 blocker 1)', async () => {
+test('backend on: diff moved after review → refuses before any finish argv (round 4)', async () => {
   const cli = fakeShAgenticCli()
   const effects = memEffects()
   const receipts = memReceipts()
+  const stalePin = 'sha256:older999'
   const harness = landHarness({
     shAgentic: backendOn(cli),
     effects,
@@ -1216,16 +1227,16 @@ test('backend on: HEAD moved after review → refuses before any finish argv (ro
     gateVerdicts: async () => ({
       reviewBlockers: 0,
       deviation: null,
-      reviewHeadSha: 'bbb222',
+      reviewDiffHash: stalePin,
     }),
   })
   await withFakeAven(async () => {
     await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
-      const result = await harness.execute('r3b1b', { ref: 'PMR-ABC1' })
+      const result = await harness.execute('r4b', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, true)
       assert.match(
         result.content[0].text,
-        /review verdict covers a different diff \(HEAD moved after review: reviewed bbb222, current aaa111\) — re-run the review/,
+        /review verdict covers a different diff \(reviewed sha256:o, current sha256:d\) — re-run the review/,
       )
       assert.deepEqual(
         cli.calls.map((argv) => argv[0]),
@@ -1240,7 +1251,26 @@ test('backend on: HEAD moved after review → refuses before any finish argv (ro
   })
 })
 
-test('backend on: LEGACY journal without a pin → lands on the cannot-verify allow (round 3 blocker 1)', async () => {
+test('backend on: round-3-era verdict with ONLY a headSha pin → pinless for the diff gate, lands (round 4 legacy carve-out)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewHeadSha: 'bbb222',
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r4c', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, undefined)
+      assert.equal(cli.finishCalls.length, 1)
+    })
+  })
+})
+
+test('backend on: LEGACY journal without any pin → lands on the cannot-verify allow (round 4)', async () => {
   const cli = fakeShAgenticCli()
   const harness = landHarness({
     shAgentic: backendOn(cli),
@@ -1248,7 +1278,7 @@ test('backend on: LEGACY journal without a pin → lands on the cannot-verify al
   })
   await withFakeAven(async () => {
     await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
-      const result = await harness.execute('r3b1c', { ref: 'PMR-ABC1' })
+      const result = await harness.execute('r4d', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, undefined)
       assert.equal(cli.finishCalls.length, 1)
       assert.deepEqual(cli.reviewFiles[0], {
@@ -1258,27 +1288,63 @@ test('backend on: LEGACY journal without a pin → lands on the cannot-verify al
   })
 })
 
-test('backend on: unresolvable current HEAD → lands on the cannot-verify allow (round 3 blocker 1)', async () => {
+test('backend on: dirty worktree → refuses BEFORE the review-context fetch, regardless of pin state (round 4)', async () => {
   const cli = fakeShAgenticCli()
+  const effects = memEffects()
+  const receipts = memReceipts()
   const harness = landHarness({
     shAgentic: backendOn(cli),
-    resolveHead: async () => null,
+    effects,
+    receipts,
+    worktreeStatus: async () => ' M src/edited.ts\n?? untracked.txt\n',
     gateVerdicts: async () => ({
       reviewBlockers: 0,
       deviation: null,
-      reviewHeadSha: 'bbb222',
+      reviewDiffHash: BACKEND_DIFF,
     }),
   })
   await withFakeAven(async () => {
     await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
-      const result = await harness.execute('r3b1d', { ref: 'PMR-ABC1' })
+      const result = await harness.execute('r4e', { ref: 'PMR-ABC1' })
+      assert.equal(result.isError, true)
+      assert.match(
+        result.content[0].text,
+        /the flow worktree has uncommitted changes — commit them and re-run the review; the platform hashes uncommitted changes too/,
+      )
+      assert.deepEqual(
+        cli.calls,
+        [],
+        'the refusal precedes even the review-context fetch',
+      )
+      assert.equal(cli.finishCalls.length, 0, 'NO finish call')
+      assert.equal(effects.declared.length, 0, 'no effects declared')
+      assert.equal(receipts.entries.length, 0, 'no receipt recorded')
+      assert.equal(harness.suiteRuns(), 1, 'gate order unchanged: suite first')
+    })
+  })
+})
+
+test('backend on: status probe fails → cannot verify, lands (dirty check fails open, round 4)', async () => {
+  const cli = fakeShAgenticCli()
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    worktreeStatus: async () => null,
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewDiffHash: BACKEND_DIFF,
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const result = await harness.execute('r4f', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, undefined)
       assert.equal(cli.finishCalls.length, 1)
     })
   })
 })
 
-test('backend on: ADOPTION with a stale pin refuses too — adoption skips the suite, not the review-freshness gate (round 3 blocker 1 decision)', async () => {
+test('backend on: ADOPTION with a stale diff pin refuses too — adoption skips the suite, not the review-freshness gate (round 4 decision, carried over from round 3)', async () => {
   const cli = fakeShAgenticCli()
   const receipts = memReceipts()
   receipts.entries.push({
@@ -1293,21 +1359,24 @@ test('backend on: ADOPTION with a stale pin refuses too — adoption skips the s
     gateVerdicts: async () => ({
       reviewBlockers: 0,
       deviation: null,
-      reviewHeadSha: 'bbb222',
+      reviewDiffHash: 'sha256:older999',
     }),
   })
   await withFakeAven(async () => {
     await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
-      const result = await harness.execute('r3b1e', { ref: 'PMR-ABC1' })
+      const result = await harness.execute('r4g', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, true)
-      assert.match(result.content[0].text, /HEAD moved after review/)
+      assert.match(
+        result.content[0].text,
+        /review verdict covers a different diff/,
+      )
       assert.equal(cli.finishCalls.length, 0)
       assert.equal(harness.suiteRuns(), 0, 'adoption still skips the suite')
     })
   })
 })
 
-test('backend on: ADOPTION with a matching pin lands without re-running the suite (round 3 blocker 1)', async () => {
+test('backend on: ADOPTION with a matching diff pin lands without re-running the suite (round 4)', async () => {
   const cli = fakeShAgenticCli()
   const receipts = memReceipts()
   receipts.entries.push({
@@ -1322,16 +1391,146 @@ test('backend on: ADOPTION with a matching pin lands without re-running the suit
     gateVerdicts: async () => ({
       reviewBlockers: 0,
       deviation: null,
-      reviewHeadSha: 'aaa111',
+      reviewDiffHash: BACKEND_DIFF,
     }),
   })
   await withFakeAven(async () => {
     await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
-      const result = await harness.execute('r3b1f', { ref: 'PMR-ABC1' })
+      const result = await harness.execute('r4h', { ref: 'PMR-ABC1' })
       assert.equal(result.isError, undefined)
       assert.equal(harness.suiteRuns(), 0, 'adoption skips the suite')
       assert.equal(cli.finishCalls.length, 1)
       assert.match(result.content[0].text, /adopted the stored receipt/)
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// PMR-PEJH fix round 4 — LIFECYCLE regressions (the reviewer's explicit ask):
+// the diff pin must stay correct across the feedback loop's three shapes.
+// ---------------------------------------------------------------------------
+
+test('lifecycle: initial land → feedback FIX commit → re-review re-pins the new diff → second land PASSES', async () => {
+  const cli = fakeShAgenticCli()
+  let currentHead = 'aaa111'
+  let currentVerdicts: GateVerdicts = {
+    reviewBlockers: 0,
+    deviation: null,
+    reviewDiffHash: BACKEND_DIFF,
+  }
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    resolveHead: async () => currentHead,
+    gateVerdicts: async () => currentVerdicts,
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      // Land 1: the initial green review over diff A.
+      const first = await harness.execute('lc1a', { ref: 'PMR-ABC1' })
+      assert.equal(first.isError, undefined)
+      assert.equal(cli.finishCalls.length, 1)
+
+      // Feedback fixes code: HEAD advances past the reviewed range.
+      currentHead = 'fix2222'
+      // The re-review journals a NEW verdict over the NEW diff (the platform
+      // diffHash moves with the fix).
+      const FIXED_DIFF = 'sha256:fixedddd'
+      currentVerdicts = {
+        reviewBlockers: 0,
+        deviation: null,
+        reviewDiffHash: FIXED_DIFF,
+      }
+      cli.reviewContextBody = {
+        repositories: {
+          [BACKEND_REPO]: {
+            diffHash: FIXED_DIFF,
+            workspace: '/tmp/fake-platform-ws',
+            base: 'main',
+          },
+        },
+      }
+
+      // Land 2: passes on the re-reviewed pin.
+      const second = await harness.execute('lc1b', { ref: 'PMR-ABC1' })
+      assert.equal(second.isError, undefined)
+      assert.equal(cli.finishCalls.length, 2)
+      assert.deepEqual(cli.reviewFiles[1], {
+        [BACKEND_REPO]: { diff: FIXED_DIFF, findings: [] },
+      })
+    })
+  })
+})
+
+test('lifecycle: initial land → feedback NO-FIX re-land with a REWRITTEN head commit → second land PASSES on the unchanged diff pin', async () => {
+  // The DIFF identity is the whole point: finish's adoption rewrites the
+  // head commit (trailer refresh) while the merge-base diff stays identical.
+  // A HEAD pin would refuse this legitimate re-land; the diff pin allows it.
+  const cli = fakeShAgenticCli()
+  let head = 'aaa111'
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    resolveHead: async () => head,
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewDiffHash: BACKEND_DIFF,
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const first = await harness.execute('lc2a', { ref: 'PMR-ABC1' })
+      assert.equal(first.isError, undefined)
+      assert.equal(cli.finishCalls.length, 1)
+
+      // The re-land's finish adoption rewrites the head commit; the
+      // merge-base diff (and its platform hash) is UNCHANGED.
+      head = 'rewritten999'
+      const second = await harness.execute('lc2b', { ref: 'PMR-ABC1' })
+      assert.equal(
+        second.isError,
+        undefined,
+        `no-fix re-land must pass on the unchanged diff pin, got: ${second.content[0]?.text ?? ''}`,
+      )
+      assert.equal(cli.finishCalls.length, 2)
+    })
+  })
+})
+
+test('lifecycle: initial land → uncommitted edit with NO head change → land REFUSES on the dirty-worktree check', async () => {
+  const cli = fakeShAgenticCli()
+  let dirty = false
+  const harness = landHarness({
+    shAgentic: backendOn(cli),
+    resolveHead: async () => 'aaa111',
+    worktreeStatus: async () => {
+      if (dirty) {
+        return ' M src/late-edit.ts\n'
+      }
+      return ''
+    },
+    gateVerdicts: async () => ({
+      reviewBlockers: 0,
+      deviation: null,
+      reviewDiffHash: BACKEND_DIFF,
+    }),
+  })
+  await withFakeAven(async () => {
+    await withBackendBinding({ runId: BACKEND_RUN_ID }, async () => {
+      const first = await harness.execute('lc3a', { ref: 'PMR-ABC1' })
+      assert.equal(first.isError, undefined)
+      assert.equal(cli.finishCalls.length, 1)
+
+      // An uncommitted edit after the landing: HEAD does not move (so the
+      // stored receipt still adopts), but the platform hashes the worktree
+      // — the dirty refusal must fire even on the adoption path.
+      dirty = true
+      const second = await harness.execute('lc3b', { ref: 'PMR-ABC1' })
+      assert.equal(second.isError, true)
+      assert.match(
+        second.content[0].text,
+        /the flow worktree has uncommitted changes/,
+      )
+      assert.equal(cli.finishCalls.length, 1, 'no second finish')
     })
   })
 })

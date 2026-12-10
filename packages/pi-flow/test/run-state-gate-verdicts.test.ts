@@ -261,3 +261,74 @@ test('fold: a LEGACY verdict without a headSha yields NO reviewHeadSha key (cann
   assert.deepEqual(got, { reviewBlockers: 0, deviation: null })
   assert.equal('reviewHeadSha' in got, false)
 })
+
+// --- PMR-PEJH fix round 4: the review pin becomes the review-time DIFF hash ---
+
+test('fold: the review verdict lifts its reviewDiffHash pin', () => {
+  const HASH = 'sha256:deadbeef1234'
+  const got = verdicts([
+    runStart('2026-12-05T09:00:00.000Z'),
+    {
+      kind: 'review-verdict',
+      at: SINCE,
+      ref: REF,
+      blockersCount: 0,
+      reviewDiffHash: HASH,
+    },
+    deviationVerdict(SINCE, 0),
+  ])
+  assert.equal(got.reviewDiffHash, HASH)
+})
+
+test('fold: a verdict without a diff hash yields NO reviewDiffHash key (pinless allow)', () => {
+  const got = verdicts([
+    runStart('2026-12-05T09:00:00.000Z'),
+    reviewVerdict(SINCE, 0),
+  ])
+  assert.deepEqual(got, { reviewBlockers: 0, deviation: null })
+  assert.equal('reviewDiffHash' in got, false)
+})
+
+test('fold: headSha and reviewDiffHash lift together (round-3 verdicts stay readable)', () => {
+  const HEAD = 'a'.repeat(40)
+  const HASH = 'sha256:deadbeef1234'
+  const got = verdicts([
+    runStart('2026-12-05T09:00:00.000Z'),
+    {
+      kind: 'review-verdict',
+      at: SINCE,
+      ref: REF,
+      blockersCount: 0,
+      headSha: HEAD,
+      reviewDiffHash: HASH,
+    },
+    deviationVerdict(SINCE, 0),
+  ])
+  assert.equal(got.reviewHeadSha, HEAD)
+  assert.equal(got.reviewDiffHash, HASH)
+})
+
+test('fold: the LATEST verdict wins the diff pin too (a re-review re-pins)', () => {
+  const OLD = 'sha256:oldoldold'
+  const NEW = 'sha256:newnewnew'
+  const got = verdicts([
+    runStart('2026-12-05T09:00:00.000Z'),
+    {
+      kind: 'review-verdict',
+      at: '2026-12-05T09:30:00.000Z',
+      ref: REF,
+      blockersCount: 2,
+      reviewDiffHash: OLD,
+    },
+    {
+      kind: 'review-verdict',
+      at: SINCE,
+      ref: REF,
+      blockersCount: 0,
+      reviewDiffHash: NEW,
+    },
+    deviationVerdict(SINCE, 0),
+  ])
+  assert.equal(got.reviewBlockers, 0)
+  assert.equal(got.reviewDiffHash, NEW)
+})

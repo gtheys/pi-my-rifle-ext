@@ -568,16 +568,25 @@ async function createFlowPlatform(
   // for the same KEY the workspace HEAD is the latest FEATURE commit, not
   // the creation base. Recording it as flowbasesha would collapse the
   // review/deviation range to HEAD..HEAD and the next validate refuses with
-  // an empty-range error. So an EXISTING recorded base always wins; a fresh
+  // an empty-range error. So an EXISTING COMPLETE base always wins; a fresh
   // base is recorded only when none exists (first create for the branch).
+  // AIDEV-NOTE: PMR-PEJH fix round 4 — a PARTIAL record (flowbase present,
+  // flowbasesha missing — a first create crashed between the two config
+  // writes) is treated as INCOMPLETE: the retry backfills via recordFlowBase
+  // (recomputing both values from the live workspace HEAD — safe here
+  // because the first create refused BEFORE binding, so no feature commits
+  // can exist unless the human already recovered manually) instead of
+  // silently binding with only a DISPLAYED head. A failed backfill refuses
+  // with the recovery recipe; a bind never carries an unpersisted pin.
+  // Platform-workspace branches are PMR-PEJH creations, so a sha-less
+  // record here is always this crash shape, never a pre-flowbasesha legacy
+  // worktree. The herdr path's record-or-keep semantics are unchanged.
   const existingBase = await readFlowBase(execFn, workspace)
   let flowBaseBranch = targetBranch
   let flowBaseSha = workspaceHeadSha
-  if (existingBase.ok) {
+  if (existingBase.ok && existingBase.value.sha !== null) {
     flowBaseBranch = existingBase.value.branch
-    if (existingBase.value.sha !== null) {
-      flowBaseSha = existingBase.value.sha
-    }
+    flowBaseSha = existingBase.value.sha
   } else {
     const recorded = await recordFlowBase(
       execFn,
