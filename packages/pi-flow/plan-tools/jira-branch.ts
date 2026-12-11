@@ -1,6 +1,6 @@
 /**
  * Shared Jira branch derivation/creation logic.
- * Ports scripts/jira-branch.sh (acli + slugify + git-town) to TS so both
+ * Ports scripts/jira-branch.sh (twg + slugify + git-town) to TS so both
  * create-plan/implement-plan and debug skills share one implementation
  * instead of a duplicated bash script.
  */
@@ -46,11 +46,11 @@ export interface DeriveBranchResult {
 }
 
 /**
- * Fetch the issue from Jira via acli and derive the branch name.
+ * Fetch the issue from Jira via twg and derive the branch name.
  *
- * AIDEV-NOTE: PMR-9DZ0 — the acli fetch/validation/parse moved to the shared
+ * AIDEV-NOTE: PMR-9DZ0 — the twg fetch/validation/parse moved to the shared
  * helper (plan-tools/jira-issue.ts); its thrown messages are unchanged, so
- * this stays fail-closed: an invalid key, a failing acli, or a summary-less
+ * this stays fail-closed: an invalid key, a failing twg, or a summary-less
  * ticket aborts branch derivation before any git ref is built.
  */
 export async function deriveBranchName(

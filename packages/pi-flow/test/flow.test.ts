@@ -2030,14 +2030,16 @@ test('flow handler: work-mode done re-entry verifies the journaled gh-pr-create 
     if (command === 'git' && argv === 'rev-parse --show-toplevel') {
       return { code: 0, stdout: `${ws}\n`, stderr: '' }
     }
-    if (command === 'acli') {
+    if (command === 'twg') {
       return {
         code: 0,
         stdout: JSON.stringify({
-          fields: {
-            summary: 'work done re-entry',
-            issuetype: { name: 'Story' },
-          },
+          data: [
+            {
+              summary: 'work done re-entry',
+              issuetype: { name: 'Story' },
+            },
+          ],
         }),
         stderr: '',
       }
@@ -2106,14 +2108,16 @@ test('flow handler: work-mode done re-entry with the journaled effect keeps the 
     if (command === 'git' && argv === 'rev-parse --show-toplevel') {
       return { code: 0, stdout: `${ws}\n`, stderr: '' }
     }
-    if (command === 'acli') {
+    if (command === 'twg') {
       return {
         code: 0,
         stdout: JSON.stringify({
-          fields: {
-            summary: 'work done re-entry ok',
-            issuetype: { name: 'Story' },
-          },
+          data: [
+            {
+              summary: 'work done re-entry ok',
+              issuetype: { name: 'Story' },
+            },
+          ],
         }),
         stderr: '',
       }
@@ -2504,16 +2508,16 @@ test('flow handler: owner-session carries the session_start main session file (P
   })
 })
 
-// AIDEV-NOTE: PMR-RMWX — work-mode run-start must NOT inherit the acli title
-// lookup latency. resolveRunTitle shells out to acli with a 15 s timeout
+// AIDEV-NOTE: PMR-RMWX — work-mode run-start must NOT inherit the twg title
+// lookup latency. resolveRunTitle shells out to twg with a 15 s timeout
 // (plan-tools/jira-issue.ts), so stamping run-start `at` AFTER that await
 // shifted pi_flow_run_start_seconds (the "Started" column on piflow-runs) by
 // the lookup time whenever Jira was slow or unreachable. The pin drives the
 // REAL /flow handler in work mode (personal mode reads the title off the aven
 // snapshot and never shells out, so it cannot show the shift) with a pi.exec
-// that answers the acli call only after a delay, and asserts the journaled
+// that answers the twg call only after a delay, and asserts the journaled
 // run-start.at predates the call.
-test('flow handler: work-mode run-start timestamp predates the acli title lookup (PMR-RMWX)', async () => {
+test('flow handler: work-mode run-start timestamp predates the twg title lookup (PMR-RMWX)', async () => {
   const ref = 'PMR-TITLELAT'
   const ws = mkdtempSync(path.join(os.tmpdir(), 'pi-flow-handler-work-'))
   mkdirSync(path.join(ws, '.pi', 'pi-flow'), { recursive: true })
@@ -2541,7 +2545,7 @@ test('flow handler: work-mode run-start timestamp predates the acli title lookup
     if (command === 'git' && argv === 'rev-parse --show-toplevel') {
       return { code: 0, stdout: `${ws}\n`, stderr: '' }
     }
-    if (command === 'acli') {
+    if (command === 'twg') {
       if (lookup.calls === 0) {
         lookup.enteredAt = Date.now()
       }
@@ -2553,10 +2557,12 @@ test('flow handler: work-mode run-start timestamp predates the acli title lookup
       return {
         code: 0,
         stdout: JSON.stringify({
-          fields: {
-            summary: 'Title latency pin',
-            issuetype: { name: 'Story' },
-          },
+          data: [
+            {
+              summary: 'Title latency pin',
+              issuetype: { name: 'Story' },
+            },
+          ],
         }),
         stderr: '',
       }
@@ -2596,7 +2602,7 @@ test('flow handler: work-mode run-start timestamp predates the acli title lookup
       )
       assert.ok(
         stampedAt <= lookup.enteredAt,
-        `run-start.at must predate the acli call entirely (enteredAt=${lookup.enteredAt}, at=${String(runStart.at)})`,
+        `run-start.at must predate the twg call entirely (enteredAt=${lookup.enteredAt}, at=${String(runStart.at)})`,
       )
     })
   } finally {

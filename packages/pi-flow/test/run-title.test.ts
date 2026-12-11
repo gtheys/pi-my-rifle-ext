@@ -5,7 +5,7 @@ import { resolveRunTitle, sanitizeTitle, TITLE_MAX } from '../run-title.ts'
 
 // AIDEV-NOTE: PMR-9DZ0 — run-title resolver tests. Two public seams: the pure
 // sanitizer and the pi-bound resolver. The ONLY boundary faked for the
-// resolver is pi.exec (the acli call inside fetchJiraIssue) — same fakePi
+// resolver is pi.exec (the twg call inside fetchJiraIssue) — same fakePi
 // shape as test/jira-issue.test.ts. resolveRunTitle must never throw.
 
 // --- sanitizeTitle ----------------------------------------------------------
@@ -75,8 +75,17 @@ function fakePi(result: FakeExecResult): {
   return { pi, calls }
 }
 
-function acliJson(input: unknown): FakeExecResult {
+// AIDEV-NOTE: twg 1.5.0 payload shape — `jira workitem get <KEY> -o json`
+// wraps the issue in `{ data: [ <issue> ] }` (verified live).
+function twgJson(input: unknown): FakeExecResult {
   return { stdout: JSON.stringify(input), stderr: '', code: 0 }
+}
+
+function twgIssue(input: {
+  summary?: string
+  issuetype?: { name?: string }
+}): FakeExecResult {
+  return twgJson({ data: [input] })
 }
 
 test('resolveRunTitle: personal mode returns the aven snapshot title, no lookup', async () => {
@@ -115,9 +124,7 @@ test('resolveRunTitle: personal mode with a blank avenTitle is silent', async ()
 })
 
 test('resolveRunTitle: personal mode still ignores a present jiraKey', async () => {
-  const { pi, calls } = fakePi(
-    acliJson({ fields: { summary: 'Should not be fetched' } }),
-  )
+  const { pi, calls } = fakePi(twgIssue({ summary: 'Should not be fetched' }))
   const result = await resolveRunTitle(pi, {
     mode: 'personal',
     avenTitle: 'Aven title',
@@ -129,8 +136,9 @@ test('resolveRunTitle: personal mode still ignores a present jiraKey', async () 
 
 test('resolveRunTitle: work mode fetches and sanitizes the Jira summary', async () => {
   const { pi, calls } = fakePi(
-    acliJson({
-      fields: { summary: 'Add  save\nbutton 🚀', issuetype: { name: 'Story' } },
+    twgIssue({
+      summary: 'Add  save\nbutton 🚀',
+      issuetype: { name: 'Story' },
     }),
   )
   const result = await resolveRunTitle(pi, {
@@ -140,20 +148,23 @@ test('resolveRunTitle: work mode fetches and sanitizes the Jira summary', async 
   assert.deepEqual(result, { title: 'Add save button 🚀', warning: null })
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0], [
-    'acli',
+    'twg',
     'jira',
     'workitem',
-    'view',
+    'get',
     'DP-257',
-    '--json',
-    '--fields',
-    'summary,issuetype',
+    '-o',
+    'json',
+    '--output-summary',
+    'none',
+    '--mode',
+    'agent',
   ])
 })
 
 test('resolveRunTitle: work mode with a null jiraKey is silent, no exec', async () => {
   const { pi, calls } = fakePi(
-    acliJson({ fields: { summary: 'Unused', issuetype: { name: 'Story' } } }),
+    twgIssue({ summary: 'Unused', issuetype: { name: 'Story' } }),
   )
   const result = await resolveRunTitle(pi, { mode: 'work', jiraKey: null })
   assert.equal(result.title, undefined)
@@ -161,13 +172,13 @@ test('resolveRunTitle: work mode with a null jiraKey is silent, no exec', async 
   assert.deepEqual(calls, [])
 })
 
-test('resolveRunTitle: work mode acli failure warns and never throws', async () => {
+test('resolveRunTitle: work mode twg failure warns and never throws', async () => {
   const { pi } = fakePi({ stdout: '', stderr: 'boom', code: 1 })
   const result = await resolveRunTitle(pi, { mode: 'work', jiraKey: 'DP-257' })
   assert.equal(result.title, undefined)
   assert.equal(
     result.warning,
-    "title lookup failed for DP-257 — continuing without a title (acli failed to fetch 'DP-257': boom)",
+    "title lookup failed for DP-257 — continuing without a title (twg failed to fetch 'DP-257': boom)",
   )
 })
 
@@ -183,7 +194,7 @@ test('resolveRunTitle: work mode invalid key failure warns, never throws', async
 })
 
 test('resolveRunTitle: work mode missing summary warns, never throws', async () => {
-  const { pi } = fakePi(acliJson({ fields: { issuetype: { name: 'Bug' } } }))
+  const { pi } = fakePi(twgIssue({ issuetype: { name: 'Bug' } }))
   const result = await resolveRunTitle(pi, { mode: 'work', jiraKey: 'DP-257' })
   assert.equal(result.title, undefined)
   assert.ok(result.warning !== null)

@@ -637,7 +637,7 @@ export async function checkLockVerify(env: DoctorEnv): Promise<CheckResult[]> {
 // absent as a standalone binary, so a missing entry must never fail the
 // doctor. Presence = existsSync + accessSync X_OK in a single pathDir,
 // mirroring how a shell resolves PATH lookups (first hit wins).
-const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'acli', 'tuicr', 'sem']
+const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'twg', 'tuicr', 'sem']
 
 // AIDEV-NOTE: PMR-7X8M — the first-hit PATH walk with shell semantics:
 // returns the first dir whose <binary> exists AND passes the X_OK probe,

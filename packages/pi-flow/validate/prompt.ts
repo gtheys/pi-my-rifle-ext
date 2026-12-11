@@ -2,7 +2,7 @@
 // sendUserMessage (same pattern as implement/prompt.ts). Runs the gate steps
 // in validate/gate.ts order via bash, bounded minikube poll, deploy via the
 // user's devctl skill BY NAME, manual-test results collected via
-// ask_user_question, evidence comment posted via acli. Validation passes ONLY
+// ask_user_question, evidence comment posted via twg. Validation passes ONLY
 // after the Jira comment lands. Personal mode (PMR-8449): the human runs the
 // test themselves — the agent locates the artifacts, composes instructions via
 // validate/personal.ts, asks pass/fail via ask_user_question, then records and
@@ -315,7 +315,7 @@ ${buildDeltaReviewStep(ref)}
 // PMR-V31Z 1.2: the flow_phase_complete(validate) call alone) — the prose
 // below restates that ordering explicitly. Spec-source resolution is
 // deviationGate-keyed (PMR-E3HC 3.2 — the SpecPath data row, not the mode):
-//   - 'jira-spec': spec file via resolve_spec_path + Jira text via acli
+//   - 'jira-spec': spec file via resolve_spec_path + Jira text via twg
 //   - 'feature-plan' planned: plan.md read from plan-path metadata (aven
 //     show --full heredoc parsing per spec-review/aven-spec.ts — NEVER
 //     `aven show --json`, metadata is omitted on aven 0.1.39)
@@ -370,7 +370,8 @@ export function buildDeviationGateSection(
   if (gate === 'jira-spec') {
     specSource = `Resolve the spec file path via the resolve_spec_path tool
    (repo from the git remote, slug from the Jira summary) and read that spec
-   file. Also fetch the Jira ticket text via acli.`
+   file. Also fetch the Jira ticket text via twg:
+   \`twg jira workitem get ${ref} -o json --output-summary none --mode agent\`.`
   } else if (oneshot) {
     specSource = `This is a personal-mode oneshot with no plan: the spec is the
    ticket description itself, read from \`aven show ${ref} --full\`.`
@@ -534,9 +535,10 @@ function buildEvidenceCommentStep(
   evidenceComment: boolean,
 ): string {
   if (evidenceComment) {
-    return `6. Jira evidence comment: via acli, post a comment on ${ref} describing
+    return `6. Jira evidence comment: via twg, post a comment on ${ref} describing
    HOW the change was validated — what was deployed, which tests ran, and the
-   evidence from steps 1-5.
+   evidence from steps 1-5. Literal command:
+   \`twg jira workitem comment create --issue-id ${ref} --body-file <file> --body-format markdown\`.
    Advisory: report gate evidence via the flow_submit tool after the gate
    steps complete — free-form step label (e.g. step="gate-evidence"),
    output.phase="validate", and validate-legal facts only: prUrl/prNumber/
@@ -545,7 +547,7 @@ function buildEvidenceCommentStep(
    phase-completion label.`
   }
   return `Personal-mode validation: there is no cluster — the human is the test
-environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
+environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no twg).
 Advisory: report gate evidence via the flow_submit tool after the gate
 steps complete — free-form step label (e.g. step="gate-evidence"),
 output.phase="validate", and validate-legal facts only: prUrl/prNumber/
@@ -652,7 +654,7 @@ function yoloPersonalValidatePrompt(
   return `Validate phase (PIV flow). Mode: personal. Ref: ${ref}. YOLO run: gates are skipped — act autonomously, no human confirmation steps.
 Personal-mode validation (yolo variant): there is no cluster — you run the
 tests yourself. Do NOT run the work-mode gate (no cluster tools, no devctl,
-no acli). There is NO human code-review gate in a yolo run.
+no twg). There is NO human code-review gate in a yolo run.
 
 1. Locate the ticket's plan/research artifacts for ${ref}: run
    \`aven show ${ref} --full\` and look for a \`metadata ... key=research-path\`
@@ -812,7 +814,7 @@ export function buildValidatePrompt(input: ValidatePromptInput): string {
     }
     return `${header}
 Personal-mode validation: there is no cluster — the human is the test
-environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
+environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no twg).
 
 1. Locate the ticket's plan/research artifacts for ${input.ref}: run
    \`aven show ${input.ref} --full\` and look for a \`metadata ... key=research-path\`

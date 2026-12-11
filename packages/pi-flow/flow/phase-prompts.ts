@@ -41,7 +41,7 @@ export interface BrainstormOverride {
    *  (brainstorm/refs.ts classifyBrainstormTarget): 'force' = known Jira ID
    *  (/flow jira kind or ID= prefix), 'explicit' = bare /brainstorm topic
    *  (ticket path only when jira-shaped AND work mode). Undefined = default
-   *  ref-as-topic; never the ticket path (an aven ref must not hit acli). */
+   *  ref-as-topic; never the ticket path (an aven ref must not hit twg). */
   refHint?: 'force' | 'explicit'
 }
 
@@ -103,7 +103,7 @@ export interface PhasePromptInput {
   /** /brainstorm override: explicit kind + topic/symptom (flow defaults to feature+ref). */
   brainstorm?: BrainstormOverride
   /** Aven ticket lookup for ticket brainstorming (jira-ref epic, then jira-key
-   *  synced ticket). Null = neither exists — the prompt falls back to acli. */
+   *  synced ticket). Null = neither exists — the prompt falls back to twg. */
   findTicketRef?: (jiraId: string) => Promise<{
     kind: 'epic' | 'synced'
     ref: string

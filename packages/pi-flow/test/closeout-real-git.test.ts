@@ -292,7 +292,7 @@ function makeHarness(labels: string[]): Harness {
 // /flow handler capture — the minimal fake-ExtensionAPI harness from
 // test/flow.test.ts, with the git probe legs routed to REAL sandbox git
 // (only merge-base / rev-parse --abbrev-ref run for real; everything else
-// the handler touches — acli, rev-parse --show-toplevel for resolveMode —
+// the handler touches — twg, rev-parse --show-toplevel for resolveMode —
 // gets benign defaults, exactly the makeCleanupExec routing shape).
 // ---------------------------------------------------------------------------
 

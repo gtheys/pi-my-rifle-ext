@@ -8,10 +8,10 @@ import {
 const HEADING = 'Deviation gate'
 
 describe('buildDeviationGateSection: spec-source variants', () => {
-  it('work mode: resolves spec file via resolve_spec_path + acli Jira text', () => {
+  it('work mode: resolves spec file via resolve_spec_path + twg Jira text', () => {
     const section = buildDeviationGateSection('work', 'DP-123', false)
     assert.match(section, /resolve_spec_path/)
-    assert.match(section, /acli/)
+    assert.match(section, /twg/)
     assert.match(section, /DP-123/)
   })
 

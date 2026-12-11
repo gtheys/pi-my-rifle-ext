@@ -40,29 +40,39 @@ function fakePi(result: FakeExecResult): {
   return { pi, calls }
 }
 
-function acliJson(input: unknown): FakeExecResult {
+function twgJson(input: unknown): FakeExecResult {
   return { stdout: JSON.stringify(input), stderr: '', code: 0 }
+}
+
+// AIDEV-NOTE: twg 1.5.0 payload shape — `jira workitem get <KEY> -o json`
+// returns `{ data: [ <issue> ] }`; summary/issuetype sit on data[0].
+function twgIssue(input: {
+  summary?: string
+  issuetype?: { name?: string }
+}): FakeExecResult {
+  return twgJson({ data: [input] })
 }
 
 test('fetchJiraIssue: returns summary and issuetype name', async () => {
   const { pi, calls } = fakePi(
-    acliJson({
-      fields: { summary: 'Add save button', issuetype: { name: 'Story' } },
-    }),
+    twgIssue({ summary: 'Add save button', issuetype: { name: 'Story' } }),
   )
   const issue = await fetchJiraIssue(pi, 'DP-257')
   assert.deepEqual(issue, { summary: 'Add save button', issueType: 'Story' })
   assert.deepEqual(calls, [
     {
-      command: 'acli',
+      command: 'twg',
       args: [
         'jira',
         'workitem',
-        'view',
+        'get',
         'DP-257',
-        '--json',
-        '--fields',
-        'summary,issuetype',
+        '-o',
+        'json',
+        '--output-summary',
+        'none',
+        '--mode',
+        'agent',
       ],
       options: { timeout: 15000 },
     },
@@ -70,14 +80,14 @@ test('fetchJiraIssue: returns summary and issuetype name', async () => {
 })
 
 test('fetchJiraIssue: missing issuetype name yields an empty issueType', async () => {
-  const { pi } = fakePi(acliJson({ fields: { summary: 'Only a summary' } }))
+  const { pi } = fakePi(twgIssue({ summary: 'Only a summary' }))
   const issue = await fetchJiraIssue(pi, 'DP-257')
   assert.deepEqual(issue, { summary: 'Only a summary', issueType: '' })
 })
 
 test('fetchJiraIssue: invalid key throws before any exec', async () => {
   const { pi, calls } = fakePi(
-    acliJson({ fields: { summary: 'Unused', issuetype: { name: 'Bug' } } }),
+    twgIssue({ summary: 'Unused', issuetype: { name: 'Bug' } }),
   )
   await assert.rejects(
     () => fetchJiraIssue(pi, 'dp-257'),
@@ -90,7 +100,7 @@ test('fetchJiraIssue: nonzero exit throws with stderr', async () => {
   const { pi } = fakePi({ stdout: '', stderr: 'boom', code: 1 })
   await assert.rejects(
     () => fetchJiraIssue(pi, 'DP-257'),
-    /^Error: acli failed to fetch 'DP-257': boom$/,
+    /^Error: twg failed to fetch 'DP-257': boom$/,
   )
 })
 
@@ -98,7 +108,7 @@ test('fetchJiraIssue: nonzero exit with empty stderr falls back to stdout', asyn
   const { pi } = fakePi({ stdout: 'nope', stderr: '', code: 2 })
   await assert.rejects(
     () => fetchJiraIssue(pi, 'DP-257'),
-    /^Error: acli failed to fetch 'DP-257': nope$/,
+    /^Error: twg failed to fetch 'DP-257': nope$/,
   )
 })
 
@@ -106,12 +116,12 @@ test('fetchJiraIssue: malformed JSON throws', async () => {
   const { pi } = fakePi({ stdout: 'not json', stderr: '', code: 0 })
   await assert.rejects(
     () => fetchJiraIssue(pi, 'DP-257'),
-    /^Error: Could not parse acli JSON response for 'DP-257'$/,
+    /^Error: Could not parse twg JSON response for 'DP-257'$/,
   )
 })
 
 test('fetchJiraIssue: missing summary throws', async () => {
-  const { pi } = fakePi(acliJson({ fields: { issuetype: { name: 'Bug' } } }))
+  const { pi } = fakePi(twgIssue({ issuetype: { name: 'Bug' } }))
   await assert.rejects(
     () => fetchJiraIssue(pi, 'DP-257'),
     /^Error: Could not parse summary from Jira response for 'DP-257'$/,
@@ -126,9 +136,7 @@ test('fetchJiraIssue: missing summary throws', async () => {
 
 test('plan-tools deriveBranchName delegates to the helper', async () => {
   const { pi, calls } = fakePi(
-    acliJson({
-      fields: { summary: 'Add save button', issuetype: { name: 'Story' } },
-    }),
+    twgIssue({ summary: 'Add save button', issuetype: { name: 'Story' } }),
   )
   const derived = await deriveBranchName(pi, 'DP-257')
   assert.deepEqual(derived, {
@@ -138,12 +146,12 @@ test('plan-tools deriveBranchName delegates to the helper', async () => {
     prefix: 'feature',
   })
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].command, 'acli')
+  assert.equal(calls[0].command, 'twg')
 })
 
 test('plan-tools deriveBranchName throws the helper message on bad key', async () => {
   const { pi, calls } = fakePi(
-    acliJson({ fields: { summary: 'Unused', issuetype: { name: 'Bug' } } }),
+    twgIssue({ summary: 'Unused', issuetype: { name: 'Bug' } }),
   )
   await assert.rejects(
     () => deriveBranchName(pi, 'dp-257'),
@@ -154,9 +162,7 @@ test('plan-tools deriveBranchName throws the helper message on bad key', async (
 
 test('worktree deriveBranch delegates to the helper for jira input', async () => {
   const { pi, calls } = fakePi(
-    acliJson({
-      fields: { summary: 'Add save button', issuetype: { name: 'Bug' } },
-    }),
+    twgIssue({ summary: 'Add save button', issuetype: { name: 'Bug' } }),
   )
   const branch = await deriveBranch(pi, { kind: 'jira', jiraId: 'DP-257' })
   assert.deepEqual(branch, {
@@ -168,7 +174,7 @@ test('worktree deriveBranch delegates to the helper for jira input', async () =>
 
 test('worktree deriveBranch throws the helper message on bad key', async () => {
   const { pi, calls } = fakePi(
-    acliJson({ fields: { summary: 'Unused', issuetype: { name: 'Bug' } } }),
+    twgIssue({ summary: 'Unused', issuetype: { name: 'Bug' } }),
   )
   await assert.rejects(
     () => deriveBranch(pi, { kind: 'jira', jiraId: 'dp-257' }),
@@ -179,12 +185,12 @@ test('worktree deriveBranch throws the helper message on bad key', async () => {
 
 // AIDEV-NOTE: pi's execCommand reports a timed-out exec as
 // {code: 0, killed: true, stdout: ''} (verified live against the installed pi
-// 1.5.2 runtime), so a hung acli surfaces from the helper as the JSON-parse
+// 1.5.2 runtime), so a hung twg surfaces from the helper as the JSON-parse
 // throw, not the nonzero-exit one.
 test('fetchJiraIssue: exec timeout shape (code 0, empty stdout) throws', async () => {
   const { pi } = fakePi({ stdout: '', stderr: '', code: 0 })
   await assert.rejects(
     () => fetchJiraIssue(pi, 'DP-257'),
-    /^Error: Could not parse acli JSON response for 'DP-257'$/,
+    /^Error: Could not parse twg JSON response for 'DP-257'$/,
   )
 })

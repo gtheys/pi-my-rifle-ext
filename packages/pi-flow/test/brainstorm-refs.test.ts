@@ -103,14 +103,14 @@ test('ticket prompt: epic branch labels the epic and forbids creation', () => {
   assert.match(p, /aven show PMR-ABC1 --json/)
   assert.match(p, /epic_children/)
   assert.match(p, /aven show <synced-ref> --full/)
-  assert.match(p, /acli jira workitem view DP-257/)
+  assert.match(p, /twg jira workitem get DP-257/)
   assert.doesNotMatch(p, /flow_phase_complete/)
   assert.doesNotMatch(p, /aven edit PMR-ABC1 --label brainstormed/)
   assert.match(p, /Do NOT run the ticket-creation gate/)
   assert.doesNotMatch(p, /TICKET CREATION GATE/)
 })
 
-test('ticket prompt: synced branch targets the aven ticket, no acli', () => {
+test('ticket prompt: synced branch targets the aven ticket, no twg', () => {
   const p = buildTicketBrainstormPrompt({
     jiraId: 'DP-247',
     target: { kind: 'synced', ref: 'DPX-TFZH' },
@@ -119,20 +119,20 @@ test('ticket prompt: synced branch targets the aven ticket, no acli', () => {
   })
   assert.match(p, /synced aven ticket DPX-TFZH/)
   assert.match(p, /aven show DPX-TFZH --full/)
-  assert.doesNotMatch(p, /acli/)
+  assert.doesNotMatch(p, /twg/)
   assert.doesNotMatch(p, /flow_phase_complete/)
   assert.doesNotMatch(p, /brainstormed by pi-flow/)
   assert.doesNotMatch(p, /TICKET CREATION GATE/)
 })
 
-test('ticket prompt: acli fallback stops on view failure, no label possible', () => {
+test('ticket prompt: twg fallback stops on get failure, no label possible', () => {
   const p = buildTicketBrainstormPrompt({
     jiraId: 'DP-257',
     target: null,
     artifactPath: '/tmp/r.md',
     mode: 'work',
   })
-  assert.match(p, /acli jira workitem view DP-257/)
+  assert.match(p, /twg jira workitem get DP-257/)
   assert.match(p, /stop and/)
   assert.doesNotMatch(p, /brainstormed by pi-flow/)
   assert.doesNotMatch(p, /--label brainstormed/)
@@ -165,7 +165,7 @@ test('phase-prompts: explicit jira-shaped brainstorm resolves via findTicketRef'
   assert.doesNotMatch(result.prompt, /TICKET CREATION GATE/)
 })
 
-test('phase-prompts: synced ticket resolves without acli', async () => {
+test('phase-prompts: synced ticket resolves without twg', async () => {
   const result = await buildPhasePrompt('brainstorm', {
     ...BASE,
     mode: 'work',
@@ -175,7 +175,7 @@ test('phase-prompts: synced ticket resolves without acli', async () => {
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   assert.match(result.prompt, /aven show DPX-TFZH --full/)
-  assert.doesNotMatch(result.prompt, /acli/)
+  assert.doesNotMatch(result.prompt, /twg/)
 })
 
 // AIDEV-NOTE: PMR-YC8V — the brainstorm artifact dir must use the caller-
@@ -204,7 +204,7 @@ test('phase-prompts: brainstorm dir uses repoName, not the worktree gitRoot base
   assert.doesNotMatch(result.prompt, /feat-some-branch/)
 })
 
-test('phase-prompts: findTicketRef miss falls back to the acli branch', async () => {
+test('phase-prompts: findTicketRef miss falls back to the twg branch', async () => {
   const result = await buildPhasePrompt('brainstorm', {
     ...BASE,
     mode: 'work',
@@ -214,7 +214,7 @@ test('phase-prompts: findTicketRef miss falls back to the acli branch', async ()
   assert.equal(result.kind, 'send')
   if (result.kind !== 'send') return
   assert.match(result.prompt, /not aven-managed/)
-  assert.match(result.prompt, /acli jira workitem view DP-257/)
+  assert.match(result.prompt, /twg jira workitem get DP-257/)
 })
 
 // AIDEV-NOTE: PMR-M4D5 2.2 — the input's feature set drives the
