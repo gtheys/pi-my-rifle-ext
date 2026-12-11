@@ -278,7 +278,7 @@ sequenceDiagram
     Flow->>Agent: inject validate prompt
     Agent->>Cluster: minikube status, connectivity script, SQS queues, devctl deploy
     Agent->>You: manual test checks (pass or fail, with evidence)
-    Agent->>Jira: evidence comment via acli (completion rule)
+    Agent->>Jira: evidence comment via twg (completion rule)
     Agent->>Agent: review tool -> blockers_count, deviation gate
     Agent->>Flow: flow_phase_complete validate -> label review-passed
     Agent->>Flow: flow_land ref (route-free — runs the land test suite)
@@ -304,7 +304,7 @@ sequenceDiagram
 | validate 3 | `add-sqs-queues.sh` exit 0 | agent | `:678` |
 | validate 4 | devctl deploy of affected services | agent (devctl skill) | `:679` |
 | validate 5 | manual test checks | **you** answer pass/fail | `:681-683` |
-| validate 6 | Jira evidence comment | agent via acli — the phase is not complete until it lands | `:684` (the `evidenceComment` step) |
+| validate 6 | Jira evidence comment | agent via twg — the phase is not complete until it lands | `:684` (the `evidenceComment` step) |
 | validate 7 | review blockers `blockers_count == 0` | reviewer subagent; **you** if it fails twice | `buildReviewGateSection` (`validate/prompt.ts:156`) |
 | validate 8 | spec deviation `deviations_count == 0` | reviewer subagent; **you** accept or fix | `buildDeviationGateSection` (`validate/prompt.ts:278`) |
 | validate 9 | `flow_land` green suite (route-free since PMR-V31Z) + declared push/PR effects | automatic | `tools/land.ts` (`landDecision` + `declarePushEffects`) |

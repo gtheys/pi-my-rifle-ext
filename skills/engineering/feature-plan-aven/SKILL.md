@@ -140,7 +140,7 @@ The epic is a local task — sync never touches it, so everything on it
 spec context comes from the synced ticket: its description + `jira-url`
 metadata via `aven show $JIRA_REF --full` — parse the
 `metadata field_id=… key=K` / `value<<EOF … EOF` blocks from `show --full`
-text; `show --json` omits metadata on aven 0.1.39. No acli, no live Jira
+text; `show --json` omits metadata on aven 0.1.39. No twg, no live Jira
 reads — the synced aven copy is the source. Skim `README.md`,
 `AGENTS.md`, `package.json`, and the area the feature touches — just enough to
 brief the scout.
@@ -524,7 +524,7 @@ aven edit <PHASE_REF> --status done
 
 - No taskwarrior — no UUID plumbing, no `work_state` UDA, no `jiraid`. This
   skill is the aven sibling of `feature-plan`.
-- No live Jira — no acli, no writes/transitions. Synced tickets are read from
+- No live Jira — no twg, no writes/transitions. Synced tickets are read from
   their aven copy (written by jira-aven-sync); Jira-linked work NOT synced to
   aven stays in Jira — there is no local mirror for it anymore.
 - No branch automation.

@@ -289,7 +289,7 @@ value as the Jira ID, `cwd` set to the target repo root:
 2. `git rev-parse --abbrev-ref HEAD` to check the current branch.
 3. On the expected branch → continue. Branch exists but not checked out → `git checkout <branch>`. Missing → call `jira_create_branch` without `dry_run` (creates branch, sets git-town parent).
 
-If the tool call fails (acli missing, etc.), report and ask before continuing.
+If the tool call fails (twg missing, etc.), report and ask before continuing.
 Do not skip this even when resuming a partially complete feature.
 
 ## Step 4 — Load companion skills

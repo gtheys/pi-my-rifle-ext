@@ -28,7 +28,6 @@ trigger phrases. Organized into two categories (`f7258cd` split tool references 
 
 | Skill | Use for |
 |---|---|
-| `acli` | Atlassian CLI — Jira work items, projects, boards/sprints, org admin |
 | `aws-architecture-diagram` | Generate validated AWS draw.io diagrams from code or interactively |
 | `cli-microsoft365` | `m365` CLI — SharePoint, Entra ID, Teams, Power Platform, Graph |
 | `devctl` | SalaryHero's local minikube dev environment CLI |
