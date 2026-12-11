@@ -542,7 +542,7 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
   flow-document path — never hand-roll one. See the **Flow document paths**
   section in the repo `AGENTS.md` for the layout.
 - **`jira_create_branch`** derives a branch from a Jira issue (type → prefix,
-  summary → slug), optional git-town parent to `develop`. Requires `acli` +
+  summary → slug), optional git-town parent to `develop`. Requires `twg` +
   `git-town`. `/plan` is owned solely by pi-interactive-subagents; pi-flow
   registers no `/plan` (the old duplicate registration was removed pre-merge).
 
@@ -629,7 +629,7 @@ see [rifle-batteries → sudo/](#sudo--absorbed-from-pi-sudo) below.
 - **Registers:** `worktree` tool (actions `create` / `list` / `bind` /
   `remove` / `prune`).
 - **What:** Parallel feature work via [Herdr](https://github.com/pi-edubot/herdr)
-  worktree workspaces. `create` derives a branch from a Jira ID (acli), a
+  worktree workspaces. `create` derives a branch from a Jira ID (twg), a
   conventional `name`+`type`, or a literal `branch`. During an active personal
   flow, the `name`+`type` path injects the flow's aven ref into the branch —
   `<type>/<REF>-<slug>` (e.g. `feat/PMR-AB12-add-save-button`), mirroring the

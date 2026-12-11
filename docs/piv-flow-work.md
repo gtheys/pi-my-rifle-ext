@@ -178,8 +178,8 @@ flowchart TD
 Before the flow, the standalone `/brainstorm <topic>` command turns a bare
 topic into a ticket: question loop (WAIT per question) → scouts → artifact
 in `notes/brainstorm/` → ticket-creation gate (WAIT — explicit Confirm,
-Jira project via acli). Ticket brainstorming (`/brainstorm ID=DP-71`) skips the
-creation gate — the ticket exists; it resolves epic → synced → acli. The
+Jira project via twg). Ticket brainstorming (`/brainstorm ID=DP-71`) skips the
+creation gate — the ticket exists; it resolves epic → synced → twg. The
 brainstorm lands no lifecycle label; `/flow` starts at plan.
 
 Yellow = waits for you. Red = escalated/frozen. Green = terminal events.
@@ -200,7 +200,7 @@ sequenceDiagram
     E->>A: inject phase prompt (same builder as /command)
     A->>U: ask_user_question (WAIT — gate)
     U-->>A: answer
-    A->>J: acli comment, devctl deploy, gh, ...
+    A->>J: twg comment, devctl deploy, gh, ...
     A->>Av: notes, status, type labels
     A->>Av: flow_phase_complete tool (gated)
     Av-->>A: lifecycle label landed
@@ -318,7 +318,7 @@ on. It lands no lifecycle label; `/flow` starts at plan.
   ticket brainstorm, same resolution ladder as `/flow` §1.2: aven epic
   first (read the dep-linked synced ticket for the description), synced
   aven ticket second (content already in aven, no Jira fetch needed),
-  `acli jira workitem view` fallback. **No ticket-creation gate — the
+  `twg jira workitem get` fallback. **No ticket-creation gate — the
   ticket exists.**
 - `/brainstorm --debug <symptom>` — drives your `debug` skill to a root
   cause; a ticket created at the gate gets the `bug` label.
@@ -332,7 +332,7 @@ Diagrams / Ticket implications sections (debug: Hypothesis chain / Evidence) →
 
 **WAIT — ticket-creation gate** (topic flow only). The agent proposes the
 most likely Jira project key via `ask_user_question` and requires an
-explicit "Confirm" before `acli jira workitem create` runs. Decline →
+explicit "Confirm" before `twg jira workitem create` runs. Decline →
 nothing is created. Confirm → ticket created with the type label (`bug` for
 debug flow, `feature` otherwise) and a `> confirmed by user, destination
 <project>` line appended to the artifact header.
@@ -409,7 +409,7 @@ steps, never reordered, never skipped** (`validate/gate.ts`):
 | 3 | SQS queues | `…/add-sqs-queues.sh` — must exit 0 |
 | 4 | deploy | the `devctl` skill deploys the affected services from the plan's validation notes |
 | 5 | manual tests | **WAIT** — each planned check is a pass/fail question to you; one fail fails the gate |
-| 6 | Jira evidence comment | via acli, describing HOW the change was validated — what was deployed, which tests ran, evidence |
+| 6 | Jira evidence comment | via twg, describing HOW the change was validated — what was deployed, which tests ran, evidence |
 
 The phase passes **ONLY after the Jira comment from step 6 lands**. On ANY
 step failure: STOP, aven note with the step name + full failing output —
@@ -498,7 +498,7 @@ ends.
 | 7 | Retry budget exhausted | ESCALATE | status `blocked`, evidence note, STOP — you restart |
 | 8 | Validate steps 1–4 (minikube→deploy) | AUTO | Scripts and devctl run without you; failures freeze the gate |
 | 9 | Validate step 5 manual tests | WAIT | Run stays in flight until every check is answered |
-| 10 | Validate step 6 Jira comment | AUTO | acli posts it; phase passes only when it lands |
+| 10 | Validate step 6 Jira comment | AUTO | twg posts it; phase passes only when it lands |
 | 11 | Review gate parse/decision | AUTO | 0 → land; >0 → back to implement with notes |
 | 12 | Landing (`flow_land` ok) | AUTO | Agent pushes, creates the PR, links it in Jira |
 | 13 | Feedback triage decisions | AUTO | fix-now vs new-task by the classify rules; counts reported |
@@ -551,7 +551,7 @@ Identical machinery in both modes (the boundary is mode-agnostic):
 /flow DP-71                   # resolve/create local epic, run/resume the whole flow
 /flow PMR-EPIC                # run directly on an aven epic ref
 /brainstorm <topic>           # standalone: understand + Jira ticket gate (no lifecycle label)
-/brainstorm ID=DP-71          # ticket brainstorm (epic → synced → acli ladder)
+/brainstorm ID=DP-71          # ticket brainstorm (epic → synced → twg ladder)
 /brainstorm --debug <symptom> # root-cause flow, bug label
 /plan DP-71                   # feature-plan-aven skill (pull-in included)
 /implement DP-71              # gated: needs planned; worktree + budget

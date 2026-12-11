@@ -107,7 +107,7 @@ for 3 exec calls).
 | Package | External binary/API | Why |
 |---|---|---|
 | `rifle-batteries/bootstrap` | none (fs only) | symlink AGENTS.md |
-| `pi-flow` (plan-tools) | `aven` (optional), `acli` + `git-town` (jira_create_branch) | planning state lives in aven; branch derivation for Jira tickets |
+| `pi-flow` (plan-tools) | `aven` (optional), `twg` + `git-town` (jira_create_branch) | planning state lives in aven; branch derivation for Jira tickets |
 | `pi-aven-context` | `aven` (`aven prime`) | inject live workspace state at session start |
 | `rifle-batteries/sudo` | `sudo -S` | root command execution behind confirm + password overlay |
 | `pi-sem` | `sem` CLI (`@ataraxy-labs/sem`, optional dep) | entity-aware git diff/impact/context/blame |
@@ -118,7 +118,7 @@ for 3 exec calls).
 | `pi-test-runner` | test scripts via the `pi-interactive-subagents` API | isolate test runs in a `test-runner` agent so they don't block the conversation |
 | `pi-pr-digest` | `gh` CLI | PR author/comment/review status across an org |
 | `pi-flow` | `aven`, `herdr`, `git`/`gh` (via gate tools), optional OTLP/HTTP + Pushgateway + Loki | PIV phases; aven labels as run state; herdr panes for flow-view/flow-view-replay/spec-review; the v2 state vocabulary (PMR-ZV9Y) renders to Prometheus/Loki/Tempo; telemetry + cost metrics are opt-in |
-| `pi-flow/worktree` | `herdr`, `git`, optional `acli`/`gh`/`git-town` + package manager | create/list/bind/remove/prune worktree workspaces |
+| `pi-flow/worktree` | `herdr`, `git`, optional `twg`/`gh`/`git-town` + package manager | create/list/bind/remove/prune worktree workspaces |
 | `rifle-batteries/desktop-notify` | `notify-send`, herdr, ntfy | desktop notifications, quiet by default — important events only (blocking prompts, sudo waits, pi-flow stops); the idle-after-work finished-run ping needs `/notify verbose`. Also exports the node-only `./notify` subpath (`dispatchNotification` + the identity-line helpers) consumed by pi-flow's flow-state pages |
 
 ## Next

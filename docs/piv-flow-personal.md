@@ -43,7 +43,7 @@ What personal mode changes, in one table:
 
 | Concern | Work mode | Personal mode |
 | --- | --- | --- |
-| Ticket tracker | Jira (acli) + local aven epic | aven only |
+| Ticket tracker | Jira (twg) + local aven epic | aven only |
 | Plan phase | `feature-plan-aven` skill | pi-flow's own route gate + split-confirm flow (built-in `oneshotRouting: true`) |
 | Validate environment | minikube cluster gate | **you are the test environment** |
 | Landing | PR via gh, delivered in validate (`flow_land` → push → PR) | **PR via gh too** (PMR-V31Z): validate ends at the gates and lands nothing — feedback delivers the PR |
@@ -362,7 +362,7 @@ to validate.
 
 ### 5.4 Validate — you run the tests; the gates decide (nothing lands here)
 
-No cluster, no devctl, no acli in personal mode. Three gates, in order, and
+No cluster, no devctl, no twg in personal mode. Three gates, in order, and
 then the phase ends WITHOUT landing any code (PMR-V31Z): the loop advances
 to feedback, which owns the entire PR delivery (§5.5).
 

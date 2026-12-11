@@ -115,7 +115,7 @@ lifecycle (`/flow`) starts at plan and requires an existing ticket ref;
    Feature sections: Questions, Findings, Diagrams, Ticket implications.
    Debug sections: Questions, Findings, Hypothesis chain, Evidence.
 3. **Ticket-creation gate**: propose destination (work: Jira project via
-   acli; personal: aven workspace + project) and wait for an explicit
+   twg; personal: aven workspace + project) and wait for an explicit
    "Confirm". Only then create the ticket, set the type label
    (`bug` for debug flow), and record the confirmation. Declined →
    nothing is created.
@@ -132,8 +132,8 @@ plus the answered gate. The lifecycle starts when you run `/flow <ref>` or
 Ticket brainstorming (`/brainstorm ID=DP-71`, or a jira-shaped topic in work
 mode) skips the creation gate: the ticket already exists. Resolution ladder:
 local epic (`jira-ref` metadata, read the dep-linked synced ticket for the
-description) → synced aven ticket (`jira-key` metadata) → `acli jira
-workitem view` fallback.
+description) → synced aven ticket (`jira-key` metadata) → `twg jira
+workitem get` fallback.
 
 ## 4. The four phases
 
@@ -202,12 +202,12 @@ On completion the ticket carries the `active` label.
 minikube (bounded poll: 12 attempts, 10s apart, then FAIL) →
 connectivity script → SQS-queues script → deploy via the `devctl` skill →
 manual tests collected from the human (one fail fails the gate) → Jira
-evidence comment via acli. The phase passes ONLY after the Jira comment
+evidence comment via twg. The phase passes ONLY after the Jira comment
 lands. Any step failure: STOP, aven note with step + full output, never
 advance.
 
 **Personal mode — the human is the test environment** (`validate/personal.ts`):
-no cluster tools, no devctl, no acli. Read the plan and brainstorm artifacts
+no cluster tools, no devctl, no twg. Read the plan and brainstorm artifacts
 (located via the ticket's `research-path` metadata when present — absence
 is normal and tolerated; a ticket that never went through `/brainstorm` has
 no artifact to link), compose numbered runnable test steps + expected

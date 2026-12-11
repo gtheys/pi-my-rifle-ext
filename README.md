@@ -305,7 +305,6 @@ These stay outside `rifle.lock.json`. Install them yourself with `pi install`:
 
 | Skill | What it gives you |
 |-------|-------------|
-| `acli` | Atlassian CLI — Jira work items, projects, boards, admin. |
 | `aws-architecture-diagram` | AWS diagrams as draw.io XML from official icon libraries. |
 | `cli-microsoft365` | Microsoft 365 from the terminal — SharePoint, Entra ID, Teams, Graph. |
 | `devctl` | SalaryHero local Kubernetes dev environment (minikube). |

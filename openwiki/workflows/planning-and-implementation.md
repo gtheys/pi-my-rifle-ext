@@ -154,7 +154,7 @@ extension-owned gate tools — direct `aven edit --label`, `git push`, and
 Brainstorming is standalone, not a flow phase: `/brainstorm <topic>` runs the
 question loop + scouts → artifact in `notes/brainstorm/` → ticket-creation
 gate (explicit human confirm — brainstorm stays interactive even on
-autonomous work runs; work: Jira via acli, personal: aven). The
+autonomous work runs; work: Jira via twg, personal: aven). The
 artifact path is stored on the ticket as `research-path` metadata; the
 validate phase reads findings through it, tolerating absence.
 

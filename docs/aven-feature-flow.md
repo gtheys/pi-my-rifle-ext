@@ -113,7 +113,7 @@ Deltas from the local flow:
 - **Feature ticket = local epic**: `plan-path`, `plan-state`, notes, and
   the whole tree live on the epic. Title format `KEY — summary`.
 - **Context + path**: context = synced description + `jira-url` (no live
-  acli); plan.md path comes from `resolve_spec_path` (specs dir), not
+  twg); plan.md path comes from `resolve_spec_path` (specs dir), not
   `resolve_feature_path`.
 - **Sync-safety**: sync overwrites title, status, priority, description,
   labels, and `jira-status` on the **synced ticket** every run. The local
@@ -389,7 +389,7 @@ and `list --json` omit metadata on aven 0.1.39 — read metadata via
   synced → `create-plan` / `implement-plan` (taskwarrior + Jira). Legacy TW
   trees → `feature-plan`.
 - No branch automation, no taskwarrior UUID plumbing, no live Jira
-  interaction (no acli, no writes/transitions).
+  interaction (no twg, no writes/transitions).
 - `implement-plan-aven` never authors plans; ad-hoc bugs without a plan →
   direct fix or `/skill:debug`.
   <!-- AIDEV-NOTE: this boundary is mode-dependent. Work mode keeps refs local;
