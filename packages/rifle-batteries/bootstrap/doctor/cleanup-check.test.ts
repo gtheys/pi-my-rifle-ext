@@ -14,7 +14,7 @@ import type { DoctorEnv, Spawn, SpawnResult } from './types.ts'
 const VERIFY_OK =
   'verify OK — 10 packages, pi 1.7.0 (^1.7.0), bun 1.3.14 all match rifle.lock.json'
 
-const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'acli', 'tuicr', 'sem']
+const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'twg', 'tuicr', 'sem']
 
 function spawnReturning(results: Record<string, SpawnResult>): Spawn {
   return async (file): Promise<SpawnResult> => {

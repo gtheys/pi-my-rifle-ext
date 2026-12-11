@@ -143,7 +143,7 @@ test('buildValidatePrompt: work mode lists all gate steps in order', () => {
     'add-sqs-queues.sh',
     'devctl skill',
     'ask_user_question',
-    'acli',
+    'twg',
   ]) {
     const i = p.indexOf(needle)
     assert.ok(i > last, `expected "${needle}" after previous step`)
@@ -404,9 +404,10 @@ or reorder any of them. Every step must succeed before the next one starts.
 5. Manual tests: read the plan's validation notes for the manual checks.
    Collect each check's result from the human via ask_user_question
    (pass/fail + evidence). A single fail fails the gate.
-6. Jira evidence comment: via acli, post a comment on DP-71 describing
+6. Jira evidence comment: via twg, post a comment on DP-71 describing
    HOW the change was validated — what was deployed, which tests ran, and the
-   evidence from steps 1-5.
+   evidence from steps 1-5. Literal command:
+   \`twg jira workitem comment create --issue-id DP-71 --body-file <file> --body-format markdown\`.
    Advisory: report gate evidence via the flow_submit tool after the gate
    steps complete — free-form step label (e.g. step="gate-evidence"),
    output.phase="validate", and validate-legal facts only: prUrl/prNumber/
@@ -479,7 +480,8 @@ in review-gate step 9. Steps, in order:
 
 D1. Resolve the spec source. Resolve the spec file path via the resolve_spec_path tool
    (repo from the git remote, slug from the Jira summary) and read that spec
-   file. Also fetch the Jira ticket text via acli.
+   file. Also fetch the Jira ticket text via twg:
+   \`twg jira workitem get DP-71 -o json --output-summary none --mode agent\`.
 D2. Mine the why-inputs: recent aven notes on DP-71 via
    "aven context DP-71 --full" (interview note, worktree note, oneshot outcome,
    escalation notes). Commit messages are resolved by the tool itself.

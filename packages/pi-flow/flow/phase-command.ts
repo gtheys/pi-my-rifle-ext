@@ -124,8 +124,8 @@ export async function commandPhaseInput(
     labels: input.labels ?? [],
     // AIDEV-NOTE: read-only ticket lookup for ticket brainstorming — jira-ref epic
     // first (labels land there, /flow resumes clean), then the jira-key synced
-    // ticket (no acli needed). Neither → acli branch, announced via
-    // onBrainstormFallback so an acli-first run never looks like aven was
+    // ticket (no twg needed). Neither → twg branch, announced via
+    // onBrainstormFallback so a twg-first run never looks like aven was
     // skipped.
     findTicketRef: async (jiraId) => {
       const found = await findTicketBrainstormTarget(jiraId, avenExec)
@@ -171,7 +171,7 @@ interface PhaseCommandOptions<Parsed extends { kind: string }> {
     ctx: ExtensionCommandContext
   }) => Promise<Partial<PhasePromptInput>>
   /** Called when ticket brainstorming finds no aven epic or synced ticket and
-   *  falls back to acli. */
+   *  falls back to twg. */
   onBrainstormFallback?: (jiraId: string, ctx: ExtensionCommandContext) => void
   // AIDEV-NOTE: PMR-DMHH — optional post-send hook, invoked by the shared
   // handler tail ONLY when the prompt was actually sent (result.kind !==
@@ -271,7 +271,7 @@ export function registerPhaseCommands(pi: ExtensionAPI): void {
     }),
     onBrainstormFallback: (jiraId, ctx) => {
       ctx.ui.notify(
-        `/brainstorm ${jiraId}: no aven epic or synced ticket found — brainstorming falls back to the Jira ticket via acli`,
+        `/brainstorm ${jiraId}: no aven epic or synced ticket found — brainstorming falls back to the Jira ticket via twg`,
         'info',
       )
     },

@@ -3036,7 +3036,7 @@ export default function (
       // so the dashboards can show "REF — title". WHY single shared aven call:
       // personal mode reads the title off the `snapshot` above (zero extra
       // shell-outs); work mode resolves it from the Jira key (typed ref, else
-      // the epic's jira-ref metadata) via the shared acli helper. The title is
+      // the epic's jira-ref metadata) via the shared twg helper. The title is
       // sanitized at the journal write seam (run-title.ts). resolveRunTitle
       // never throws, but its warning must NOT abort the run: notify at
       // 'warning' and keep journaling run-start without a title.
@@ -3050,7 +3050,7 @@ export default function (
       }
       // AIDEV-NOTE: PMR-RMWX — the run-start timestamp is captured BEFORE the
       // title lookup, not at the event literal. resolveRunTitle shells out to
-      // acli with a 15 s timeout (plan-tools/jira-issue.ts), so stamping `at`
+      // twg with a 15 s timeout (plan-tools/jira-issue.ts), so stamping `at`
       // after that await pushed pi_flow_run_start_seconds (the "Started" column
       // on piflow-runs) up to 15 s late on a slow or unreachable Jira. Personal
       // mode never shell-outs, so only work mode was affected.

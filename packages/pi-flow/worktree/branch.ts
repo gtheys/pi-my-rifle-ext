@@ -126,9 +126,9 @@ const TYPE_PREFIX_MAP: Record<string, string> = {
 const DEFAULT_PREFIX = 'feature'
 
 /**
- * Fetch the issue from Jira via acli and derive the branch name.
+ * Fetch the issue from Jira via twg and derive the branch name.
  *
- * AIDEV-NOTE: PMR-9DZ0 — the acli exec / key-validation / JSON-parse moved to
+ * AIDEV-NOTE: PMR-9DZ0 — the twg exec / key-validation / JSON-parse moved to
  * the shared helper (plan-tools/jira-issue.ts), which now owns the guard that
  * used to live here: it guarantees jiraId only ever contains [A-Z0-9-] before
  * it's interpolated into a branch ref / exec arg, and it throws with the exact

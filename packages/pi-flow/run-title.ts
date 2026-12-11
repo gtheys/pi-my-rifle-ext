@@ -8,11 +8,11 @@
  * exposition-escapes label values — this sanitizer is the single guard.
  *
  * AIDEV-NOTE: session-side module (imports fetchJiraIssue, which shells out to
- * acli via pi.exec). Imported only by index.ts; never add it to the four
+ * twg via pi.exec). Imported only by index.ts; never add it to the four
  * node-only closure roots guarded by test/cost-rows-node-only.test.ts.
  *
  * AIDEV-NOTE: resolveRunTitle NEVER throws by design — the title is a cosmetic
- * enrichment of a run-start event; a failing acli lookup must not abort the
+ * enrichment of a run-start event; a failing twg lookup must not abort the
  * flow run. Every failure path returns a warning string instead.
  */
 

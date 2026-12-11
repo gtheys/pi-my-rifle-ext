@@ -16,7 +16,7 @@ export function registerJiraCreateBranch(pi: ExtensionAPI) {
     description: [
       'Derive a git branch name from a Jira issue (type → prefix, summary → slug),',
       'and unless dry_run, create it in the given repo and set its git-town parent',
-      "to 'develop'. Requires acli and git-town on PATH. Run with cwd set to the target repo.",
+      "to 'develop'. Requires twg and git-town on PATH. Run with cwd set to the target repo.",
     ].join(' '),
     promptSnippet: 'Derive/create a git branch from a Jira issue',
     parameters: Type.Object({

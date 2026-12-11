@@ -962,7 +962,7 @@ describe('checkLockVerify', () => {
 })
 
 describe('checkBinaries', () => {
-  const ALL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'acli', 'tuicr', 'sem']
+  const ALL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'twg', 'tuicr', 'sem']
 
   // AIDEV-NOTE: pathDirs fixture — a real tmp dir with real chmod +x files, so
   // the existsSync + accessSync X_OK logic is exercised against the actual
@@ -985,7 +985,7 @@ describe('checkBinaries', () => {
         expect(row.id).toBe('binaries')
         expect(row.status).toBe('warn')
         expect(row.detail).toContain('feature-degrading only')
-        for (const missing of ['gh', 'ocr', 'acli', 'tuicr', 'sem']) {
+        for (const missing of ['gh', 'ocr', 'twg', 'tuicr', 'sem']) {
           expect(row.detail).toContain(missing)
         }
         expect(row.detail).not.toContain('herdr')

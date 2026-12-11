@@ -4,7 +4,7 @@
 // writes the artifact, then runs the ticket-creation gate. Routing-only reuse
 // of the user's debug skill (referenced by name, never imported).
 // Ticket research (brainstorm/refs.ts classified a jira-shaped ref) SKIPS the
-// creation gate: the ticket exists — aven epic first, acli fallback.
+// creation gate: the ticket exists — aven epic first, twg fallback.
 
 export interface PromptInput {
   kind: 'feature' | 'debug'
@@ -17,7 +17,7 @@ export interface TicketPromptInput {
   jiraId: string
   /** Where the ticket content lives. epic = local epic (jira-ref) — the
    *  confirmed ticket; synced = aven synced ticket (jira-key). null = not
-   *  aven-managed, acli fallback. */
+   *  aven-managed, twg fallback. */
   target: { kind: 'epic' | 'synced'; ref: string } | null
   artifactPath: string
   mode: 'work' | 'personal'
@@ -50,7 +50,9 @@ TICKET CREATION GATE — after the artifact is written:
      creation passes --workspace/--project explicitly when the resolved target
      differs from the intended one.
 2. ONLY if the user explicitly confirms, create the ticket:
-   - work mode: acli jira workitem create in the confirmed project.
+   - work mode: twg jira workitem create --space <project-key> --type
+     <type> --summary <title> --description-file <file> in the confirmed
+     project.
    - personal mode: aven ticket create in the confirmed workspace+project.
 3. Set the type label at creation: "bug" for debug flow, "feature" for the
    feature flow (default).
@@ -63,7 +65,7 @@ TICKET CREATION GATE — after the artifact is written:
    instead record provenance in the artifact header — Jira has no metadata
    fields to write.
 6. If the user declines, create nothing and say so.
-NEVER call acli or aven create before the explicit confirm answer.
+NEVER call twg or aven create before the explicit confirm answer.
 
 COMPLETION — the brainstorm is done when the artifact is written and the gate
 is answered. Brainstorming no longer lands a lifecycle label (PMR-Z2K7);
@@ -139,8 +141,8 @@ ${noCreate}
 Run \`aven show ${input.target.ref} --json\` and take the dep-linked synced
 ticket ref from \`epic_children\`, then \`aven show <synced-ref> --full\` for
 its description — plain --json output has no description field.
-\`acli jira workitem view ${input.jiraId}\` also works when you want the live
-Jira view.`
+\`twg jira workitem get ${input.jiraId} -o json --output-summary none --mode agent\` also works when you
+want the live Jira view.`
       : `The ticket exists as synced aven ticket ${input.target.ref} (jira-key
 metadata — the Jira content was synced into it).
 ${noCreate}
@@ -163,8 +165,9 @@ ${completion}`
 The ticket exists in Jira but is not aven-managed (no local epic and no
 synced ticket).
 ${noCreate}
-Run \`acli jira workitem view ${input.jiraId}\`. If that fails, stop and
-report the failure — do not guess the contents and do not create any ticket.
+Run \`twg jira workitem get ${input.jiraId} -o json --output-summary none --mode agent\`. If that
+fails, stop and report the failure — do not guess the contents and do not
+create any ticket.
 
 ${featureSteps(input.artifactPath)}
 

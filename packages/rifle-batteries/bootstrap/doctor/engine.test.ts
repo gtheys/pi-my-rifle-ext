@@ -9,7 +9,7 @@ import type { DoctorEnv, Spawn, SpawnResult } from './types.ts'
 const VERIFY_OK =
   'verify OK — 10 packages, pi 1.7.0 (^1.7.0), bun 1.3.14 all match rifle.lock.json'
 
-const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'acli', 'tuicr', 'sem']
+const OPTIONAL_BINARIES = ['herdr', 'aven', 'gh', 'ocr', 'twg', 'tuicr', 'sem']
 
 const okRun = (stdout: string): SpawnResult => ({
   status: 0,
@@ -126,7 +126,7 @@ function expectedHealthyTable(root: string): string {
     `✔  settings.json    repo registered: ${root}\n` +
     `✔  AGENTS.md        ${root}/AGENTS.md → ${root}/agents/AGENTS.md\n` +
     `✔  rifle.lock.json  ${VERIFY_OK}\n` +
-    `✔  binaries         all present: herdr, aven, gh, ocr, acli, tuicr, sem\n` +
+    `✔  binaries         all present: herdr, aven, gh, ocr, twg, tuicr, sem\n` +
     `✔  ext configs      no extension configs present (defaults in use)\n` +
     `✔  pi shadow        no pi on PATH (see the pi row above)\n` +
     `\n` +
@@ -241,7 +241,7 @@ describe('runDoctor', () => {
         expect(warnRows[0]?.id).toBe('binaries')
         const rendered = renderTable(report)
         expect(rendered).toContain(
-          `⚠  binaries         missing binaries: herdr, aven, gh, ocr, acli, tuicr, sem (feature-degrading only)`,
+          `⚠  binaries         missing binaries: herdr, aven, gh, ocr, twg, tuicr, sem (feature-degrading only)`,
         )
         expect(rendered).toContain(`8 checks: 7 passed, 1 warning, 0 failures`)
       },

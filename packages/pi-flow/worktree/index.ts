@@ -1349,7 +1349,7 @@ export default function (pi: ExtensionAPI, deps?: WorktreeDeps) {
       ),
       jira_id: Type.Optional(
         Type.String({
-          description: 'Create mode 1: Jira ticket ID, e.g. DP-121 (uses acli)',
+          description: 'Create mode 1: Jira ticket ID, e.g. DP-121 (uses twg)',
         }),
       ),
       name: Type.Optional(

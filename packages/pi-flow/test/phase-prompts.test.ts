@@ -1009,7 +1009,7 @@ test('yolo plan: prompt auto-applies classifySize and self-approves (yolo 4.1)',
 // invariant.
 const NON_YOLO_PERSONAL_VALIDATE_PROMPT = `Validate phase (PIV flow). Mode: personal. Ref: TP-1.
 Personal-mode validation: there is no cluster — the human is the test
-environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
+environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no twg).
 
 1. Locate the ticket's plan/research artifacts for TP-1: run
    \`aven show TP-1 --full\` and look for a \`metadata ... key=research-path\`
@@ -1307,9 +1307,10 @@ or reorder any of them. Every step must succeed before the next one starts.
 5. Manual tests: read the plan's validation notes for the manual checks.
    Collect each check's result from the human via ask_user_question
    (pass/fail + evidence). A single fail fails the gate.
-6. Jira evidence comment: via acli, post a comment on TP-1 describing
+6. Jira evidence comment: via twg, post a comment on TP-1 describing
    HOW the change was validated — what was deployed, which tests ran, and the
-   evidence from steps 1-5.
+   evidence from steps 1-5. Literal command:
+   \`twg jira workitem comment create --issue-id TP-1 --body-file <file> --body-format markdown\`.
    Advisory: report gate evidence via the flow_submit tool after the gate
    steps complete — free-form step label (e.g. step="gate-evidence"),
    output.phase="validate", and validate-legal facts only: prUrl/prNumber/
@@ -1382,7 +1383,8 @@ in review-gate step 9. Steps, in order:
 
 D1. Resolve the spec source. Resolve the spec file path via the resolve_spec_path tool
    (repo from the git remote, slug from the Jira summary) and read that spec
-   file. Also fetch the Jira ticket text via acli.
+   file. Also fetch the Jira ticket text via twg:
+   \`twg jira workitem get TP-1 -o json --output-summary none --mode agent\`.
 D2. Mine the why-inputs: recent aven notes on TP-1 via
    "aven context TP-1 --full" (interview note, worktree note, oneshot outcome,
    escalation notes). Commit messages are resolved by the tool itself.
@@ -1412,7 +1414,7 @@ D5. Route on the returned deviations_count:
 
 const PERSONAL_VALIDATE_EXPECTED = `Validate phase (PIV flow). Mode: personal. Ref: TP-1.
 Personal-mode validation: there is no cluster — the human is the test
-environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).
+environment. Do NOT run the work-mode gate (no cluster tools, no devctl, no twg).
 
 1. Locate the ticket's plan/research artifacts for TP-1: run
    \`aven show TP-1 --full\` and look for a \`metadata ... key=research-path\`
@@ -1589,7 +1591,7 @@ test('validate: evidenceComment=false composes the prohibition prose instead of 
   assert.doesNotMatch(p, /, jira-comment\)/)
   assert.ok(
     p.includes(
-      'Personal-mode validation: there is no cluster — the human is the test\nenvironment. Do NOT run the work-mode gate (no cluster tools, no devctl, no acli).',
+      'Personal-mode validation: there is no cluster — the human is the test\nenvironment. Do NOT run the work-mode gate (no cluster tools, no devctl, no twg).',
     ),
   )
   assert.match(
@@ -1614,7 +1616,7 @@ test('validate: evidenceComment=true composes the Jira evidence step regardless 
   if (result.kind !== 'send') return
   const p = result.prompt
   const evidenceAt = p.indexOf(
-    '6. Jira evidence comment: via acli, post a comment on TP-1',
+    '6. Jira evidence comment: via twg, post a comment on TP-1',
   )
   const reviewGateAt = p.indexOf(
     'Review gate — run ONLY after validation has fully passed:',
@@ -1694,7 +1696,7 @@ test('validate: landingRoute=false ends the review gate at the deviation gate (w
   )
   // work keeps its cluster ladder + Jira evidence step (evidenceComment
   // defaults true for the mode — flags compose independently)
-  assert.match(workOff.prompt, /6\. Jira evidence comment: via acli/)
+  assert.match(workOff.prompt, /6\. Jira evidence comment: via twg/)
 })
 
 test('validate: landingRoute=true composes the landing route regardless of mode (personal)', async () => {
@@ -1787,7 +1789,7 @@ test('validate: humanGate=human composes the human-as-test-env ladder regardless
   )
   assert.equal(humanWorkEvidence.kind, 'send')
   if (humanWorkEvidence.kind !== 'send') return
-  assert.match(humanWorkEvidence.prompt, /6\. Jira evidence comment: via acli/)
+  assert.match(humanWorkEvidence.prompt, /6\. Jira evidence comment: via twg/)
 })
 
 // AIDEV-NOTE: PMR-P6X1 — the cluster ladder composes here, so the scripts
@@ -1924,7 +1926,7 @@ test('validate: deviationGate=feature-plan composes the plan-path spec source re
   assert.match(d1, /aven show TP-1 --full/)
   assert.match(d1, /plan-path/)
   assert.doesNotMatch(d1, /resolve_spec_path/)
-  assert.doesNotMatch(d1, /via acli/)
+  assert.doesNotMatch(d1, /via twg/)
   // routing commentary stays accurate: work defaults landingRoute=true, so
   // review-gate step 9 exists and D5 keeps naming it
   assert.match(p, /then flow_land \(review-gate step 9\)\./)
@@ -1940,7 +1942,7 @@ test('validate: deviationGate=jira-spec composes the Jira spec source regardless
   const p = result.prompt
   const d1 = d1Slice(p)
   assert.match(d1, /resolve_spec_path/)
-  assert.match(d1, /via acli/)
+  assert.match(d1, /via twg/)
   assert.doesNotMatch(d1, /plan-path/)
   // routing commentary stays accurate: personal defaults landingRoute=false,
   // so D5 routes through flow_phase_complete only

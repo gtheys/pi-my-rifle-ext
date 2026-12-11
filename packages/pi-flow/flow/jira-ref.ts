@@ -115,7 +115,7 @@ export type TicketBrainstormTarget =
 // AIDEV-NOTE: Brainstorm-time ticket resolution, strictest source first: the
 // local epic (jira-ref) — labels land there and /flow resumes clean; else
 // the synced ticket (jira-key) — full Jira content is already in aven, no
-// acli needed; else acli fallback. The metadata list is run with
+// twg needed; else twg fallback. The metadata list is run with
 // --all-projects (see listByMetadata): plain `aven list` is project-scoped
 // from the cwd's git root name since aven 0.1.51.
 export async function findTicketBrainstormTarget(
