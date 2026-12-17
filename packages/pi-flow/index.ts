@@ -208,6 +208,7 @@ import {
   parseViewerPlacement,
   pluginVersionStatus,
 } from './herdr/viewer.ts'
+import { shAgenticBackendMisconfigured } from './mode-registry.ts'
 import { createPlanEvalTrigger } from './plan-eval/trigger.ts'
 import { registerJiraCreateBranch } from './plan-tools/jira-branch-tool.ts'
 import { registerResolveFeaturePath } from './plan-tools/resolve-feature-path.ts'
@@ -3146,6 +3147,24 @@ export default function (
           'warning',
         )
         return
+      }
+      // AIDEV-NOTE: PMR-VRE2 — shAgenticBackend is WORK-MODE-ONLY. Unlike the
+      // CPZK conflict immediately above (which REFUSES pre-journal because an
+      // autonomous+human run can never drive the validate ladder), a non-work
+      // run with this flag set is VALID: warn once and let the run continue
+      // flag-off. The config value is inert for non-work modes — the registry
+      // mask (mode-registry.ts resolveModeRegistry) forces the resolved value
+      // false and the journal fold (run-state.ts) masks the read side — so
+      // this detector over the RAW config (the same loadConfig object
+      // resolveYoloAskPolicy reads below) is the only seam that can observe
+      // the misconfiguration, and this warning is its only signal.
+      // runFeatures arrives pre-masked, so the omit-when-default journal
+      // snapshot below stays byte-identical to the flag-off shape.
+      if (mode !== 'work' && shAgenticBackendMisconfigured(config, mode)) {
+        ctx.ui.notify(
+          `pi-flow: shAgenticBackend is work-mode-only — modes.${mode}.features.validate.shAgenticBackend: true is ignored for this ${mode} run (behaves as false). Set modes.work.features.validate.shAgenticBackend for work repos. The sh-agentic:bypass PR label remains the hotfix escape hatch for direct landings.`,
+          'warning',
+        )
       }
       const journalFeatures = featuresSnapshotForJournal(mode, runFeatures)
       if (journalFeatures !== undefined) {

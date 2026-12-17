@@ -1268,6 +1268,177 @@ test('flow handler: --autonomous still refuses a personal run before any aven ca
   })
 })
 
+// --- /flow start seam: shAgenticBackend is work-mode-only (PMR-VRE2) ---
+// A non-work config that sets the flag true is INERT (the registry mask and
+// the journal fold both read false); the run-start seam is the only place
+// that still sees the raw config, so it warns ONCE and lets the run start
+// flag-off. WARN, never refuse — unlike the CPZK conflict above.
+
+function shAgenticWarnings(
+  notifications: Array<{ message: string; level: string }>,
+): Array<{ message: string; level: string }> {
+  return notifications.filter(
+    (n) =>
+      n.level === 'warning' &&
+      (n.message.includes('shAgenticBackend') ||
+        n.message.includes('work-mode-only')),
+  )
+}
+
+test('flow handler: personal modes.personal.features.validate.shAgenticBackend true warns once and starts the run flag-off (PMR-VRE2)', async (t) => {
+  const ref = 'VRE2-FLAGON'
+  writeDoneLabels(ref, ['planned'])
+  await withHandlerEnv(async () => {
+    writeHandlerConfig({
+      modes: {
+        personal: { features: { validate: { shAgenticBackend: true } } },
+      },
+      runServer: { enabled: false },
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_LABELS, '')
+    })
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(`aven:${ref}`, flowCtx(notifications))
+    // The run PROCEEDS: the plan phase prompt goes through sendUserMessage.
+    assert.ok(sent.length > 0, 'expected sendUserMessage on the run path')
+    // Exactly one warning names the misconfiguration.
+    const warnings = shAgenticWarnings(notifications)
+    assert.equal(warnings.length, 1)
+    const warning = warnings[0]
+    if (warning === undefined) return
+    assert.equal(warning.level, 'warning')
+    assert.match(warning.message, /shAgenticBackend/)
+    assert.match(warning.message, /work-mode-only/)
+    assert.match(
+      warning.message,
+      /modes\.personal\.features\.validate\.shAgenticBackend/,
+    )
+    // The journaled features never carry the flag: the run-start event has
+    // no features key at all (everything else equals personal defaults —
+    // runFeatures arrives pre-masked, so omit-when-default omits the key).
+    const runStart = journalEvents(ref).find(
+      (event) => event.kind === 'run-start',
+    )
+    if (runStart === undefined) {
+      throw new Error('run-start was not journaled')
+    }
+    assert.equal(
+      runStart.features,
+      undefined,
+      'run-start must never journal shAgenticBackend for a non-work mode',
+    )
+    assert.doesNotMatch(
+      JSON.stringify(runStart),
+      /shAgenticBackend/,
+      'run-start line must not mention the flag at all',
+    )
+  })
+})
+
+test('flow handler: flag-on and flag-off personal runs journal byte-identical run-start lines (PMR-VRE2)', async (t) => {
+  const ref = 'VRE2-BYTES'
+  writeDoneLabels(ref, ['planned'])
+  await withHandlerEnv(async () => {
+    // Run 1: flag-off (baseline config). Run 2: same ref, flag-on — the
+    // second /flow restarts the run and journals a fresh run-start line.
+    // Byte-identity contract: apart from `at`, the two lines are identical
+    // (the inert flag leaves no trace in the journal).
+    writeHandlerConfig({ runServer: { enabled: false } })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_LABELS, '')
+    })
+    const { handler } = captureFlowCommand()
+    await handler(`aven:${ref}`, flowCtx([]))
+    writeHandlerConfig({
+      modes: {
+        personal: { features: { validate: { shAgenticBackend: true } } },
+      },
+      runServer: { enabled: false },
+    })
+    await handler(`aven:${ref}`, flowCtx([]))
+    const runStarts = journalEvents(ref).filter(
+      (event) => event.kind === 'run-start',
+    )
+    assert.equal(
+      runStarts.length,
+      2,
+      `expected two run-start lines, got ${String(runStarts.length)}`,
+    )
+    const withoutAt = runStarts.map((event) => {
+      const copy = { ...event }
+      delete copy.at
+      return JSON.stringify(copy)
+    })
+    const flagOff = withoutAt[0]
+    const flagOn = withoutAt[1]
+    if (flagOff === undefined || flagOn === undefined) return
+    assert.equal(flagOn, flagOff)
+    assert.doesNotMatch(flagOff, /shAgenticBackend/)
+  })
+})
+
+test('flow handler: flag-off personal run warns nothing (PMR-VRE2)', async (t) => {
+  const ref = 'VRE2-FLAGOFF'
+  writeDoneLabels(ref, ['planned'])
+  await withHandlerEnv(async () => {
+    writeHandlerConfig({ runServer: { enabled: false } })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_LABELS, '')
+    })
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(`aven:${ref}`, flowCtx(notifications))
+    assert.ok(sent.length > 0, 'expected sendUserMessage on the run path')
+    assert.equal(shAgenticWarnings(notifications).length, 0)
+  })
+})
+
+test('flow handler: flag-on WORK run is the supported route — no warning, flag journaled (PMR-VRE2)', async (t) => {
+  const ref = 'VRE2-WORKON'
+  writeDoneLabels(ref, ['planned'])
+  await withHandlerEnv(async () => {
+    // workRoots mirrors modes.work.roots (equal arrays) — see the ZNDM
+    // work tests above for the alias-conflict constraint.
+    writeHandlerConfig({
+      workRoots: [HANDLER_WS],
+      modes: {
+        work: {
+          roots: [HANDLER_WS],
+          features: { validate: { shAgenticBackend: true } },
+        },
+      },
+      runServer: { enabled: false },
+    })
+    t.after(() => {
+      writeFileSync(HANDLER_CONFIG, HANDLER_BASELINE_CONFIG)
+      writeFileSync(HANDLER_LABELS, '')
+    })
+    const { handler, sent } = captureFlowCommand()
+    const notifications: Array<{ message: string; level: string }> = []
+    await handler(`aven:${ref}`, flowCtx(notifications))
+    assert.ok(sent.length > 0, 'expected sendUserMessage on the run path')
+    // The supported route: work mode honors the flag, no warning fires.
+    assert.equal(shAgenticWarnings(notifications).length, 0)
+    // And the flag survives the journal write in the mode that owns it.
+    const runStart = journalEvents(ref).find(
+      (event) => event.kind === 'run-start',
+    )
+    if (runStart === undefined) {
+      throw new Error('run-start was not journaled')
+    }
+    assert.equal(runStart.mode, 'work')
+    const features = runStart.features as
+      | { validate?: { shAgenticBackend?: boolean } }
+      | undefined
+    assert.equal(features?.validate?.shAgenticBackend, true)
+  })
+})
+
 test('flow handler: answer records the receipt first, then a scoped no-run wake notify (never sendUserMessage)', async () => {
   await withHandlerEnv(async () => {
     const { handler, sent } = captureFlowCommand()
