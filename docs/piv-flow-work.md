@@ -506,6 +506,15 @@ detects it over the raw config and the `/flow` start seam warns once
 is pre-masked the journaled snapshot stays byte-identical to the flag-off
 shape (a config `true` never journals true).
 
+**Prerequisite — clone under a work root.** Mode resolves from the checkout
+path, so the platform pipeline engages only when the repo lives under a
+configured work root (e.g. `/home/geert/Code/salaryhero/<repo>`) and is
+managed by the platform (`sh-agentic config`). A flow started from a
+checkout outside any work root resolves personal-mode and can only land
+unsigned — the direct-PR route that fails `sh-agentic-provenance` and
+tempted the `sh-agentic:bypass` label (see [`piv-flow-personal.md`](piv-flow-personal.md)
+for the personal-side consequences).
+
 **Ownership split.** pi-flow keeps orchestration and rigor; the platform owns
 provisioning and publishing:
 
