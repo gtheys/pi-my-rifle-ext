@@ -131,6 +131,10 @@ export interface ValidateFeatureSet {
    * validate snapshot (readRunPhaseFeatures), never live config. Cross-phase
    * readers are deliberate: featuresSnapshotForJournal writes all four
    * slices atomically in one run-start event, so the value is run-consistent.
+   * AIDEV-NOTE: PMR-VRE2 — WORK-MODE-ONLY: non-work resolution is masked
+   * false at the registry merge and non-work journal reads at the fold
+   * (run-state.ts); a raw-config misconfiguration warns at run start (the
+   * run continues flag-off) via shAgenticBackendMisconfigured.
    */
   shAgenticBackend: boolean
 }
@@ -553,6 +557,17 @@ export function resolveModeRegistry(config: ModeRegistryConfig): ModeRegistry {
         feedback.prDelivery = feedbackBlock.prDelivery
       }
     }
+    // AIDEV-NOTE: PMR-VRE2 — shAgenticBackend is WORK-MODE-ONLY at the
+    // write path: after the feature-block merge, every non-work key is
+    // forced false (fail-closed for future MODE_KEYS members; work is
+    // byte-untouched). The journal fold masks the read side (run-state.ts);
+    // this masks the resolved value every live consumer sees. The raw
+    // misconfiguration stays observable via shAgenticBackendMisconfigured
+    // below — the /flow start seam warns from it and the run continues
+    // flag-off.
+    if (key !== 'work') {
+      modes[key].features.validate.shAgenticBackend = false
+    }
   }
   // Legacy alias: top-level workRoots fills work.roots when the modes block
   // does not declare its own (conflict-with-different-values already threw).
@@ -576,4 +591,21 @@ export function resolveModeRegistry(config: ModeRegistryConfig): ModeRegistry {
     entries: order.map((key) => ({ key, roots: modes[key].roots })),
     defaultMode: config.defaultMode ?? DEFAULT_MODE,
   }
+}
+
+/**
+ * AIDEV-NOTE: PMR-VRE2 — work-mode-only policy detector for the
+ * shAgenticBackend flag. Reads the RAW config block (the registry merge
+ * masks the resolved value, so the misconfiguration is only observable
+ * here); the /flow start seam notifies from this, the run continues
+ * flag-off.
+ */
+export function shAgenticBackendMisconfigured(
+  config: ModeRegistryConfig,
+  mode: ModeKey,
+): boolean {
+  if (mode === 'work') return false
+  const block = config.modes?.[mode]?.features?.validate
+  if (block === undefined) return false
+  return block.shAgenticBackend === true
 }

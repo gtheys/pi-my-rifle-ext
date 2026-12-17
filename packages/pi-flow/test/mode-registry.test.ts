@@ -14,6 +14,7 @@ import {
   PLAN_FEATURE_KEYS,
   type PlanFeatureSet,
   resolveModeRegistry,
+  shAgenticBackendMisconfigured,
   VALIDATE_FEATURE_KEYS,
   type ValidateFeatureSet,
 } from '../mode-registry.ts'
@@ -465,6 +466,123 @@ test('per-key validate merge: partial block overrides only the given keys', () =
   assert.deepEqual(
     registry.modes.work.features.validate,
     WORK_VALIDATE_DEFAULTS,
+  )
+})
+
+// AIDEV-NOTE: PMR-VRE2 — shAgenticBackend is WORK-MODE-ONLY at the write
+// path: resolveModeRegistry forces the flag false for every non-work key
+// after the feature-block merge, so an explicit config true under a non-work
+// mode resolves false while the work-mode twin still resolves true. The
+// journal fold (run-state.ts) masks the read side; this masks the resolved
+// value every live consumer sees.
+test('PMR-VRE2 — shAgenticBackend is work-mode-only at live resolution (non-work merge masked false)', () => {
+  // Personal: an explicit config true is forced false by the merge mask.
+  const personal = resolveModeRegistry({
+    modes: {
+      personal: { features: { validate: { shAgenticBackend: true } } },
+    },
+  })
+  assert.equal(
+    personal.modes.personal.features.validate.shAgenticBackend,
+    false, // MASKED — work-only
+  )
+  // The mask touches only the one flag: every sibling key keeps the
+  // built-in default.
+  assert.deepEqual(
+    personal.modes.personal.features.validate,
+    PERSONAL_VALIDATE_DEFAULTS,
+  )
+  // The sibling work mode is untouched (no block, built-in defaults).
+  assert.deepEqual(
+    personal.modes.work.features.validate,
+    WORK_VALIDATE_DEFAULTS,
+  )
+
+  // Work: the same explicit true resolves true (work is allowed — the
+  // platform path is work-mode-only by contract, not disabled everywhere).
+  const work = resolveModeRegistry({
+    modes: {
+      work: { features: { validate: { shAgenticBackend: true } } },
+    },
+  })
+  assert.equal(work.modes.work.features.validate.shAgenticBackend, true)
+  assert.deepEqual(work.modes.work.features.validate, {
+    ...WORK_VALIDATE_DEFAULTS,
+    shAgenticBackend: true,
+  })
+  // The sibling personal mode is untouched (built-in false).
+  assert.deepEqual(
+    work.modes.personal.features.validate,
+    PERSONAL_VALIDATE_DEFAULTS,
+  )
+})
+
+// AIDEV-NOTE: PMR-VRE2 — the misconfiguration detector reads the RAW config
+// (the registry merge masks the resolved value, so the misconfiguration is
+// only observable in the config block itself); the /flow start seam warns
+// from this detector and the run continues flag-off. Work + true is ALLOWED,
+// not misuse — the detector only fires for non-work modes.
+test('PMR-VRE2 — shAgenticBackendMisconfigured detector matrix over the raw config', () => {
+  // Non-work + explicit true → misconfigured.
+  assert.equal(
+    shAgenticBackendMisconfigured(
+      {
+        modes: {
+          personal: { features: { validate: { shAgenticBackend: true } } },
+        },
+      },
+      'personal',
+    ),
+    true,
+  )
+  // Non-work + explicit false → not misconfigured.
+  assert.equal(
+    shAgenticBackendMisconfigured(
+      {
+        modes: {
+          personal: { features: { validate: { shAgenticBackend: false } } },
+        },
+      },
+      'personal',
+    ),
+    false,
+  )
+  // Non-work + flag absent from an otherwise-present validate block → not
+  // misconfigured (only an explicit true is a misconfiguration).
+  assert.equal(
+    shAgenticBackendMisconfigured(
+      { modes: { personal: { features: { validate: {} } } } },
+      'personal',
+    ),
+    false,
+  )
+  // Non-work with no features block / no mode block / no modes block at all.
+  assert.equal(
+    shAgenticBackendMisconfigured({ modes: { personal: {} } }, 'personal'),
+    false,
+  )
+  assert.equal(shAgenticBackendMisconfigured({}, 'personal'), false)
+  // Work + explicit true → allowed, not misuse.
+  assert.equal(
+    shAgenticBackendMisconfigured(
+      {
+        modes: { work: { features: { validate: { shAgenticBackend: true } } } },
+      },
+      'work',
+    ),
+    false,
+  )
+  // The detector observes the RAW config even though the registry masks the
+  // resolved value for the same config object.
+  const raw: Parameters<typeof shAgenticBackendMisconfigured>[0] = {
+    modes: {
+      personal: { features: { validate: { shAgenticBackend: true } } },
+    },
+  }
+  assert.equal(shAgenticBackendMisconfigured(raw, 'personal'), true)
+  assert.equal(
+    resolveModeRegistry(raw).modes.personal.features.validate.shAgenticBackend,
+    false,
   )
 })
 
