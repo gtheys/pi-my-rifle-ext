@@ -460,6 +460,18 @@ entire delivery sequence, in order:
    **`prMerged=false`** — merging is manual on GitHub; the open PR is the
    end state.
 
+**Platform-managed repos: land through work mode, not here.** A
+personal-mode direct landing produces no `SH-Agentic-Run` /
+`SH-Agentic-Tree` trailers, so on repos under the platform's
+`sh-agentic-provenance` check the PR reports `bypassed` — passable only via
+the org-admin-restricted `sh-agentic:bypass` label, the **hotfix escape
+hatch only**, never routine use (check semantics: the platform's
+`docs/gates.md`). Operational rule (PMR-VRE2): clone platform-managed repos
+under a work root (e.g. `/home/geert/Code/salaryhero/<repo>`) so their flow
+runs resolve work-mode and land via `sh-agentic finish` with passing
+provenance; a flow started from a checkout outside any work root resolves
+personal-mode and can only land unsigned — the bypass-label situation.
+
 **Then the wrap-up** (the PMR-81SX close-out, `feedback/triage.ts`):
 
 - The **outcome summary** note is written on the ref: `## Outcome summary`

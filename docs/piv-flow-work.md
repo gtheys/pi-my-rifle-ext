@@ -492,7 +492,19 @@ fail-closed (`sh-agentic/backend.ts:10-40`): a null ref, an unreadable
 journal, or an absent key reads OFF, and an OFF read leaves the
 create / bind / land / feedback paths byte-identical to the herdr + push/PR
 route. The built-in default is `false` in both modes
-(`mode-registry.ts:337,368`) and personal mode has no platform reader.
+(`mode-registry.ts:337,368`). The flag is **work-mode-only** (PMR-VRE2): a
+non-work (personal) run can never read it true. Three masks enforce that —
+the registry merge (`resolveModeRegistry`, `mode-registry.ts:568`) forces
+the resolved value false for non-work modes, the journal fold
+(`run-state.ts:1917`) masks every non-work journal read (covering even
+legacy journals that carry true), and non-work phase-prompt composition
+masks again fail-closed (`featuresOf`, `flow/phase-prompts.ts:199`)
+regardless of injector. A raw config `true` under a non-work mode is
+therefore inert: `shAgenticBackendMisconfigured` (`mode-registry.ts:603`)
+detects it over the raw config and the `/flow` start seam warns once
+(`index.ts:3163`) — the run continues flag-off, and because the write path
+is pre-masked the journaled snapshot stays byte-identical to the flag-off
+shape (a config `true` never journals true).
 
 **Ownership split.** pi-flow keeps orchestration and rigor; the platform owns
 provisioning and publishing:
