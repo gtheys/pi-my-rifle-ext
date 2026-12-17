@@ -190,7 +190,22 @@ async function brainstormPrompt(input: PhasePromptInput): Promise<PhasePrompt> {
 // reads identically to the pre-E3HC shape (buildPlanPrompt keeps its
 // plan-typed features param).
 function featuresOf(input: PhasePromptInput): ModeFeatures {
-  if (input.features !== undefined) return input.features
+  if (input.features !== undefined) {
+    // AIDEV-NOTE: PMR-VRE2 — shAgenticBackend is work-mode-only; mask the
+    // flag for non-work prompt composition regardless of injector (the
+    // journal fold and the registry resolution already mask; this is the
+    // fail-closed belt). Copy-on-mask: the injected record is never mutated.
+    if (
+      input.mode !== 'work' &&
+      input.features.validate.shAgenticBackend === true
+    ) {
+      return {
+        ...input.features,
+        validate: { ...input.features.validate, shAgenticBackend: false },
+      }
+    }
+    return input.features
+  }
   return BUILTIN_MODES[input.mode].features
 }
 

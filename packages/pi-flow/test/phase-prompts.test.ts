@@ -522,14 +522,20 @@ test('implement: branchRule=false composes the conventional branch prose regardl
 // flow/phase-prompts.ts — a deliberate cross-phase read: all four slices
 // are journaled atomically at run start, so the value is run-consistent).
 // Flag-off byte baselines stay pinned by the WORK_*/PERSONAL_* tests above.
+// AIDEV-NOTE: PMR-VRE2 — the flag is work-mode-only: the featuresOf belt
+// masks it for non-work prompt composition, so this pin drives WORK mode
+// (a personal-mode flag-true input is pinned mask-side by the PMR-VRE2
+// belt tests below).
 test('implement: shAgenticBackend composes the platform variant (PMR-PEJH 2.4)', async () => {
   const result = await buildPhasePrompt('implement', {
     ...BASE,
+    mode: 'work',
+    workRoots: ['/home/x/work'],
     labels: ['planned'],
     features: {
-      ...BUILTIN_MODES.personal.features,
+      ...BUILTIN_MODES.work.features,
       validate: {
-        ...BUILTIN_MODES.personal.features.validate,
+        ...BUILTIN_MODES.work.features.validate,
         shAgenticBackend: true,
       },
     },
@@ -564,6 +570,97 @@ test('implement: shAgenticBackend absent keeps the platform variant out (PMR-PEJ
   assert.doesNotMatch(result.prompt, /jira_id=<KEY>/)
   assert.doesNotMatch(result.prompt, /sh-agentic start/)
   assert.doesNotMatch(result.prompt, /SINGLE PLAIN/)
+})
+
+// AIDEV-NOTE: PMR-VRE2 — prompt-composition belt: shAgenticBackend is
+// work-mode-only. Whatever injector supplies the features record (the
+// journal fold and the registry resolution already mask; a future one may
+// not), featuresOf masks the flag for non-work modes before any phase
+// builder reads it — so a personal-mode flag-true input composes NONE of
+// the platform variants. Each test below drives a personal-mode input where
+// the flag WOULD compose its variant without the mask (implement: the
+// branch-rules third variant; validate: landingRoute=true so review-gate
+// step 9 exists; feedback: feedback.prGate=true so the work gate section
+// composes — personal defaults alone never reach the flag).
+test('implement: personal mode masks shAgenticBackend — no platform variant (PMR-VRE2 belt)', async () => {
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned'],
+    features: {
+      ...BUILTIN_MODES.personal.features,
+      validate: {
+        ...BUILTIN_MODES.personal.features.validate,
+        shAgenticBackend: true,
+      },
+    },
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  // The same markers the work-mode flag-on pin asserts positively.
+  assert.doesNotMatch(result.prompt, /jira_id=<KEY>/)
+  assert.doesNotMatch(result.prompt, /sh-agentic start/)
+  assert.doesNotMatch(result.prompt, /SINGLE PLAIN/)
+})
+
+test('validate: personal mode masks shAgenticBackend — landing route composes non-platform (PMR-VRE2 belt)', async () => {
+  const result = await buildPhasePrompt(
+    'validate',
+    personalValidateWith({ landingRoute: true, shAgenticBackend: true }),
+  )
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const gate = reviewGateSlice(result.prompt)
+  // The landing route still composes (landingRoute=true) — in its pre-PEJH
+  // manual shape: flow_land authorizes, the agent runs the landing step.
+  assert.match(gate, /flow_land/)
+  assert.match(gate, /authorizes the landing/)
+  // The platform publisher variant never composes for a non-work mode.
+  assert.doesNotMatch(gate, /synchronous sh-agentic finish/)
+  assert.doesNotMatch(result.prompt, /sh-agentic/)
+})
+
+test('feedback: personal mode masks shAgenticBackend — gate section composes the gate tools (PMR-VRE2 belt)', async () => {
+  const result = await buildPhasePrompt('feedback', {
+    ...BASE,
+    features: {
+      ...BUILTIN_MODES.personal.features,
+      feedback: { ...BUILTIN_MODES.personal.features.feedback, prGate: true },
+      validate: {
+        ...BUILTIN_MODES.personal.features.validate,
+        shAgenticBackend: true,
+      },
+    },
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  const p = result.prompt
+  // prGate=true still composes the work gate — but the gate-tool body
+  // (sonarqube / pr_quality), never the platform pr-comments loop.
+  assert.match(p, /Call the sonarqube tool on the PR/)
+  assert.doesNotMatch(p, /sh-agentic pr-comments/)
+  assert.doesNotMatch(p, /sh-agentic/)
+})
+
+test('the belt mask never mutates the injected features record (PMR-VRE2 ISC-A-4)', async () => {
+  const features = {
+    ...BUILTIN_MODES.personal.features,
+    validate: {
+      ...BUILTIN_MODES.personal.features.validate,
+      shAgenticBackend: true,
+    },
+  }
+  const validateBefore = { ...features.validate }
+  const result = await buildPhasePrompt('implement', {
+    ...BASE,
+    labels: ['planned'],
+    features,
+  })
+  assert.equal(result.kind, 'send')
+  if (result.kind !== 'send') return
+  assert.doesNotMatch(result.prompt, /sh-agentic/)
+  // Copy-on-mask: the injected record still carries the caller's value.
+  assert.equal(features.validate.shAgenticBackend, true)
+  assert.deepEqual(features.validate, validateBefore)
 })
 
 // --- resolvePhaseRef: the Jira-epic entry read keyed on plan.jiraRefs ---
