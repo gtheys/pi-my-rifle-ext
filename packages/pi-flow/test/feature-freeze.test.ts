@@ -59,6 +59,7 @@ import {
   recordRunEvent,
   runStatePath,
 } from '../run-state.ts'
+import { shAgenticBackendForRef } from '../sh-agentic/backend.ts'
 import { resolveBasePin } from '../shared/base-pin.ts'
 
 const AGENT_DIR = mkdtempSync(path.join(tmpdir(), 'pi-flow-freeze-agent-'))
@@ -419,6 +420,54 @@ test('freeze: shAgenticBackend round trip — journaled true reads back; unknown
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// AIDEV-NOTE: PMR-VRE2 — shAgenticBackend is WORK-MODE-ONLY at the read
+// seam: a non-work (personal) run-start that journals the validate flag
+// true — a legacy journal written before the contract, or any future
+// regression — reads back false through readRunPhaseFeatures and through
+// the real reader shAgenticBackendForRef, while the work-mode twin stays
+// true and every sibling key survives the mask untouched (the mask is a
+// copy, never a mutation of the journaled snapshot or the built-ins).
+test('freeze: PMR-VRE2 — shAgenticBackend is work-mode-only (non-work journal reads masked false)', async () => {
+  await withIsolatedAgentDir(async () => {
+    // Work-mode twin: the journaled true still reads back true through both
+    // readers (the existing PMR-FR15 pin, re-checked beside its twin).
+    await journalRunStart('PMR-FR15', 'work', {
+      validate: {
+        ...BUILTIN_MODES.work.features.validate,
+        shAgenticBackend: true,
+      },
+    })
+    const phases = await readRunPhaseFeatures('PMR-FR15')
+    assert.ok(phases !== null)
+    assert.equal(phases.validate?.shAgenticBackend, true)
+    assert.equal(await shAgenticBackendForRef('PMR-FR15'), true)
+
+    // Personal twin (the VRE2 enforcement): the journaled true is MASKED to
+    // false at the journal fold.
+    await journalRunStart('PMR-FR16', 'personal', {
+      validate: {
+        ...BUILTIN_MODES.personal.features.validate,
+        shAgenticBackend: true,
+      },
+    })
+    const personal = await readRunPhaseFeatures('PMR-FR16')
+    assert.ok(personal !== null)
+    assert.equal(personal.validate?.shAgenticBackend, false) // MASKED — work-only
+    assert.equal(await shAgenticBackendForRef('PMR-FR16'), false)
+    // Sibling keys survive the mask untouched (a boolean sibling that is
+    // false by default and a non-boolean sibling with a real value — neither
+    // may be dropped by the copy).
+    assert.equal(
+      personal.validate?.ocrScout,
+      BUILTIN_MODES.personal.features.validate.ocrScout,
+    )
+    assert.equal(
+      personal.validate?.basePin,
+      BUILTIN_MODES.personal.features.validate.basePin,
+    )
+  })
 })
 
 test('freeze: a custom feature set lands in the journal and survives restart/resume', async () => {
