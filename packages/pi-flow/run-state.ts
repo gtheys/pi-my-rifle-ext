@@ -1902,6 +1902,24 @@ export function runPhaseFeaturesFromEvents(
       isValidateFeatureSnapshot,
       builtinValidateFeatures,
     )
+    // AIDEV-NOTE: PMR-VRE2 — shAgenticBackend is WORK-MODE-ONLY: a non-work
+    // (personal) run must never read the flag true, so the journaled
+    // validate slice is masked to false right at this fold — the single
+    // seam every journal-based reader goes through (shAgenticBackendForRef
+    // — flow_land enabled seam, worktree seam, review diff pin — plus
+    // loop-settle prompt composition and resume seed extraction). This
+    // covers legacy journals that carry true for a non-work run. The write
+    // path is pre-masked upstream (resolveModeRegistry); a config `true`
+    // under a non-work mode never journals true. Copy, never mutate: the
+    // journal-parsed snapshot object and builtinValidateFeatures' fresh
+    // copy are left untouched.
+    if (
+      event.mode !== 'work' &&
+      validate !== null &&
+      validate.shAgenticBackend === true
+    ) {
+      validate = { ...validate, shAgenticBackend: false }
+    }
     feedback = phaseFeaturesOf(
       event.mode,
       event.features,

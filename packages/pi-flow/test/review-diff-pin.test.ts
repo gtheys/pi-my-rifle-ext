@@ -9,8 +9,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { FlowWorktree } from '../flow/worktree-context.ts'
+import { BUILTIN_MODES } from '../mode-registry.ts'
 import { resolveReviewDiffPin } from '../review/verdict.ts'
+import {
+  type FlowRunEvent,
+  type PhaseFeatureSnapshots,
+  recordRunEvent,
+} from '../run-state.ts'
 import type { ShAgenticRunner } from '../sh-agentic/cli.ts'
+import { mkTmpDir } from './tmpdir.ts'
 
 const REF = 'PMR-PEJH'
 const RUN = '550e8400-e29b-41d4-a716-446655440000'
@@ -167,4 +174,86 @@ test('resolveReviewDiffPin: an empty diffHash string → no pin', async () => {
     runner: runnerServing(contextBody('')),
   })
   assert.equal(pin, undefined)
+})
+
+// AIDEV-NOTE: PMR-VRE2 — the pin rides the REAL production backendEnabled
+// seam (no injection: the input default is shAgenticBackendForRef, the
+// same reader index.ts wires). A personal-mode run-start that journals the
+// validate flag true — a legacy journal written before the work-mode-only
+// contract — is masked off at the journal fold, so no pin can exist for a
+// non-work run; the work-mode twin still pins through the same seam.
+const AGENT_DIR = mkTmpDir('pi-flow-review-diff-pin-agent-')
+
+async function withIsolatedAgentDir(fn: () => Promise<void>): Promise<void> {
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = AGENT_DIR
+  try {
+    await fn()
+  } finally {
+    if (previous === undefined) {
+      delete process.env.PI_CODING_AGENT_DIR
+    } else {
+      process.env.PI_CODING_AGENT_DIR = previous
+    }
+  }
+}
+
+async function journalRunStart(
+  ref: string,
+  mode: 'work' | 'personal',
+  features: PhaseFeatureSnapshots | undefined,
+): Promise<void> {
+  const event: FlowRunEvent = {
+    kind: 'run-start',
+    at: '2026-12-16T07:00:00.000Z',
+    ref,
+    mode,
+  }
+  if (features !== undefined) {
+    event.features = features
+  }
+  await recordRunEvent(AGENT_DIR, event)
+}
+
+function platformWorktree(ref: string): FlowWorktree {
+  return {
+    ref,
+    path: '/tmp/fake-platform-ws',
+    branch: `sh-agentic/${ref}`,
+    shAgenticRun: RUN,
+  }
+}
+
+test('resolveReviewDiffPin: personal-mode journal with the backend flag true is masked off (PMR-VRE2, real seam)', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStart('PMR-VRE2-P', 'personal', {
+      validate: {
+        ...BUILTIN_MODES.personal.features.validate,
+        shAgenticBackend: true,
+      },
+    })
+    const pin = await resolveReviewDiffPin({
+      ref: 'PMR-VRE2-P',
+      worktree: platformWorktree('PMR-VRE2-P'),
+      runner: runnerServing(contextBody(HASH)),
+    })
+    assert.equal(pin, undefined, 'the masked-off flag must yield no pin')
+  })
+})
+
+test('resolveReviewDiffPin: work-mode twin still pins through the real seam', async () => {
+  await withIsolatedAgentDir(async () => {
+    await journalRunStart('PMR-VRE2-W', 'work', {
+      validate: {
+        ...BUILTIN_MODES.work.features.validate,
+        shAgenticBackend: true,
+      },
+    })
+    const pin = await resolveReviewDiffPin({
+      ref: 'PMR-VRE2-W',
+      worktree: platformWorktree('PMR-VRE2-W'),
+      runner: runnerServing(contextBody(HASH)),
+    })
+    assert.equal(pin, HASH)
+  })
 })
